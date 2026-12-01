@@ -1,10 +1,10 @@
 """
-Administrator-only document lifecycle tools for Frappe Assistant Core.
+Document lifecycle tools for Frappe Assistant Core, limited to ALLOWED_USERS.
 
   admin_cancel_document            -> cancel a submitted document (optionally its linked submitted docs)
   admin_delete_submitted_document  -> delete a submitted/cancelled document (optionally cancelling first)
 
-Both tools refuse to run unless the MCP session user is exactly "Administrator".
+Both tools refuse to run unless the MCP session user is in ALLOWED_USERS.
 Every cancellation runs inside a savepoint, so a failure leaves nothing half-cancelled.
 """
 
@@ -16,7 +16,7 @@ from frappe.utils import strip_html
 
 from frappe_assistant_core.core.base_tool import BaseTool
 
-ADMIN_USER = "Administrator"
+ALLOWED_USERS = ("Administrator", "muhammad.huzaifa@alltechvirtual.com")
 SOURCE_APP = "cannabis_management"
 
 
@@ -24,12 +24,12 @@ SOURCE_APP = "cannabis_management"
 
 
 def _admin_guard():
-    if frappe.session.user != ADMIN_USER:
+    if frappe.session.user not in ALLOWED_USERS:
         return {
             "success": False,
             "type": "permission",
-            "error": _("This tool is restricted to the Administrator user (current user: {0}).").format(
-                frappe.session.user
+            "error": _("This tool is restricted to {0} (current user: {1}).").format(
+                ", ".join(ALLOWED_USERS), frappe.session.user
             ),
         }
     return None
@@ -152,7 +152,7 @@ class AdminCancelDocument(BaseTool):
         self.category = "Administration"
         self.source_app = SOURCE_APP
         self.description = (
-            "Cancel a SUBMITTED Frappe/ERPNext document (docstatus 1 -> 2). Administrator user only.\n\n"
+            "Cancel a SUBMITTED Frappe/ERPNext document (docstatus 1 -> 2). Administrator and muhammad.huzaifa only.\n\n"
             "If other submitted documents link to it, the call fails and lists them, unless "
             "cancel_linked_documents=true, in which case they are cancelled first (like the desk 'Cancel All' button). "
             "Use dry_run=true to see the document's state and its linked submitted documents without changing anything. "
@@ -243,7 +243,7 @@ class AdminDeleteSubmittedDocument(BaseTool):
         self.category = "Administration"
         self.source_app = SOURCE_APP
         self.description = (
-            "Delete a submitted or cancelled Frappe/ERPNext document. Administrator user only.\n\n"
+            "Delete a submitted or cancelled Frappe/ERPNext document. Administrator and muhammad.huzaifa only.\n\n"
             "Cancelled (docstatus 2) and draft documents are deleted directly. A SUBMITTED document "
             "(docstatus 1) is only deleted when cancel_first=true: it is cancelled, then deleted. "
             "cancel_linked_documents=true also cancels submitted documents linking to it (they are cancelled, not deleted). "

@@ -5,7 +5,7 @@ read_erp_page: list or read ERP pages for Frappe Assistant Core.
   Workspace  -> sidebar workspaces: record with its content blocks parsed
   Web Page   -> website pages: record
 
-Restricted to Administrator and System Manager, because it exposes page source code.
+Restricted to Administrator, the document_admin ALLOWED_USERS and System Manager, because it exposes page source code.
 """
 
 import json
@@ -16,6 +16,8 @@ import frappe
 from frappe import _
 
 from frappe_assistant_core.core.base_tool import BaseTool
+
+from cannabis_management.assistant_tools.document_admin import ALLOWED_USERS
 
 SOURCE_APP = "cannabis_management"
 SOURCE_EXTENSIONS = {".js", ".py", ".html", ".css", ".scss", ".json", ".vue", ".md"}
@@ -29,7 +31,7 @@ LIST_FIELDS = {
 
 
 def _can_read() -> bool:
-    return frappe.session.user == "Administrator" or "System Manager" in frappe.get_roles()
+    return frappe.session.user in ALLOWED_USERS or "System Manager" in frappe.get_roles()
 
 
 def _to_plain(doc) -> Dict[str, Any]:
@@ -73,7 +75,7 @@ class ReadErpPage(BaseTool):
         self.category = "Administration"
         self.source_app = SOURCE_APP
         self.description = (
-            "List or read pages inside the ERP. Administrator / System Manager only.\n\n"
+            "List or read pages inside the ERP. Administrator, muhammad.huzaifa and System Manager only.\n\n"
             "page_type 'Page' = desk pages (custom dashboards and report pages); reading one returns its record, "
             "allowed roles, and its source files (.js, .py, .html, .css) from the app. "
             "page_type 'Workspace' = sidebar workspaces (content blocks parsed). "
@@ -106,7 +108,7 @@ class ReadErpPage(BaseTool):
             return {
                 "success": False,
                 "type": "permission",
-                "error": _("read_erp_page requires the Administrator user or the System Manager role."),
+                "error": _("read_erp_page requires Administrator, muhammad.huzaifa or the System Manager role."),
             }
 
         page_type = arguments.get("page_type") or "Page"
