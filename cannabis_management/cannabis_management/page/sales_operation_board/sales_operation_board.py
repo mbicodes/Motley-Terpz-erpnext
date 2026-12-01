@@ -14,7 +14,7 @@ ACC = sales_ops.ACCOUNT
 
 FIELDS = [
 	"name", "account", "pipeline_account", "stage", "deal_owner", "priority", "contact_name", "phone", "email",
-	"location_address", "license_number", "customer", "lead", "next_step_due", "sample_date",
+	"location_address", "license_number", "customer", "lead", "crm_lead", "next_step_due", "sample_date",
 	"expected_close", "delivery_pickup", "stage_changed_on", "product_line", "tier", "form",
 	"total_grams", "price_per_gram", "value_override", "deal_value", "probability", "weighted_value",
 	"timeline", "status_detail", "samples", "copack", "hardware", "size_per_strain", "strain_profiles",
@@ -24,7 +24,7 @@ FIELDS = [
 
 # Fields the page may change directly (drag and drop, inline edit, panel selectors, requirement prompts).
 BUYER_FIELDS = {"contact_name", "phone", "email", "location_address", "license_number", "customer", "lead", "pipeline_account"}
-PRODUCT_FIELDS = {"product_line", "tier", "total_grams", "price_per_gram", "requirements", "value_override"}
+PRODUCT_FIELDS = {"product_line", "tier", "total_grams", "price_per_gram", "deal_products", "value_override"}
 NOTE_FIELDS = {"buyer_notes", "deal_notes", "next_steps", "fulfillment_notes", "ops_notes"}
 # deal details filled in from the List view
 DETAIL_FIELDS = {"timeline", "status_detail", "copack", "hardware", "payment_terms", "lead_source", "form", "size_per_strain", "strain_profiles"}
@@ -37,7 +37,7 @@ EDITABLE = {
 # New Deal dialog
 CREATE_FIELDS = {
 	"account", "pipeline_account", "customer", "stage", "deal_owner", "co_owners", "priority", "next_step_due",
-	"product_line", "tier", "total_grams", "price_per_gram", "value_override", "requirements",
+	"product_line", "tier", "total_grams", "price_per_gram", "value_override", "deal_products",
 }
 REQ_FIELDS = ("product_line", "tier", "total_grams", "price_per_gram", "details")
 
@@ -68,11 +68,14 @@ DATE_LABELS = {
 }
 VALUE_LABELS = {"total_grams": "Total grams", "price_per_gram": "Price per gram", "value_override": "Manual deal value"}
 REQ_LABELS = {"product_line": "Product line", "tier": "Tier", "total_grams": "Grams", "price_per_gram": "Price per gram", "details": "Details"}
+# Version rows of the Deal Products table ("requirements" before 2 Dec 2026)
+PRODUCT_TABLES = ("deal_products", "requirements")
 
-# Export column order = Pipeline sheet of Matt's workbook.
+# Export column order = Pipeline sheet of Matt's workbook. One row per deal: its Deal Products joined
+# ("Cold Cure T2; VRR T1"), total grams over all rows, average price per gram.
 EXPORT_COLUMNS = [
-	("Account", "account"), ("Stage", "stage"), ("Owner", "owner_name"), ("Product Line", "product_line"),
-	("Tier", "tier"), ("Form", "form"), ("Total Grams", "total_grams"), ("Price per Gram", "price_per_gram"),
+	("Account", "account"), ("Stage", "stage"), ("Owner", "owner_name"), ("Product Lines", "products_text"),
+	("Form", "form"), ("Total Grams", "total_grams"), ("Price per Gram", "price_per_gram"),
 	("Value Override", "value_override"), ("Deal Value", "deal_value"), ("Timeline", "timeline"),
 	("Status Detail", "status_detail"), ("Samples", "samples"), ("Copack", "copack"), ("Hardware", "hardware"),
 	("Size per Strain", "size_per_strain"), ("Strain Profiles", "strain_profiles"),
@@ -83,7 +86,7 @@ EXPORT_COLUMNS = [
 	("Win Probability %", "probability"), ("Weighted Value", "weighted_value"), ("Next Follow-up", "next_step_due"),
 	("Sample Date", "sample_date"), ("Expected Close", "expected_close"), ("Delivery / Pickup", "delivery_pickup"),
 	("Fulfillment Notes", "fulfillment_notes"), ("Ops Notes", "ops_notes"), ("Payment Terms", "payment_terms"),
-	("Lead Source", "lead_source"), ("ID", "name"),
+	("Lead Source", "lead_source"), ("CRM Lead", "crm_lead"), ("ID", "name"),
 ]
 
 
@@ -137,25 +140,31 @@ def _buyer_titles(deals):
 		d.customer_email = emails.get(d.get("customer")) if d.get("customer") else None
 
 
-def _requirements(deals):
+def _products(deals):
+	"""Deal Products rows of each deal (d.deal_products), in order."""
 	names = [d.name for d in deals]
 	by = {}
 	if names:
 		for r in frappe.get_all(
-			sales_ops.REQUIREMENT, filters={"parenttype": DT, "parent": ("in", names)},
-			fields=["name", "parent", "product_line", "tier", "total_grams", "price_per_gram", "amount", "details"],
+			sales_ops.REQUIREMENT, filters={"parenttype": DT, "parentfield": "deal_products", "parent": ("in", names)},
+			fields=["name", "parent", "product_line", "tier", "total_grams", "price_per_gram", "amount", "stock_status", "details"],
 			order_by="idx asc",
 		):
 			by.setdefault(r.parent, []).append(r)
 	for d in deals:
-		d.requirements = by.get(d.name, [])
+		d.deal_products = by.get(d.name, [])
 
 
-def _set_requirements(doc, rows):
-	"""Requirement lines from the page. Rows keep their name so Activity shows what really changed."""
+def products_text(rows):
+	"""'Cold Cure T2; VRR T1' for the export."""
+	return "; ".join(" ".join(x for x in (r.get("product_line"), r.get("tier")) if x) for r in rows if r.get("product_line"))
+
+
+def _set_products(doc, rows):
+	"""Deal Products rows from the page. Rows keep their name so Activity shows what really changed."""
 	if isinstance(rows, str):
 		rows = json.loads(rows or "[]")
-	existing = {r.name: r for r in doc.get("requirements") or []}
+	existing = {r.name: r for r in doc.get("deal_products") or []}
 	keep = []
 	for i, row in enumerate(rows or [], start=1):
 		row = row or {}
@@ -165,7 +174,7 @@ def _set_requirements(doc, rows):
 			if f in ("total_grams", "price_per_gram"):
 				v = flt(v)
 				if v < 0:
-					frappe.throw(_("Requirement {0}: grams and price cannot be negative.").format(i))
+					frappe.throw(_("Product {0}: grams and price cannot be negative.").format(i))
 			else:
 				v = (v or "").strip() if isinstance(v, str) else (v or "")
 			vals[f] = v
@@ -175,9 +184,9 @@ def _set_requirements(doc, rows):
 		if r:
 			r.update(vals)
 		else:
-			r = doc.append("requirements", vals)
+			r = doc.append("deal_products", vals)
 		keep.append(r)
-	doc.set("requirements", keep)
+	doc.set("deal_products", keep)
 	for i, r in enumerate(keep, start=1):
 		r.idx = i
 	if not keep:
@@ -257,7 +266,7 @@ def get_board():
 	today = getdate(nowdate())
 	stock = sales_ops.stock_map(s)
 	deals = frappe.get_list(DT, fields=FIELDS, order_by="creation asc", limit_page_length=0)
-	_requirements(deals)
+	_products(deals)
 	for d in deals:
 		sales_ops.enrich(d, s, today, stock)
 	_buyer_titles(deals)
@@ -280,6 +289,9 @@ def get_board():
 		"can_create_customer": bool(frappe.has_permission("Customer", "create")),
 		"can_create_lead": bool(frappe.has_permission("Lead", "create")),
 		"can_settings": sales_ops.is_manager(user) and bool(frappe.has_permission(sales_ops.SETTINGS, "write")),
+		# sellable grams per "Product Line|Tier", for the stock check while typing in the New Deal dialog
+		"stock": {k: v.grams for k, v in stock.items()},
+		"can_import_crm": bool(frappe.has_permission(DT, "create")) and _crm_installed(),
 	}
 
 
@@ -305,15 +317,18 @@ def update_deal(name, values):
 	"""Apply a small change from the page; the deal's validate() enforces every rule."""
 	if isinstance(values, str):
 		values = json.loads(values)
+	if "requirements" in values:
+		# a page loaded before Deal Products still sends the old key
+		values["deal_products"] = values.pop("requirements")
 	bad = set(values) - EDITABLE
 	if bad:
 		frappe.throw(_("These fields cannot be changed from the board: {0}").format(", ".join(sorted(bad))))
 	doc = frappe.get_doc(DT, name)
 	doc.check_permission("write")
 	co = values.pop("co_owners", None) if "co_owners" in values else False
-	reqs = values.pop("requirements", None) if "requirements" in values else False
+	reqs = values.pop("deal_products", None) if "deal_products" in values else False
 	values = _clean(values)
-	_check_own(doc, dict(values, **({"requirements": 1} if reqs is not False else {})))
+	_check_own(doc, dict(values, **({"deal_products": 1} if reqs is not False else {})))
 	_check_product(values, doc)
 	if values.get("pipeline_account"):
 		frappe.has_permission(ACC, "read", doc=values["pipeline_account"], throw=True)
@@ -322,23 +337,70 @@ def update_deal(name, values):
 	if co is not False:
 		_set_co_owners(doc, co)
 	if reqs is not False:
-		_set_requirements(doc, reqs)
+		_set_products(doc, reqs)
 	doc.save()
-	# names of the saved requirement lines, in order, so the page can keep editing them
-	return {"name": doc.name, "requirements": [r.name for r in doc.get("requirements") or []]}
+	# names of the saved Deal Products rows, in order, so the page can keep editing them
+	names = [r.name for r in doc.get("deal_products") or []]
+	return {"name": doc.name, "deal_products": names, "requirements": names}
+
+
+def _norm(text):
+	"""Account names compared case- and space-insensitively."""
+	return " ".join((text or "").lower().split())
+
+
+def _account_name_for(values):
+	"""The Account a new deal will get: typed name, else the chosen account's, else the Buyer's name."""
+	if (values.get("account") or "").strip():
+		return values["account"].strip()
+	if values.get("pipeline_account"):
+		return frappe.db.get_value(ACC, values["pipeline_account"], "account_name") or ""
+	if values.get("customer"):
+		return frappe.db.get_value("Customer", values["customer"], "customer_name") or values["customer"]
+	return ""
+
+
+def open_deal_for(account):
+	"""An open deal with the same Account (case- and space-insensitive), any owner."""
+	key = _norm(account)
+	if not key:
+		return None
+	s = sales_ops.get_settings()
+	open_stages = [x.name for x in s.stages if x.board == "Deal" and not x.is_closed]
+	if not open_stages:
+		return None
+	rows = frappe.get_all(DT, filters={"stage": ("in", open_stages)}, fields=["name", "account", "stage", "deal_owner"],
+		order_by="creation asc", limit_page_length=0)
+	hit = next((r for r in rows if _norm(r.account) == key), None)
+	if not hit:
+		return None
+	return _deal_hit(hit, s)
+
+
+def _deal_hit(r, s):
+	return {
+		"name": r.name, "account": r.account, "stage": r.stage,
+		"owner_name": sales_ops.owner_label(s, r.deal_owner) if r.deal_owner else _("Unassigned"),
+		"can_open": bool(frappe.has_permission(DT, "read", doc=r.name)),
+	}
 
 
 @frappe.whitelist()
 def create_deal(values):
-	"""New Deal dialog. A Buyer (Customer) is optional; the deal fills Account and contact details from it."""
+	"""New Deal dialog. A Buyer (Customer) is optional; the deal fills Account and contact details from it.
+	Returns the new deal's name, or {"duplicate": {...}} when an open deal with the same Account exists
+	(the dialog then offers Open existing / Create anyway, which sends allow_duplicate)."""
 	if isinstance(values, str):
 		values = json.loads(values)
 	frappe.has_permission(DT, "create", throw=True)
+	if "requirements" in values:
+		values["deal_products"] = values.pop("requirements")
+	allow_duplicate = cint(values.pop("allow_duplicate", 0))
 	bad = set(values) - CREATE_FIELDS
 	if bad:
 		frappe.throw(_("These fields cannot be set from the New Deal dialog: {0}").format(", ".join(sorted(bad))))
 	co = values.pop("co_owners", None)
-	reqs = values.pop("requirements", None)
+	reqs = values.pop("deal_products", None)
 	values = _clean(values)
 	if not values.get("account") and not values.get("customer") and not values.get("pipeline_account"):
 		frappe.throw(_("Please choose the account, or enter a new account name."))
@@ -346,24 +408,25 @@ def create_deal(values):
 		frappe.has_permission(ACC, "read", doc=values["pipeline_account"], throw=True)
 	if values.get("customer"):
 		frappe.has_permission("Customer", "read", doc=values["customer"], throw=True)
+	if not allow_duplicate:
+		dup = open_deal_for(_account_name_for(values))
+		if dup:
+			return {"duplicate": dup}
 	doc = frappe.new_doc(DT)
 	_check_product(values, doc)
 	if reqs is None and values.get("product_line"):
-		# the dialog's product fields become the first requirement line
+		# the old single product fields become the first Deal Products row
 		reqs = [{f: values.get(f) for f in REQ_FIELDS}]
 	for key, value in values.items():
 		if value is not None and key not in ("product_line", "tier", "total_grams", "price_per_gram"):
 			doc.set(key, value)
-	if not reqs:
-		for key in ("product_line", "tier", "total_grams", "price_per_gram"):
-			if values.get(key) is not None:
-				doc.set(key, values[key])
 	if co:
 		_set_co_owners(doc, co)
 	if reqs:
-		_set_requirements(doc, reqs)
+		_set_products(doc, reqs)
 	doc.insert()
 	return doc.name
+
 
 # ---------- buyer ----------
 
@@ -589,20 +652,20 @@ def _req_lines(data):
 	"""Requirement rows added / removed / changed in one Version."""
 	out = []
 	for row in data.get("added") or []:
-		if isinstance(row, (list, tuple)) and len(row) == 2 and row[0] == "requirements" and isinstance(row[1], dict):
-			out.append(("product", _("Requirement added: {0}").format(_req_label(row[1]))))
+		if isinstance(row, (list, tuple)) and len(row) == 2 and row[0] in PRODUCT_TABLES and isinstance(row[1], dict):
+			out.append(("product", _("Product added: {0}").format(_req_label(row[1]))))
 	for row in data.get("removed") or []:
-		if isinstance(row, (list, tuple)) and len(row) == 2 and row[0] == "requirements" and isinstance(row[1], dict):
-			out.append(("product", _("Requirement removed: {0}").format(_req_label(row[1]))))
+		if isinstance(row, (list, tuple)) and len(row) == 2 and row[0] in PRODUCT_TABLES and isinstance(row[1], dict):
+			out.append(("product", _("Product removed: {0}").format(_req_label(row[1]))))
 	for row in data.get("row_changed") or []:
-		if isinstance(row, (list, tuple)) and len(row) == 4 and row[0] == "requirements":
+		if isinstance(row, (list, tuple)) and len(row) == 4 and row[0] in PRODUCT_TABLES:
 			diffs = [
 				"{0} {1} → {2}".format(_(REQ_LABELS[c[0]]), c[1] or "—", c[2] or "—")
 				for c in row[3] or []
 				if isinstance(c, (list, tuple)) and len(c) == 3 and c[0] in REQ_LABELS
 			]
 			if diffs:
-				out.append(("product", _("Requirement {0} changed: {1}").format(cint(row[1]) + 1, "; ".join(diffs))))
+				out.append(("product", _("Product {0} changed: {1}").format(cint(row[1]) + 1, "; ".join(diffs))))
 	return out
 
 
@@ -904,6 +967,7 @@ def export_xlsx(names):
 	frappe.has_permission(DT, "read", throw=True)
 	s = sales_ops.get_settings()
 	rows = frappe.get_list(DT, fields=FIELDS, filters={"name": ("in", names or [""])}, limit_page_length=0)
+	_products(rows)
 	order = {n: i for i, n in enumerate(names or [])}
 	rows.sort(key=lambda r: order.get(r.name, 0))
 	data = [[c[0] for c in EXPORT_COLUMNS]]
@@ -912,6 +976,9 @@ def export_xlsx(names):
 		r.probability = st.probability if st else 0
 		r.weighted_value = flt(r.deal_value) * flt(r.probability) / 100.0
 		r.owner_name = sales_ops.owner_label(s, r.deal_owner) if r.deal_owner else ""
+		lines = sales_ops.deal_lines(r)
+		r.products_text = products_text(lines)
+		r.total_grams = sum(flt(x.total_grams) for x in lines)
 		line = []
 		for _label, key in EXPORT_COLUMNS:
 			v = r.get(key)
@@ -1197,3 +1264,198 @@ def export_accounts_xlsx(names):
 	frappe.response["filename"] = "Sales_Accounts_{0}.xlsx".format(nowdate())
 	frappe.response["filecontent"] = out.getvalue()
 	frappe.response["type"] = "binary"
+
+
+# ---------- account search (New Deal) and Frappe CRM leads ----------
+
+CRM = "CRM Lead"
+CRM_FIELDS = ["name", "organization", "lead_name", "first_name", "last_name", "email", "mobile_no", "phone",
+	"lead_owner", "status", "source", "creation"]
+# CRM Lead Source -> the board's Lead Source list, when the names differ
+CRM_SOURCE_ALIASES = {"reference": "Referral", "referral": "Referral", "network": "Referral"}
+
+
+def _crm_installed():
+	return bool(frappe.db.exists("DocType", CRM))
+
+
+def _crm_title(r):
+	return (r.organization or "").strip() or _crm_person(r) or r.name
+
+
+def _crm_person(r):
+	name = " ".join(x.strip() for x in (r.first_name or "", r.last_name or "") if x and x.strip())
+	return name or (r.lead_name or "").strip()
+
+
+def _crm_on_board(names):
+	"""{crm lead: deal} for the CRM leads already on the board."""
+	if not names:
+		return {}
+	return {r.crm_lead: r.name for r in frappe.get_all(DT, filters={"crm_lead": ("in", list(names))}, fields=["name", "crm_lead"])}
+
+
+def _can_import(lead_owner, user=None):
+	"""Pipeline managers import any CRM lead; everyone else only the leads they own in CRM."""
+	user = user or frappe.session.user
+	return sales_ops.is_manager(user) or (lead_owner or "") == user
+
+
+@frappe.whitelist()
+def search_accounts(txt=None):
+	"""New Deal > Account, from the second character: deals on this board, CRM leads and Customers, up to 5 each."""
+	frappe.has_permission(DT, "read", throw=True)
+	txt = " ".join((txt or "").split())
+	if len(txt) < 2:
+		return {"deals": [], "crm_leads": [], "customers": []}
+	like = "%{0}%".format(txt.replace("%", "").replace("_", "\\_"))
+	s = sales_ops.get_settings()
+	closed = {x.name for x in s.stages if x.is_closed}
+	# every owner's deals, so nobody starts a second deal for an account another rep already works
+	deals = frappe.get_all(DT, filters={"account": ("like", like)}, fields=["name", "account", "stage", "deal_owner", "modified"],
+		order_by="modified desc", limit_page_length=50)
+	deals.sort(key=lambda r: (r.stage in closed, not _norm(r.account).startswith(_norm(txt))))
+	out_deals = [dict(_deal_hit(r, s), is_closed=r.stage in closed) for r in deals[:5]]
+	out_leads = []
+	if _crm_installed():
+		leads = frappe.get_all(CRM, or_filters={"organization": ("like", like), "lead_name": ("like", like),
+			"first_name": ("like", like), "last_name": ("like", like)}, fields=CRM_FIELDS, order_by="modified desc", limit_page_length=5)
+		on_board = _crm_on_board([r.name for r in leads])
+		for r in leads:
+			out_leads.append({
+				"name": r.name, "title": _crm_title(r), "person": _crm_person(r) if (r.organization or "").strip() else "",
+				"status": r.status, "owner_name": frappe.utils.get_fullname(r.lead_owner) if r.lead_owner else _("No lead owner"),
+				"on_board": on_board.get(r.name), "can_import": _can_import(r.lead_owner),
+			})
+	out_cust = []
+	if frappe.has_permission("Customer", "read"):
+		for r in frappe.get_list("Customer", filters={"disabled": 0},
+				or_filters={"name": ("like", like), "customer_name": ("like", like)},
+				fields=["name", "customer_name", "customer_group"], order_by="modified desc", limit_page_length=5):
+			out_cust.append({"name": r.name, "title": r.customer_name or r.name, "group": r.customer_group})
+	return {"deals": out_deals, "crm_leads": out_leads, "customers": out_cust}
+
+
+@frappe.whitelist()
+def get_crm_leads(lead_owner=None, status=None, from_date=None, to_date=None, txt=None, start=0):
+	"""Import from CRM picker. Non-managers see only the CRM leads they own."""
+	frappe.has_permission(DT, "create", throw=True)
+	if not _crm_installed():
+		frappe.throw(_("Frappe CRM is not installed on this site."))
+	user = frappe.session.user
+	manager = sales_ops.is_manager(user)
+	filters = []
+	if not manager:
+		filters.append([CRM, "lead_owner", "=", user])
+	elif lead_owner:
+		filters.append([CRM, "lead_owner", "=", lead_owner] if lead_owner != "__none" else [CRM, "lead_owner", "is", "not set"])
+	if status:
+		filters.append([CRM, "status", "=", status])
+	if from_date:
+		filters.append([CRM, "creation", ">=", str(getdate(from_date))])
+	if to_date:
+		filters.append([CRM, "creation", "<", str(frappe.utils.add_days(getdate(to_date), 1))])
+	or_filters = None
+	txt = " ".join((txt or "").split())
+	if txt:
+		like = "%{0}%".format(txt)
+		or_filters = [[CRM, f, "like", like] for f in ("name", "organization", "lead_name", "first_name", "last_name", "email")]
+	start = cint(start)
+	page = 100
+	rows = frappe.get_all(CRM, filters=filters, or_filters=or_filters, fields=CRM_FIELDS, order_by="creation desc",
+		limit_start=start, limit_page_length=page + 1)
+	more = len(rows) > page
+	rows = rows[:page]
+	on_board = _crm_on_board([r.name for r in rows])
+	leads = [{
+		"name": r.name, "title": _crm_title(r), "person": _crm_person(r), "email": r.email, "phone": r.mobile_no or r.phone,
+		"status": r.status, "lead_owner": r.lead_owner, "owner_name": frappe.utils.get_fullname(r.lead_owner) if r.lead_owner else "",
+		"created": str(getdate(r.creation)), "on_board": on_board.get(r.name),
+	} for r in rows]
+	out = {"leads": leads, "more": more, "start": start, "manager": manager}
+	if not start:
+		out["statuses"] = frappe.get_all("CRM Lead Status", pluck="name", order_by="position asc" if frappe.get_meta("CRM Lead Status").has_field("position") else "name asc")
+		if manager:
+			owners = frappe.db.sql("select lead_owner, count(*) n from `tabCRM Lead` where ifnull(lead_owner, '') != '' group by lead_owner order by n desc")
+			out["owners"] = [{"user": o[0], "name": frappe.utils.get_fullname(o[0]), "count": o[1]} for o in owners]
+	return out
+
+
+def _lead_source(s, source):
+	if not source:
+		return None
+	lists = s.lists.get("lead_source") or []
+	key = source.strip().lower()
+	hit = next((x for x in lists if x.lower() == key), None)
+	if hit:
+		return hit
+	alias = CRM_SOURCE_ALIASES.get(key)
+	return alias if alias in lists else None
+
+
+def _deal_from_crm(r, s):
+	"""Create the deal for one CRM lead (field mapping of Update Request #3). Returns the deal name."""
+	active = {o.user for o in s.owners if o.active}
+	account = _crm_title(r)
+	status = "Qualified Lead" if (r.status or "").lower() == "qualified" else None
+	if status and not sales_ops.status_info(s, status):
+		status = None
+	doc = frappe.new_doc(DT)
+	doc.account = account
+	doc.contact_name = _crm_person(r)
+	doc.email = r.email
+	doc.phone = r.mobile_no or r.phone
+	# Lead Owner when they are an active owner in Settings, else Unassigned (a pipeline manager assigns it on the board)
+	doc.deal_owner = r.lead_owner if r.lead_owner in active else ""
+	doc.stage = s.first_stage
+	doc.lead_source = _lead_source(s, r.source)
+	doc.deal_notes = _("Imported from CRM {0}").format(r.name)
+	doc.crm_lead = r.name
+	# the account on the Leads board: an existing one with the same name, else a new one (Qualified Lead when CRM says Qualified)
+	acc = sales_ops.find_account(None, None, account)
+	if not acc:
+		# an Unassigned import still needs a relationship manager for its account: the pipeline manager importing it
+		acc_owner = doc.deal_owner or (frappe.session.user if frappe.session.user in active else (sales_ops.manager_users(s) or [None])[0])
+		acc = sales_ops.make_account({
+			"account_name": account, "account_owner": acc_owner, "contact_name": doc.contact_name,
+			"phone": doc.phone, "email": doc.email, "lead_source": doc.lead_source,
+		}, status=status).name
+	doc.pipeline_account = acc
+	if not doc.deal_owner:
+		# Owner is mandatory on the form; an Unassigned import asks for an owner on its first change on the board
+		doc.flags.allow_unassigned = True
+		doc.flags.ignore_mandatory = True
+	doc.insert()
+	frappe.get_doc(CRM, r.name).add_comment("Comment", _("Added to Sales Operation Board as {0}").format(doc.name))
+	return doc.name
+
+
+@frappe.whitelist()
+def import_crm_leads(names):
+	"""Import from CRM: one deal per ticked CRM lead. One-way and on demand; a lead already on the board is skipped."""
+	if isinstance(names, str):
+		names = json.loads(names) if names.strip().startswith("[") else [names]
+	frappe.has_permission(DT, "create", throw=True)
+	if not _crm_installed():
+		frappe.throw(_("Frappe CRM is not installed on this site."))
+	names = [n for n in dict.fromkeys(names or []) if n]
+	if not names:
+		frappe.throw(_("Please tick at least one CRM lead."))
+	if len(names) > 200:
+		frappe.throw(_("Please import at most 200 CRM leads at a time."))
+	s = sales_ops.get_settings()
+	leads = {r.name: r for r in frappe.get_all(CRM, filters={"name": ("in", names)}, fields=CRM_FIELDS)}
+	on_board = _crm_on_board(names)
+	created, skipped = [], []
+	for n in names:
+		r = leads.get(n)
+		if not r:
+			skipped.append({"lead": n, "reason": _("not found")})
+		elif on_board.get(n):
+			skipped.append({"lead": n, "deal": on_board[n], "reason": _("already on the board")})
+		elif not _can_import(r.lead_owner):
+			skipped.append({"lead": n, "reason": _("owned by {0} in CRM").format(frappe.utils.get_fullname(r.lead_owner) if r.lead_owner else _("nobody"))})
+		else:
+			created.append({"lead": n, "deal": _deal_from_crm(r, s), "account": _crm_title(r)})
+	return {"created": created, "skipped": skipped}
+

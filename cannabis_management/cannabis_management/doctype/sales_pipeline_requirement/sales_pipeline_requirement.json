@@ -10,6 +10,7 @@
   "total_grams",
   "price_per_gram",
   "amount",
+  "stock_status",
   "details"
  ],
  "fields": [
@@ -33,7 +34,7 @@
    "fieldname": "total_grams",
    "fieldtype": "Float",
    "in_list_view": 1,
-   "label": "Grams"
+   "label": "Total Grams"
   },
   {
    "columns": 1,
@@ -48,21 +49,31 @@
    "fieldname": "amount",
    "fieldtype": "Currency",
    "in_list_view": 1,
-   "label": "Amount",
+   "label": "Line Value",
+   "read_only": 1,
+   "description": "Total Grams × Price per Gram"
+  },
+  {
+   "columns": 2,
+   "description": "In stock / Short X g, checked against the sellable stock when the deal is saved",
+   "fieldname": "stock_status",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Stock Status",
    "read_only": 1
   },
   {
    "columns": 2,
    "fieldname": "details",
    "fieldtype": "Data",
-   "in_list_view": 1,
+   "in_list_view": 0,
    "label": "Details"
   }
  ],
  "index_web_pages_for_search": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-11-16 09:00:00.000000",
+ "modified": "2026-12-02 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Cannabis Management",
  "name": "Sales Pipeline Requirement",

@@ -456,8 +456,8 @@ def stock_for(stock, product_line, tier):
 
 
 def deal_lines(d):
-	"""Requirement lines of a deal row (d.requirements = list of dicts); a deal without lines uses its own fields."""
-	rows = [r for r in (d.get("requirements") or []) if r.get("product_line")]
+	"""Deal Products of a deal row (d.deal_products = list of dicts); a deal without rows uses its old single-product fields."""
+	rows = [r for r in (d.get("deal_products") or []) if r.get("product_line")]
 	if rows:
 		return [frappe._dict(r) for r in rows]
 	if d.get("product_line") or flt(d.get("total_grams")) or flt(d.get("price_per_gram")):
@@ -467,6 +467,13 @@ def deal_lines(d):
 			amount=flt(d.get("total_grams")) * flt(d.get("price_per_gram")), details="",
 		)]
 	return []
+
+
+def short_label(s, product_line, grams):
+	"""'Short 1,200 g', or in lb for lb product lines (fresh frozen)."""
+	if line_unit(s, product_line) == "lb":
+		return _("Short {0} lb").format(frappe.utils.fmt_money(flt(grams) / UNIT_GRAMS["lb"], precision=1))
+	return _("Short {0} g").format(frappe.utils.fmt_money(flt(grams), precision=0))
 
 
 def lines_short(lines, stock):

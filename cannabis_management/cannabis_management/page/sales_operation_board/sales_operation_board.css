@@ -374,8 +374,10 @@
 .sob-avs .sob-av + .sob-av { margin-left: -6px; }
 .sob-av.co { width: 20px; height: 20px; font-size: 10px; }
 .sob-av.more { background: var(--sob-fill); color: var(--sob-ink2); width: 20px; height: 20px; font-size: 10px; }
-.sob-prods { display: flex; flex-direction: column; }
-.sob-prod { font-size: 13px; line-height: 18px; color: var(--sob-muted); }
+.sob-prods { display: flex; flex-wrap: wrap; gap: 4px; }
+/* one chip per Deal Products row; "+N" past two */
+.sob-prod { font-size: 12px; line-height: 20px; padding: 0 8px; border-radius: 6px; background: var(--sob-fill); color: var(--sob-ink2); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.sob-prod.more { color: var(--sob-muted); font-variant-numeric: tabular-nums; }
 .sob-card-nums { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-variant-numeric: tabular-nums; font-size: 12px; color: var(--sob-muted); padding-top: 4px; }
 .sob-card-nums b { font-size: 16px; font-weight: 600; color: var(--sob-ink); }
 .sob-card-when, .sob-card-meta { font-size: 12px; line-height: 16px; color: var(--sob-muted); overflow-wrap: anywhere; }
@@ -962,4 +964,37 @@ input[type="number"].sob-cell-in { min-width: 96px; font-variant-numeric: tabula
 	.sob-vol-grid { grid-template-columns: 1fr 1fr; }
 	.sob-tiles.sob-tiles-3 { grid-template-columns: 1fr 1fr; }
 	.sob-lost-banner { flex-direction: column; align-items: stretch; }
+}
+
+/* ---------- Update Request #3 (2 Dec 2026): New Deal products, account search, Import from CRM ---------- */
+.sob-new-deal .sob-nd-products { display: flex; flex-direction: column; gap: 8px; }
+.sob-nd-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sob-nd-total { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--sob-ink); }
+.sob-new-deal .sob-req-stock .sob-badge, .sob-new-deal .sob-req-stock { white-space: nowrap; }
+.sob-acc-box { position: relative; }
+.sob-acc-list { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20; max-height: 340px; overflow-y: auto; padding: 6px;
+	background: var(--sob-surface, #fff); border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .18), 0 0 0 1px var(--sob-line); }
+[data-theme="dark"] .sob-acc-list { background: #2c2c2e; }
+.sob-acc-list[hidden] { display: none; }
+.sob-acc-sec { font-size: 12px; font-weight: 600; color: var(--sob-muted); padding: 8px 10px 4px; }
+.sob-acc-item { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; cursor: pointer; min-height: 40px; }
+.sob-acc-item:hover, .sob-acc-item.on { background: var(--sob-hover, rgba(118, 118, 128, .12)); }
+.sob-acc-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.sob-acc-main b { font-weight: 600; color: var(--sob-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sob-acc-main .sob-muted { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sob-acc-open { flex: none; display: inline-flex; width: 28px; height: 28px; align-items: center; justify-content: center; border-radius: 8px; color: var(--sob-muted); }
+.sob-acc-open:hover { background: var(--sob-fill); color: var(--sob-ink); }
+.sob-acc-none { padding: 10px; color: var(--sob-muted); font-size: 13px; }
+.sob-crm-link { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.sob-crm-scroll { max-height: 52vh; overflow: auto; }
+.sob-crm-table { margin: 0; }
+.sob-crm-table th { position: sticky; top: 0; background: var(--modal-bg, var(--card-bg, #fff)); z-index: 1; font-weight: 600; white-space: nowrap; }
+.sob-crm-table td { vertical-align: middle; }
+.sob-crm-table tr.sob-crm-on td { opacity: .55; }
+.sob-crm-table tr.sob-crm-on td:last-child { opacity: 1; }
+.sob-crm-contact { font-size: 12px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sob-crm-foot { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+@media (max-width: 640px) {
+	.sob-crm-table th:nth-child(5), .sob-crm-table td:nth-child(5), .sob-crm-table th:nth-child(6), .sob-crm-table td:nth-child(6) { display: none; }
+	.sob-nd-foot { flex-wrap: wrap; }
 }

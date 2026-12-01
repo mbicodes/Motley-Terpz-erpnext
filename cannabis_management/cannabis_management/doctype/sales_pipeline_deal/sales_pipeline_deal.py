@@ -25,17 +25,19 @@ class SalesPipelineDeal(Document):
 		self._link_account()
 		self._check_required(s, st)
 		self.probability = st.probability
-		self._apply_requirements(s)
+		self._check_crm_lead()
+		self._apply_products(s)
 		self.deal_value = flt(self.value_override) or self._calculated_value()
 		self.weighted_value = flt(self.deal_value) * flt(self.probability) / 100.0
 		self._log_stage()
 		self._link_party()
 
-	def _apply_requirements(self, s):
-		"""Requirement lines drive the deal: first line = Product Line / Tier, totals = sum of all lines."""
-		rows = [r for r in (self.get("requirements") or []) if r.product_line or flt(r.total_grams) or flt(r.price_per_gram)]
-		if len(rows) != len(self.get("requirements") or []):
-			self.set("requirements", rows)
+	def _apply_products(self, s):
+		"""Deal Products drive the deal: first row = Product Line / Tier, totals = sum of all rows, Line Value and
+		Stock Status per row. The old single-product fields stay filled (hidden) for one release."""
+		rows = [r for r in (self.get("deal_products") or []) if r.product_line or flt(r.total_grams) or flt(r.price_per_gram)]
+		if len(rows) != len(self.get("deal_products") or []):
+			self.set("deal_products", rows)
 		if not rows:
 			return
 		tiers = {}
@@ -44,17 +46,19 @@ class SalesPipelineDeal(Document):
 			if r.tier:
 				tiers[r.product_line].append(r.tier)
 		for i, r in enumerate(rows, start=1):
+			r.idx = i
 			r.product_line = (r.product_line or "").strip()
 			r.tier = (r.tier or "").strip()
 			if not r.product_line:
-				frappe.throw(_("Requirement {0}: please choose a Product Line.").format(i))
+				frappe.throw(_("Product {0}: please choose a Product Line.").format(i))
 			if r.product_line not in tiers and r.product_line != (self._before() and self._row_line(r.name)):
-				frappe.throw(_("Requirement {0}: {1} is not a Product Line in Sales Pipeline Settings.").format(i, r.product_line))
+				frappe.throw(_("Product {0}: {1} is not a Product Line in Sales Pipeline Settings.").format(i, r.product_line))
 			if r.tier and r.tier not in tiers.get(r.product_line, []) and r.tier != (self._before() and self._row_tier(r.name)):
-				frappe.throw(_("Requirement {0}: Tier {1} is not mapped to {2} in Sales Pipeline Settings.").format(i, r.tier, r.product_line))
+				frappe.throw(_("Product {0}: Tier {1} is not mapped to {2} in Sales Pipeline Settings.").format(i, r.tier, r.product_line))
 			if flt(r.total_grams) < 0 or flt(r.price_per_gram) < 0:
-				frappe.throw(_("Requirement {0}: grams and price cannot be negative.").format(i))
+				frappe.throw(_("Product {0}: grams and price cannot be negative.").format(i))
 			r.amount = flt(r.total_grams) * flt(r.price_per_gram)
+		self._set_stock_status(s, rows)
 		grams = sum(flt(r.total_grams) for r in rows)
 		amount = sum(flt(r.amount) for r in rows)
 		self.product_line = rows[0].product_line
@@ -62,21 +66,40 @@ class SalesPipelineDeal(Document):
 		self.total_grams = grams
 		self.price_per_gram = amount / grams if grams else 0
 
+	def _set_stock_status(self, s, rows):
+		"""In stock / Short X (g, or lb for lb lines) against the sellable stock right now."""
+		stock = sales_ops.stock_map(s)
+		for r in rows:
+			stk = sales_ops.stock_for(stock, r.product_line, r.tier)
+			if not stk or not flt(r.total_grams):
+				r.stock_status = ""
+				continue
+			short = max(0.0, flt(r.total_grams) - stk.grams)
+			r.stock_status = sales_ops.short_label(s, r.product_line, short) if short else _("In stock")
+
 	def _row_line(self, name):
 		before = self._before()
-		row = next((r for r in (before.get("requirements") or []) if r.name == name), None) if before else None
+		row = next((r for r in (before.get("deal_products") or []) if r.name == name), None) if before else None
 		return row.product_line if row else None
 
 	def _row_tier(self, name):
 		before = self._before()
-		row = next((r for r in (before.get("requirements") or []) if r.name == name), None) if before else None
+		row = next((r for r in (before.get("deal_products") or []) if r.name == name), None) if before else None
 		return row.tier if row else None
 
 	def _calculated_value(self):
-		rows = self.get("requirements") or []
+		rows = self.get("deal_products") or []
 		if rows:
 			return sum(flt(r.amount) for r in rows)
 		return flt(self.total_grams) * flt(self.price_per_gram)
+
+	def _check_crm_lead(self):
+		"""One CRM Lead can be on the board only once."""
+		if not self.crm_lead:
+			return
+		other = frappe.db.get_value(sales_ops.DEAL, {"crm_lead": self.crm_lead, "name": ("!=", self.name or "")}, "name")
+		if other:
+			frappe.throw(_("CRM Lead {0} is already on the board as {1}.").format(self.crm_lead, other))
 
 	def _before(self):
 		return None if self.is_new() else self.get_doc_before_save()
@@ -170,7 +193,8 @@ class SalesPipelineDeal(Document):
 				self.set(f, acc[f])
 
 	def _check_required(self, s, st):
-		if not self.deal_owner:
+		# a CRM import whose lead owner is not an active owner arrives Unassigned for a pipeline manager to assign
+		if not self.deal_owner and not (self.is_new() and self.flags.allow_unassigned):
 			frappe.throw(_("Please choose an Owner for this deal."))
 		before = self._before()
 		moved = not before or before.stage != self.stage

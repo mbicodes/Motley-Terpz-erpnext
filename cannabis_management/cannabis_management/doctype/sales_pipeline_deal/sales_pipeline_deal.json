@@ -21,13 +21,14 @@
   "license_number",
   "customer",
   "lead",
+  "crm_lead",
   "next_step_due",
   "sample_date",
   "expected_close",
   "delivery_pickup",
   "stage_changed_on",
   "product_section",
-  "requirements",
+  "deal_products",
   "product_line",
   "tier",
   "form",
@@ -173,6 +174,15 @@
    "options": "Lead"
   },
   {
+   "description": "Frappe CRM lead this deal was imported from. One CRM Lead can be on the board only once.",
+   "fieldname": "crm_lead",
+   "fieldtype": "Link",
+   "ignore_user_permissions": 1,
+   "label": "CRM Lead",
+   "options": "CRM Lead",
+   "unique": 1
+  },
+  {
    "allow_in_quick_entry": 1,
    "description": "Required once a deal is past the first stage and still open",
    "fieldname": "next_step_due",
@@ -207,29 +217,30 @@
    "label": "Product & Value"
   },
   {
-   "description": "One row per product the buyer wants. Totals, value and stock check use all rows.",
-   "fieldname": "requirements",
+   "description": "One row per product the buyer wants. Deal Value = sum of the Line Values, unless Deal Value (manual) is set.",
+   "fieldname": "deal_products",
    "fieldtype": "Table",
-   "label": "Requirements",
+   "label": "Deal Products",
    "options": "Sales Pipeline Requirement"
   },
   {
-   "allow_in_quick_entry": 1,
    "fieldname": "product_line",
    "fieldtype": "Select",
-   "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Product Line",
    "options": "\nCold Cure\nVRR\nLLR\nDistillate\nEdibles\nBubble Hash\nFresh Frozen",
-   "read_only_depends_on": "eval:(doc.requirements || []).length"
+   "hidden": 1,
+   "read_only": 1,
+   "description": "Old single-product field, filled from the first Deal Products row. Will be removed in a later release."
   },
   {
-   "allow_in_quick_entry": 1,
    "fieldname": "tier",
    "fieldtype": "Select",
    "label": "Tier",
    "options": "\nFood grade\nT1\nT1 or T2\nT2\nT3",
-   "read_only_depends_on": "eval:(doc.requirements || []).length"
+   "hidden": 1,
+   "read_only": 1,
+   "description": "Old single-product field, filled from the first Deal Products row. Will be removed in a later release."
   },
   {
    "fieldname": "form",
@@ -241,20 +252,22 @@
    "fieldtype": "Column Break"
   },
   {
-   "allow_in_quick_entry": 1,
    "fieldname": "total_grams",
    "fieldtype": "Float",
    "label": "Total Grams",
    "precision": "0",
-   "read_only_depends_on": "eval:(doc.requirements || []).length"
+   "hidden": 1,
+   "read_only": 1,
+   "description": "Old single-product field: total / average of the Deal Products rows. Will be removed in a later release."
   },
   {
-   "allow_in_quick_entry": 1,
    "fieldname": "price_per_gram",
    "fieldtype": "Currency",
    "label": "Price per Gram",
-   "read_only_depends_on": "eval:(doc.requirements || []).length",
-   "precision": "6"
+   "precision": "6",
+   "hidden": 1,
+   "read_only": 1,
+   "description": "Old single-product field: total / average of the Deal Products rows. Will be removed in a later release."
   },
   {
    "description": "Manual deal value. Used instead of the calculated value when set.",
@@ -404,7 +417,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-16 09:00:00.000000",
+ "modified": "2026-12-02 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Cannabis Management",
  "name": "Sales Pipeline Deal",

@@ -252,6 +252,9 @@
 			this.acc_cols = this.read_cols(LS_ACC_COLS, ACC_COLS, ACC_DEFAULT_COLS);
 
 			page.set_primary_action(__('New Deal'), () => this.new_deal(), 'add');
+			// Frappe CRM leads onto the Deals board (shown once the board knows the user may import)
+			this.$crm_btn = page.add_button(__('Import from CRM'), () => this.import_crm());
+			this.$crm_btn.hide();
 			page.add_button(__('Export'), () => this.export_xlsx());
 			page.add_menu_item(__('Deal List'), () => frappe.set_route('List', DT));
 			page.add_menu_item(__('Account List'), () => frappe.set_route('List', ACC_DT));
@@ -838,6 +841,7 @@
 		// New Lead on the Leads board, New Deal on the Deals board
 		set_primary() {
 			const lead = this.state.board === 'lead';
+			if (this.$crm_btn) this.$crm_btn.toggle(!lead && !!this.data.can_import_crm);
 			const key = lead ? 'lead' : 'deal';
 			if (this._prim === key) return;
 			this._prim = key;
@@ -984,8 +988,11 @@
 				const ppg = lines.length < 2 ? (+(lines[0] || {}).price_per_gram || +d.price_per_gram || 0) : 0;
 				amount = qty(by[f], f) + (ppg ? ' @ ' + (f === 'lb' ? money2(ppg * LB) + '/lb' : money2(ppg) + '/g') : '');
 			} else if (fams.length) amount = qty_pair(by);
-			const prods = lines.length ? lines.map(l => [l.product_line, l.tier].filter(Boolean).join(' · ') + (lines.length > 1 && +l.total_grams ? ' · ' + qty(l.total_grams, this.fam_of(l.product_line)) : ''))
+			// one chip per product ("Cold Cure · T2"); more than two: the first two and "+N"
+			const names = lines.length ? lines.map(l => [l.product_line, l.tier].filter(Boolean).join(' · '))
 				: [[d.product_line, d.tier].filter(Boolean).join(' · ')].filter(Boolean);
+			const prods = names.length > 2 ? names.slice(0, 2) : names;
+			const more = names.length > 2 ? names.length - 2 : 0;
 			const volume = this.state.measure === 'volume';
 			const big = volume ? (qty_pair(by) || '—') : (d.deal_value ? usd(d.deal_value) : '—');
 			const small = volume ? (d.deal_value ? usd(d.deal_value) : '') : amount;
@@ -1006,7 +1013,7 @@
 					</div>
 					${opts.stage_chip && !d.is_lost ? this.stage_chip(d.stage) : ''}
 					${lost}
-					${prods.length ? `<div class="sob-prods">${prods.map(p => `<span class="sob-prod">${esc(p)}</span>`).join('')}</div>` : ''}
+					${prods.length ? `<div class="sob-prods">${prods.map(p => `<span class="sob-prod">${esc(p)}</span>`).join('')}${more ? `<span class="sob-prod more" data-tip="${esc(names.slice(2).join(', '))}">+${more}</span>` : ''}</div>` : ''}
 					<div class="sob-card-nums"><b>${esc(big)}</b><span>${esc(small)}</span></div>
 					${d.timeline ? `<div class="sob-card-when">${esc(d.timeline)}</div>` : ''}
 					${meta ? `<div class="sob-card-meta">${esc(meta)}</div>` : ''}
@@ -1024,7 +1031,7 @@
 			const n = esc(d.name);
 			const acts = [
 				b(`data-pop="notes" data-deal="${n}" aria-haspopup="dialog"`, NOTE_ICON, __('Notes: add one or read the latest')),
-				b(`data-pop="reqs" data-deal="${n}" aria-haspopup="dialog"`, ICON.box, __('Requirements: product lines, quantity and price')),
+				b(`data-pop="reqs" data-deal="${n}" aria-haspopup="dialog"`, ICON.box, __('Products: product lines, quantity and price')),
 			];
 			if (can) {
 				acts.push(b(`data-pop="follow" data-deal="${n}" aria-haspopup="dialog"`, ICON.clock, __('Set the next follow-up')));
@@ -1667,8 +1674,7 @@
 			return `<div class="sob-f sob-ed" role="button" tabindex="0" data-ed="${field}" data-tip="${esc(__('Click to edit, Enter to save'))}"><span>${esc(label)}</span><span>${shown || empty}${pen}</span></div>`;
 		}
 
-		// Requirement lines: a deal can ask for several product lines. Changes save as soon as a field changes.
-		// Requirement lines: a deal can ask for several product lines. Fresh frozen is entered in lb and $/lb, extracts in g
+		// Deal Products: a deal can ask for several product lines. Fresh frozen is entered in lb and $/lb, extracts in g
 		// and $/g; everything is stored in grams. Changes save as soon as a field changes.
 		req_editor(d, opts) {
 			opts = opts || {};
@@ -1697,22 +1703,22 @@
 				const p = +l.price_per_gram ? (lb ? r2(l.price_per_gram * LB) : r3(l.price_per_gram)) : '';
 				return `<div class="sob-req${l.draft ? ' draft' : ''}" data-req="${k}">
 					<div class="sob-req-head"><span class="sob-req-n">${i + 1}</span>
-						<select data-req-field="product_line" aria-label="${esc(__('Product line, requirement {0}', [i + 1]))}"${dis}>${line_opts}</select>
-						<select data-req-field="tier" aria-label="${esc(__('Tier, requirement {0}', [i + 1]))}"${editable && tiers.length ? '' : ' disabled'}>${tier_opts}</select>
-						${editable ? `<button type="button" class="sob-x sm" data-req-remove="${k}" aria-label="${esc(__('Remove requirement {0}', [i + 1]))}" data-tip="${esc(__('Remove this line'))}">${svg(ICON.x, 14)}</button>` : ''}
+						<select data-req-field="product_line" aria-label="${esc(__('Product line, product {0}', [i + 1]))}"${dis}>${line_opts}</select>
+						<select data-req-field="tier" aria-label="${esc(__('Tier, product {0}', [i + 1]))}"${editable && tiers.length ? '' : ' disabled'}>${tier_opts}</select>
+						${editable ? `<button type="button" class="sob-x sm" data-req-remove="${k}" aria-label="${esc(__('Remove product {0}', [i + 1]))}" data-tip="${esc(__('Remove this product'))}">${svg(ICON.x, 14)}</button>` : ''}
 					</div>
 					<div class="sob-req-nums">
 						<label data-tip="${esc(lb ? __('Fresh frozen is counted in lb') : __('Extracts are counted in grams'))}">${lb ? __('Pounds') : __('Grams')}<input type="number" min="0" step="any" inputmode="decimal" data-req-field="total_grams" data-unit="${f}" data-keep="req:${k}:g" value="${esc(q)}"${dis}></label>
 						<label data-tip="${esc(lb ? __('Price per lb') : __('Price per gram'))}">${lb ? __('Price / lb') : __('Price / g')}<input type="number" min="0" step="any" inputmode="decimal" data-req-field="price_per_gram" data-unit="${f}" data-keep="req:${k}:p" value="${esc(p)}"${dis}></label>
-						<div class="sob-req-amt"><span>${__('Amount')}</span><b>${amount ? usd(amount) : '—'}</b></div>
+						<div class="sob-req-amt"><span>${__('Line value')}</span><b>${amount ? usd(amount) : '—'}</b></div>
 						<div class="sob-req-stock">${stock}</div>
 					</div>
 				</div>`;
 			};
 			return `<div class="sob-block sob-reqs${busy}">
-				${opts.bare ? '' : `<div class="sob-cap">${__('Requirements')}</div>`}
-				${lines.length ? lines.map(row).join('') : `<div class="sob-muted">${__('No product requirements yet')}</div>`}
-				${editable ? `<button type="button" class="sob-btn sm sob-req-add" data-act="req-add">${svg(ICON.plus, 14)}${__('Add requirement')}</button>` : ''}
+				${opts.bare ? '' : `<div class="sob-cap">${__('Products')}</div>`}
+				${lines.length ? lines.map(row).join('') : `<div class="sob-muted">${__('No products yet')}</div>`}
+				${editable ? `<button type="button" class="sob-btn sm sob-req-add" data-act="req-add">${svg(ICON.plus, 14)}${__('Add product')}</button>` : ''}
 			</div>`;
 		}
 
@@ -1736,7 +1742,7 @@
 				<div class="sob-tile" data-tip="${esc(__('Deal value × {0}% for {1}', [+st.probability || 0, __(d.stage)]))}"><span>${__('Weighted')}</span><b>${value ? usd(value * (+st.probability || 0) / 100) : '—'}</b></div>
 				<div class="sob-tile"><span>${__('Quantity')}</span><b>${esc(qty_pair(by) || '—')}</b></div>
 				<div class="sob-tile"><span>${lines.length > 1 ? __('Avg price') : __('Price')}</span><b>${avg ? money2(avg) + '/' + (f === 'lb' ? 'lb' : 'g') : '—'}</b></div>
-			</div>${manual ? `<div class="sob-manual-note"><span class="sob-muted">${__('Manual deal value. Calculated from the requirements: {0}.', [calc ? usd(calc) : '$0'])}</span>
+			</div>${manual ? `<div class="sob-manual-note"><span class="sob-muted">${__('Manual deal value. Calculated from the products: {0}.', [calc ? usd(calc) : '$0'])}</span>
 				${this.can_edit(d) ? `<button type="button" class="sob-link" data-act="value-reset">${__('Use calculated value')}</button>` : ''}</div>`
 				: (this.can_edit(d) ? `<div class="sob-muted">${__('Click Deal value to enter it by hand')}</div>` : '')}`;
 		}
@@ -1781,8 +1787,11 @@
 					${this.ed(d, 'location_address', __('Location / Address'), { type: 'textarea', placeholder: __('Add location') })}
 					${this.ed(d, 'license_number', __('License #'), { placeholder: __('Add license number') })}
 				</div>` : '';
+			// imported from Frappe CRM: one-way, so the CRM lead stays the place for its CRM history
+			const crm = !d._acc && d.crm_lead ? `<div class="sob-crm-link"><span class="sob-badge lead">${__('CRM')}</span>
+				<a href="/crm/leads/${encodeURIComponent(d.crm_lead)}" target="_blank" rel="noopener">${__('Open in CRM')}</a><span class="sob-muted">${esc(d.crm_lead)}</span></div>` : '';
 			const locked = !editable && this.data.can_write ? `<div class="sob-muted">${d._acc ? __('Only the relationship manager, people with a deal here or a pipeline manager can edit the buyer.') : __('Only the deal owner or a pipeline manager can edit the buyer.')}</div>` : '';
-			return `<div class="sob-block"><div class="sob-cap">${__('Customer / Lead')}</div>${head}${search}</div>${fields}${locked}`;
+			return `<div class="sob-block"><div class="sob-cap">${__('Customer / Lead')}</div>${head}${search}${crm}</div>${fields}${locked}`;
 		}
 
 		note_section(d, f, label, editable) {
@@ -2114,7 +2123,7 @@
 				body = `${this.req_editor(d)}
 					${this.value_tiles(d)}
 					<div class="sob-fields">
-						${field(__('Stock check'), (d.lines || []).length ? (d.short ? `${__('Short')} ${n0(d.short)} g ${__('across all requirements')}` : __('In stock for all requirements')) : '')}
+						${field(__('Stock check'), (d.lines || []).length ? (d.short ? `${__('Short')} ${n0(d.short)} g ${__('across all products')}` : __('In stock for all products')) : '')}
 						${field(__('Form'), d.form)}
 						${field(__('Size per strain'), d.size_per_strain)}${field(__('Strain profiles'), d.strain_profiles)}
 						${field(__('Samples'), d.samples)}${field(__('Copack'), d.copack)}${field(__('Hardware'), d.hardware)}
@@ -2680,7 +2689,7 @@
 			if (w && !w.some(l => l.draft) && !this.busy[name] && !(this.req_dirty || {})[name]) delete this.work[name];
 		}
 
-		// Send the requirement lines; edits made while a save is running are sent right after it.
+		// Send the Deal Products rows; edits made while a save is running are sent right after it.
 		save_lines(name, msg) {
 			const d = this.find(name);
 			if (!d) return;
@@ -2696,8 +2705,8 @@
 			d.weighted_value = d.deal_value * (+d.probability || 0) / 100;
 			this.busy[name] = true;
 			this.render();
-			frappe.xcall(M + 'update_deal', { name, values: { requirements: payload } }).then(r => {
-				const names = (r && r.requirements) || [];
+			frappe.xcall(M + 'update_deal', { name, values: { deal_products: payload } }).then(r => {
+				const names = (r && r.deal_products) || [];
 				sent.forEach((l, i) => { if (names[i]) { l.name = names[i]; } });
 				if (msg) frappe.show_alert({ message: msg, indicator: 'green' });
 			}).catch(() => {
@@ -2738,7 +2747,7 @@
 			if (!row) return;
 			w.splice(w.indexOf(row), 1);
 			if (row.draft) { this.refresh_req(name); this.drop_work(name); return; }
-			this.save_lines(name, __('Requirement removed'));
+			this.save_lines(name, __('Product removed'));
 		}
 
 		req_change(name, el) {
@@ -2759,7 +2768,7 @@
 			if (f === 'product_line' && row.tier && !this.tiers_for(v).includes(row.tier)) row.tier = '';
 			if (row.draft && !row.product_line) { this.refresh_req(name); return; }
 			row.draft = false;
-			this.save_lines(name, f === 'product_line' || f === 'tier' ? __('Requirement updated') : __('Saved'));
+			this.save_lines(name, f === 'product_line' || f === 'tier' ? __('Product updated') : __('Saved'));
 		}
 
 		// ---------- volume rows of an account (shared by the drawer and the pop-up) ----------
@@ -2909,7 +2918,7 @@
 			const d = this.find(this.pop.name);
 			if (!d) { this.close_pop(); return; }
 			const kind = this.pop.kind;
-			const titles = { notes: __('Notes'), reqs: __('Requirements'), vol: __('Volume and demand'), follow: __('Next follow-up'), stage: d._acc ? __('Lead status') : __('Move to') };
+			const titles = { notes: __('Notes'), reqs: __('Products'), vol: __('Volume and demand'), follow: __('Next follow-up'), stage: d._acc ? __('Lead status') : __('Move to') };
 			let body = '';
 			if (kind === 'notes') body = this.pop_notes(d);
 			else if (kind === 'reqs') body = this.pop_reqs(d);
@@ -2956,7 +2965,7 @@
 
 		pop_reqs(d) {
 			const value = +d.deal_value || 0;
-			const locked = this.can_edit(d) ? '' : `<div class="sob-muted">${__('Only the deal owner or a pipeline manager can change the requirements.')}</div>`;
+			const locked = this.can_edit(d) ? '' : `<div class="sob-muted">${__('Only the deal owner or a pipeline manager can change the products.')}</div>`;
 			return `
 				${this.req_editor(d, { bare: true })}
 				${locked}
@@ -3236,6 +3245,58 @@
 		}
 
 		// New Deal: for an account on the Leads board (preset when started from one), or a new account by name / Customer
+		// In stock / Short X for a product row, from the sellable stock the board loaded (same rule as the server)
+		stock_badge(l) {
+			const st = (this.data && this.data.stock) || {};
+			if (!l.product_line || !(+l.total_grams)) return '';
+			const k1 = l.product_line + '|' + (l.tier || ''), k2 = l.product_line + '|';
+			const g = Object.prototype.hasOwnProperty.call(st, k1) ? st[k1] : (Object.prototype.hasOwnProperty.call(st, k2) ? st[k2] : null);
+			if (g == null) return '';
+			const f = this.fam_of(l.product_line);
+			const tip = esc(__('{0} available in the sellable warehouses', [qty(g, f)]));
+			const short = Math.max(0, (+l.total_grams || 0) - (+g || 0));
+			return short > 0 ? `<span class="sob-badge act" title="${tip}">${__('Short')} ${esc(qty(short, f))}</span>`
+				: `<span class="sob-badge ok" title="${tip}">${__('In stock')}</span>`;
+		}
+
+		// New Deal dialog: Deal Products rows. Tiers differ per product line and fresh frozen is typed in lb and $/lb,
+		// which a standard grid cannot do per row, so this small editor keeps the drawer's look.
+		nd_rows_html(rows) {
+			const all_lines = this.s.product_lines || [];
+			const o = (v, t, cur) => `<option value="${esc(v)}"${(cur || '') === v ? ' selected' : ''}>${esc(t)}</option>`;
+			const row = (l, i) => {
+				const tiers = this.tiers_for(l.product_line);
+				const lb = this.fam_of(l.product_line) === 'lb';
+				const f = lb ? 'lb' : 'g';
+				const amount = (+l.total_grams || 0) * (+l.price_per_gram || 0);
+				const q = +l.total_grams ? (lb ? r3(l.total_grams / LB) : r3(l.total_grams)) : '';
+				const p = +l.price_per_gram ? (lb ? r2(l.price_per_gram * LB) : r3(l.price_per_gram)) : '';
+				return `<div class="sob-req" data-nd-row="${i}">
+					<div class="sob-req-head"><span class="sob-req-n">${i + 1}</span>
+						<select data-nd-field="product_line" aria-label="${esc(__('Product line, product {0}', [i + 1]))}">${o('', __('Choose a product line'), l.product_line)}${all_lines.map(x => o(x, x, l.product_line)).join('')}</select>
+						<select data-nd-field="tier" aria-label="${esc(__('Tier, product {0}', [i + 1]))}"${tiers.length ? '' : ' disabled'}>${tiers.length ? o('', __('No tier'), l.tier) + tiers.map(x => o(x, x, l.tier)).join('') : o('', l.product_line ? __('No tiers for this line') : __('Tier'), '')}</select>
+						<button type="button" class="sob-x sm" data-nd-remove="${i}" aria-label="${esc(__('Remove product {0}', [i + 1]))}" title="${esc(__('Remove this product'))}">${svg(ICON.x, 14)}</button>
+					</div>
+					<div class="sob-req-nums">
+						<label>${lb ? __('Pounds') : __('Grams')}<input type="number" min="0" step="any" inputmode="decimal" data-nd-field="total_grams" data-unit="${f}" value="${esc(q)}"></label>
+						<label>${lb ? __('Price / lb') : __('Price / g')}<input type="number" min="0" step="any" inputmode="decimal" data-nd-field="price_per_gram" data-unit="${f}" value="${esc(p)}"></label>
+						<div class="sob-req-amt"><span>${__('Line value')}</span><b data-nd-amt>${amount ? usd(amount) : '—'}</b></div>
+						<div class="sob-req-stock" data-nd-stock>${this.stock_badge(l)}</div>
+					</div>
+				</div>`;
+			};
+			return `<div class="sob-reqs sob-nd-products">
+				${rows.length ? rows.map(row).join('') : `<div class="sob-muted">${__('No products yet. A deal can be saved without one.')}</div>`}
+				<div class="sob-nd-foot"><button type="button" class="sob-btn sm" data-nd-add>${svg(ICON.plus, 14)}${__('Add product')}</button>
+					<span class="sob-nd-total" data-nd-total>${this.nd_total_text(rows)}</span></div>
+			</div>`;
+		}
+
+		nd_total_text(rows) {
+			const total = rows.reduce((a, l) => a + (+l.total_grams || 0) * (+l.price_per_gram || 0), 0);
+			return total ? __('Deal value {0}', [usd(total)]) : '';
+		}
+
 		new_deal(opts) {
 			opts = opts || {};
 			const me = this.data.user;
@@ -3243,10 +3304,10 @@
 			const open_stages = this.stages_of('deal').filter(x => !x.is_closed);
 			const def_stage = this.first_stage_of('deal');
 			const preset = opts.account ? this.find(opts.account) : null;
-			const lines = this.s.product_lines || [];
 			const prio = this.s.lists.priority || [];
 			let co = [];
-			const tier_opts = line => [''].concat(this.tiers_for(line));
+			// Deal Products rows (grams and $/g inside; lb lines are converted while typing)
+			const rows = [{ product_line: this.state.prods.length === 1 ? this.state.prods[0] : '', tier: '', total_grams: 0, price_per_gram: 0 }];
 			const render_co = () => {
 				const owner = dlg.get_value('deal_owner');
 				co = co.filter(u => u !== owner);
@@ -3258,14 +3319,20 @@
 						<p class="help-box small text-muted">${__('Optional. Co-owners see and edit the deal like the owner.')}</p>
 					</div>`);
 			};
+			const render_rows = focus => {
+				const $w = dlg.fields_dict.products_html.$wrapper;
+				$w.html(this.nd_rows_html(rows));
+				if (focus != null) { const el = $w.find(`[data-nd-row="${focus}"] [data-nd-field="product_line"]`).get(0); if (el) el.focus(); }
+			};
 			const follow_needed = st => { const x = this.stage(st) || {}; return !!x.name && !x.is_closed && x.name !== this.s.first_stage; };
 			const dlg = new frappe.ui.Dialog({
 				title: preset ? __('New deal for {0}', [preset.account]) : __('New Deal'),
+				size: 'large',
 				fields: [
 					{ fieldname: 'pipeline_account', fieldtype: 'Link', options: ACC_DT, label: __('Lead / Account'), default: preset ? preset.name : '',
 						description: __('The account on the Leads board. Leave empty to start a new account.') },
-					{ fieldname: 'account', fieldtype: 'Data', label: __('New account name'), depends_on: 'eval:!doc.pipeline_account',
-						description: __('Required unless you choose an account or a Buyer.') },
+					{ fieldname: 'account', fieldtype: 'Data', label: __('Account'), depends_on: 'eval:!doc.pipeline_account',
+						description: __('Type two letters to find existing deals, CRM leads and customers. No match: a new account is made with this name.') },
 					{ fieldname: 'customer', fieldtype: 'Link', options: 'Customer', label: __('Buyer'), depends_on: 'eval:!doc.pipeline_account',
 						description: __('Optional. Choose an existing Customer to fill in the account and contact details.'),
 						onchange: () => {
@@ -3276,72 +3343,300 @@
 								if (n && !dlg.get_value('account') && dlg.get_value('customer') === v) dlg.set_value('account', n);
 							});
 						} },
+					{ fieldtype: 'Column Break' },
 					{ fieldname: 'stage', fieldtype: 'Select', label: __('Stage'), reqd: 1, options: open_stages.map(x => ({ value: x.name, label: __(x.name) })), default: def_stage,
 						onchange: () => dlg.set_df_property('next_step_due', 'reqd', follow_needed(dlg.get_value('stage')) ? 1 : 0) },
 					{ fieldname: 'deal_owner', fieldtype: 'Select', label: __('Owner'), reqd: 1, options: choices.map(o => ({ value: o.user, label: o.name })),
 						default: choices.some(o => o.user === me) ? me : (choices[0] || {}).user, onchange: () => render_co() },
-					{ fieldname: 'co_html', fieldtype: 'HTML' },
 					{ fieldname: 'priority', fieldtype: 'Select', label: __('Priority'), options: prio, default: prio[Math.floor(prio.length / 2)] || '' },
 					{ fieldname: 'next_step_due', fieldtype: 'Date', label: __('Next Follow-up'), reqd: follow_needed(def_stage) ? 1 : 0 },
-					{ fieldtype: 'Section Break', label: __('Product') },
-					{ fieldname: 'product_line', fieldtype: 'Select', label: __('Product Line'), options: [''].concat(lines), default: this.state.prods.length === 1 ? this.state.prods[0] : '',
-						onchange: () => {
-							const line = dlg.get_value('product_line');
-							const t = tier_opts(line);
-							dlg.set_df_property('tier', 'options', t);
-							dlg.set_df_property('tier', 'read_only', t.length > 1 ? 0 : 1);
-							if (!t.includes(dlg.get_value('tier'))) dlg.set_value('tier', '');
-							// fresh frozen is quoted in lb and $/lb, extracts in grams and $/g
-							const lb = this.fam_of(line) === 'lb';
-							dlg.set_df_property('total_grams', 'label', lb ? __('Pounds') : __('Total Grams'));
-							dlg.set_df_property('price_per_gram', 'label', lb ? __('Price per lb') : __('Price per Gram'));
-						} },
-					{ fieldname: 'tier', fieldtype: 'Select', label: __('Tier'), options: tier_opts(this.state.prods.length === 1 ? this.state.prods[0] : ''), read_only: tier_opts(this.state.prods.length === 1 ? this.state.prods[0] : '').length > 1 ? 0 : 1 },
-					{ fieldtype: 'Column Break' },
-					{ fieldname: 'total_grams', fieldtype: 'Float', label: __('Total Grams') },
-					{ fieldname: 'price_per_gram', fieldtype: 'Currency', label: __('Price per Gram') },
-					{ fieldname: 'value_override', fieldtype: 'Currency', label: __('Deal Value (manual)'), description: __('Optional. Leave empty to use grams × price.') },
 					{ fieldtype: 'Section Break' },
-					{ fieldname: 'more_html', fieldtype: 'HTML', options: `<p class="help-box small text-muted">${__('Need more than one product? Add more requirements in the deal after it is created.')}</p>` },
+					{ fieldname: 'co_html', fieldtype: 'HTML' },
+					{ fieldtype: 'Section Break', label: __('Products') },
+					{ fieldname: 'products_html', fieldtype: 'HTML' },
+					{ fieldname: 'value_override', fieldtype: 'Currency', label: __('Deal Value (manual)'), description: __('Optional. Leave empty to use the sum of the line values.') },
 				],
 				primary_action_label: __('Create deal'),
-				primary_action: v => {
-					if (!v.pipeline_account && !(v.account || '').trim() && !v.customer) { frappe.msgprint(__('Please choose the account, or enter a new account name.')); return; }
-					if (follow_needed(v.stage) && !v.next_step_due) { frappe.msgprint(__('Please set a Next Follow-up date. It is required for deals in {0}.', [__(v.stage)])); return; }
-					const values = {};
-					const keys = v.pipeline_account ? ['pipeline_account'] : ['account', 'customer'];
-					keys.concat(['stage', 'deal_owner', 'priority', 'next_step_due', 'product_line', 'tier', 'total_grams', 'price_per_gram', 'value_override'])
-						.forEach(k => { if (v[k] !== undefined && v[k] !== null && v[k] !== '' && !(NUM_FIELDS.includes(k) && !+v[k])) values[k] = v[k]; });
-					if (co.length) values.co_owners = co.slice();
-					if (this.fam_of(values.product_line) === 'lb') {
-						if (values.total_grams) values.total_grams = +values.total_grams * LB;
-						if (values.price_per_gram) values.price_per_gram = +values.price_per_gram / LB;
-					}
-					const acc = v.pipeline_account ? this.find(v.pipeline_account) : null;
-					dlg.disable_primary_action();
-					frappe.xcall(M + 'create_deal', { values }).then(name => {
-						dlg.hide();
-						frappe.show_alert({ message: __('Deal created for {0}', [acc ? acc.account : (values.account || values.customer)]), indicator: 'green' });
-						this.load().then(() => this.open(name));
-					}).catch(() => dlg.enable_primary_action());
-				},
+				primary_action: v => submit(v, false),
 				secondary_action_label: __('Open full form'),
 				secondary_action: () => {
 					const v = dlg.get_values(true) || {};
 					dlg.hide();
-					const opts = {};
-					['pipeline_account', 'account', 'customer', 'stage', 'deal_owner', 'priority', 'next_step_due', 'product_line', 'tier', 'total_grams', 'price_per_gram'].forEach(k => { if (v[k]) opts[k] = v[k]; });
-					frappe.new_doc(DT, opts);
+					const o2 = {};
+					['pipeline_account', 'account', 'customer', 'stage', 'deal_owner', 'priority', 'next_step_due'].forEach(k => { if (v[k]) o2[k] = v[k]; });
+					frappe.new_doc(DT, o2);
 				},
 			});
+			const submit = (v, allow_duplicate) => {
+				v = v || dlg.get_values(true) || {};
+				if (!v.pipeline_account && !(v.account || '').trim() && !v.customer) { frappe.msgprint(__('Please choose the account, or enter a new account name.')); return; }
+				if (follow_needed(v.stage) && !v.next_step_due) { frappe.msgprint(__('Please set a Next Follow-up date. It is required for deals in {0}.', [__(v.stage)])); return; }
+				const used = rows.filter(r => r.product_line || +r.total_grams || +r.price_per_gram);
+				const bad = used.findIndex(r => !r.product_line);
+				if (bad >= 0) { frappe.msgprint(__('Product {0}: please choose a product line, or remove the row.', [rows.indexOf(used[bad]) + 1])); return; }
+				const values = {};
+				const keys = v.pipeline_account ? ['pipeline_account'] : ['account', 'customer'];
+				keys.concat(['stage', 'deal_owner', 'priority', 'next_step_due', 'value_override'])
+					.forEach(k => { if (v[k] !== undefined && v[k] !== null && v[k] !== '' && !(NUM_FIELDS.includes(k) && !+v[k])) values[k] = v[k]; });
+				if (co.length) values.co_owners = co.slice();
+				values.deal_products = used.map(r => ({ product_line: r.product_line, tier: r.tier || '', total_grams: +r.total_grams || 0, price_per_gram: +r.price_per_gram || 0 }));
+				if (allow_duplicate) values.allow_duplicate = 1;
+				const acc = v.pipeline_account ? this.find(v.pipeline_account) : null;
+				dlg.disable_primary_action();
+				frappe.xcall(M + 'create_deal', { values }).then(r => {
+					dlg.enable_primary_action();
+					if (r && r.duplicate) { this.duplicate_prompt(r.duplicate, dlg, () => submit(v, true)); return; }
+					dlg.hide();
+					frappe.show_alert({ message: __('Deal created for {0}', [acc ? acc.account : (values.account || values.customer)]), indicator: 'green' });
+					this.load().then(() => this.open(r));
+				}).catch(() => dlg.enable_primary_action());
+			};
+			dlg.$wrapper.addClass('sob-new-deal');
 			dlg.$wrapper.on('click', '[data-new-co]', e => {
 				const u = $(e.currentTarget).attr('data-new-co');
 				co = co.includes(u) ? co.filter(x => x !== u) : co.concat([u]);
 				render_co();
 			});
+			// product rows
+			dlg.$wrapper.on('click', '[data-nd-add]', () => { rows.push({ product_line: '', tier: '', total_grams: 0, price_per_gram: 0 }); render_rows(rows.length - 1); });
+			dlg.$wrapper.on('click', '[data-nd-remove]', e => { rows.splice(+$(e.currentTarget).attr('data-nd-remove'), 1); render_rows(); });
+			dlg.$wrapper.on('change', 'select[data-nd-field]', e => {
+				const el = e.currentTarget, i = +$(el).closest('[data-nd-row]').attr('data-nd-row'), f = el.getAttribute('data-nd-field');
+				const r = rows[i];
+				if (!r) return;
+				r[f] = el.value;
+				if (f === 'product_line' && r.tier && !this.tiers_for(r.product_line).includes(r.tier)) r.tier = '';
+				render_rows();
+				$(dlg.fields_dict.products_html.$wrapper).find(`[data-nd-row="${i}"] [data-nd-field="${f === 'product_line' ? 'tier' : 'total_grams'}"]`).trigger('focus');
+			});
+			dlg.$wrapper.on('input', 'input[data-nd-field]', e => {
+				const el = e.currentTarget, $row = $(el).closest('[data-nd-row]'), r = rows[+$row.attr('data-nd-row')], f = el.getAttribute('data-nd-field');
+				if (!r) return;
+				let n = el.value === '' ? 0 : Number(el.value);
+				if (!isFinite(n) || n < 0) n = 0;
+				// fresh frozen is typed in lb and $/lb; kept in grams and $/g
+				if (el.getAttribute('data-unit') === 'lb') n = f === 'total_grams' ? n * LB : n / LB;
+				r[f] = n;
+				const amount = (+r.total_grams || 0) * (+r.price_per_gram || 0);
+				$row.find('[data-nd-amt]').text(amount ? usd(amount) : '—');
+				$row.find('[data-nd-stock]').html(this.stock_badge(r));
+				dlg.$wrapper.find('[data-nd-total]').text(this.nd_total_text(rows));
+			});
 			render_co();
+			render_rows();
+			this.account_search(dlg);
 			dlg.show();
 			this._new_dlg = dlg;
+		}
+
+		// "An open deal for X already exists." Open existing / Create anyway.
+		duplicate_prompt(dup, parent, create_anyway) {
+			const d = new frappe.ui.Dialog({
+				title: __('Possible duplicate'),
+				fields: [{ fieldtype: 'HTML', fieldname: 'msg' }],
+				primary_action_label: __('Open existing'),
+				primary_action: () => {
+					d.hide();
+					if (!dup.can_open) { frappe.msgprint(__('{0} belongs to {1}. Ask them or a pipeline manager to add you as a co-owner.', [dup.name, dup.owner_name])); return; }
+					if (parent) parent.hide();
+					this.open_deal(dup.name);
+				},
+				secondary_action_label: __('Create anyway'),
+				secondary_action: () => { d.hide(); create_anyway(); },
+			});
+			d.fields_dict.msg.$wrapper.html(`<p>${esc(__('An open deal for {0} already exists.', [dup.account]))}</p>
+				<p class="text-muted small">${esc([dup.name, __(dup.stage), dup.owner_name].filter(Boolean).join(' · '))}</p>`);
+			d.show();
+		}
+
+		// open a deal that may not be on the loaded board yet (just imported, or filtered out)
+		open_deal(name) {
+			if (this.find(name)) { this.open(name); return; }
+			this.load().then(() => this.open(name));
+		}
+
+		// New Deal > Account: search-as-you-type over deals on this board, CRM leads and Customers (5 each).
+		account_search(dlg) {
+			const ctl = dlg.fields_dict.account;
+			if (!ctl || !ctl.$input) return;
+			const $in = ctl.$input.attr({ autocomplete: 'off', role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': 'sob-acc-list' });
+			const $list = $(`<div class="sob-acc-list" id="sob-acc-list" role="listbox" hidden></div>`).insertAfter($in);
+			$in.parent().addClass('sob-acc-box');
+			let items = [], idx = -1, seq = 0;
+			const open_icon = href => `<a class="sob-acc-open" href="${esc(href)}" target="_blank" rel="noopener" title="${esc(__('Open in a new tab'))}" aria-label="${esc(__('Open in a new tab'))}">${svg('<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/>', 14)}</a>`;
+			const show = res => {
+				items = [];
+				const sec = (label, rows, fn) => rows.length ? `<div class="sob-acc-sec" role="presentation">${esc(label)}</div>` + rows.map(r => { items.push(fn.kind ? Object.assign({ kind: fn.kind }, r) : r); return fn(r, items.length - 1); }).join('') : '';
+				const deal = Object.assign((r, i) => `<div class="sob-acc-item" role="option" id="sob-acc-${i}" data-acc-i="${i}">
+						<span class="sob-acc-main"><b>${esc(r.account)}</b><span class="sob-muted">${esc([__(r.stage), r.owner_name].join(' · '))}</span></span>
+						${r.can_open ? open_icon('/app/' + ROUTE + '?deal=' + encodeURIComponent(r.name)) : ''}</div>`, { kind: 'deal' });
+				const lead = Object.assign((r, i) => `<div class="sob-acc-item" role="option" id="sob-acc-${i}" data-acc-i="${i}">
+						<span class="sob-acc-main"><b>${esc(r.title)}</b><span class="sob-muted">${esc([r.person, r.status, r.owner_name].filter(Boolean).join(' · '))}${r.on_board ? ' · ' + esc(__('On board')) : ''}</span></span>
+						${open_icon('/crm/leads/' + encodeURIComponent(r.name))}</div>`, { kind: 'crm' });
+				const cust = Object.assign((r, i) => `<div class="sob-acc-item" role="option" id="sob-acc-${i}" data-acc-i="${i}">
+						<span class="sob-acc-main"><b>${esc(r.title)}</b><span class="sob-muted">${esc([__('Customer'), r.group].filter(Boolean).join(' · '))}</span></span>
+						${open_icon('/app/customer/' + encodeURIComponent(r.name))}</div>`, { kind: 'customer' });
+				const html = sec(__('Deals on this board'), res.deals || [], deal) + sec(__('CRM leads'), res.crm_leads || [], lead) + sec(__('Customers'), res.customers || [], cust);
+				idx = -1;
+				$list.html(html || `<div class="sob-acc-none">${esc(__('No match. Save creates a new deal for "{0}".', [$in.val().trim()]))}</div>`).prop('hidden', false);
+				$in.attr('aria-expanded', 'true');
+			};
+			const hide = () => { $list.prop('hidden', true); $in.attr('aria-expanded', 'false').removeAttr('aria-activedescendant'); };
+			const search = () => {
+				const txt = ($in.val() || '').trim();
+				const mine = ++seq;
+				if (txt.length < 2) { hide(); return; }
+				frappe.xcall(M + 'search_accounts', { txt }).then(res => { if (mine === seq && document.activeElement === $in.get(0)) show(res || {}); });
+			};
+			const mark = () => {
+				$list.find('.sob-acc-item').removeClass('on');
+				if (idx >= 0) { const el = $list.find(`[data-acc-i="${idx}"]`).addClass('on').get(0); $in.attr('aria-activedescendant', 'sob-acc-' + idx); if (el) el.scrollIntoView({ block: 'nearest' }); }
+			};
+			const pick = i => {
+				const r = items[i];
+				if (!r) return;
+				hide();
+				if (r.kind === 'deal') {
+					if (!r.can_open) { frappe.msgprint(__('{0} is already on the board ({1}, {2}). Ask {2} or a pipeline manager to add you as a co-owner.', [r.account, __(r.stage), r.owner_name])); return; }
+					dlg.hide();
+					this.open_deal(r.name);
+				} else if (r.kind === 'crm') {
+					if (r.on_board) { dlg.hide(); this.open_deal(r.on_board); return; }
+					if (!r.can_import) { frappe.msgprint(__('{0} is owned by {1} in CRM. Only they or a pipeline manager can bring it onto the board.', [r.title, r.owner_name])); return; }
+					frappe.xcall(M + 'import_crm_leads', { names: [r.name] }).then(res => {
+						const c = (res.created || [])[0];
+						if (!c) { frappe.msgprint(((res.skipped || [])[0] || {}).reason || __('The CRM lead could not be imported.')); return; }
+						dlg.hide();
+						frappe.show_alert({ message: __('Deal created from CRM lead {0}', [r.title]), indicator: 'green' });
+						this.load().then(() => this.open(c.deal));
+					});
+				} else if (r.kind === 'customer') {
+					dlg.set_value('account', r.title);
+					dlg.set_value('customer', r.name);
+				}
+			};
+			$in.on('input', frappe.utils.debounce(search, 250));
+			$in.on('focus', () => { if (($in.val() || '').trim().length >= 2) search(); });
+			$in.on('blur', () => setTimeout(hide, 150));
+			$in.on('keydown', e => {
+				if ($list.prop('hidden')) return;
+				if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+					e.preventDefault();
+					if (!items.length) return;
+					idx = e.key === 'ArrowDown' ? (idx + 1) % items.length : (idx <= 0 ? items.length - 1 : idx - 1);
+					mark();
+				} else if (e.key === 'Enter' && idx >= 0) { e.preventDefault(); e.stopPropagation(); pick(idx); }
+				else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); hide(); }
+			});
+			$list.on('mousedown', e => e.preventDefault());
+			$list.on('click', '.sob-acc-open', e => e.stopPropagation());
+			$list.on('click', '[data-acc-i]', e => pick(+$(e.currentTarget).attr('data-acc-i')));
+		}
+
+		// Import from CRM: pick Frappe CRM leads and make one deal each. Non-managers see only the leads they own.
+		import_crm() {
+			const manager = !!this.data.is_manager;
+			const st = { leads: [], picked: new Set(), more: false, loading: false, seq: 0 };
+			const dlg = new frappe.ui.Dialog({
+				title: __('Import from CRM'),
+				size: 'extra-large',
+				fields: [
+					{ fieldname: 'lead_owner', fieldtype: 'Select', label: __('Lead Owner'), options: [{ value: '', label: __('All') }], hidden: manager ? 0 : 1, onchange: () => reload() },
+					{ fieldname: 'status', fieldtype: 'Select', label: __('CRM Status'), options: [{ value: '', label: __('All') }], onchange: () => reload() },
+					{ fieldtype: 'Column Break' },
+					{ fieldname: 'from_date', fieldtype: 'Date', label: __('Created from'), onchange: () => reload() },
+					{ fieldname: 'to_date', fieldtype: 'Date', label: __('Created to'), onchange: () => reload() },
+					{ fieldtype: 'Column Break' },
+					{ fieldname: 'txt', fieldtype: 'Data', label: __('Search'), description: __('Name, organization or email') },
+					{ fieldtype: 'Section Break' },
+					{ fieldname: 'list_html', fieldtype: 'HTML' },
+				],
+				primary_action_label: __('Import'),
+				primary_action: () => run(),
+			});
+			const $w = dlg.fields_dict.list_html.$wrapper;
+			const render = () => {
+				const free = st.leads.filter(l => !l.on_board);
+				const all = free.length && free.every(l => st.picked.has(l.name));
+				const row = l => {
+					const on = !!l.on_board;
+					return `<tr class="${on ? 'sob-crm-on' : ''}">
+						<td><input type="checkbox" data-crm-pick="${esc(l.name)}"${on ? ' disabled' : ''}${st.picked.has(l.name) ? ' checked' : ''} aria-label="${esc(__('Import {0}', [l.title]))}"></td>
+						<td><b>${esc(l.title)}</b>${l.person && l.person !== l.title ? `<div class="sob-muted">${esc(l.person)}</div>` : ''}</td>
+						<td>${esc(l.status || '')}</td>
+						<td>${esc(l.owner_name || '—')}</td>
+						<td>${esc(fdate(l.created))}</td>
+						<td class="sob-crm-contact">${esc([l.email, l.phone].filter(Boolean).join(' · '))}</td>
+						<td>${on ? `<button type="button" class="sob-link" data-crm-open="${esc(l.on_board)}">${__('On board')}</button>` : `<a href="/crm/leads/${encodeURIComponent(l.name)}" target="_blank" rel="noopener" class="sob-muted">${esc(l.name)}</a>`}</td>
+					</tr>`;
+				};
+				$w.html(`<div class="sob-crm">
+					${manager ? '' : `<p class="text-muted small">${__('Showing the CRM leads you own. A pipeline manager can import any lead.')}</p>`}
+					<div class="sob-crm-scroll"><table class="table table-sm sob-crm-table">
+						<thead><tr><th><input type="checkbox" data-crm-all${all ? ' checked' : ''}${free.length ? '' : ' disabled'} aria-label="${esc(__('Select all shown'))}"></th>
+							<th>${__('Lead')}</th><th>${__('CRM Status')}</th><th>${__('Lead Owner')}</th><th>${__('Created')}</th><th>${__('Email / Phone')}</th><th></th></tr></thead>
+						<tbody>${st.leads.map(row).join('') || `<tr><td colspan="7" class="text-muted">${st.loading ? __('Loading…') : __('No CRM leads match these filters.')}</td></tr>`}</tbody>
+					</table></div>
+					<div class="sob-crm-foot">${st.more ? `<button type="button" class="sob-btn sm" data-crm-more>${__('Load more')}</button>` : ''}
+						<span class="sob-muted">${__('{0} shown', [st.leads.length])}</span><b data-crm-count></b></div>
+				</div>`);
+				sync();
+			};
+			// ticking only updates the count, the select-all box and the button, so the list keeps its scroll position
+			const sync = () => {
+				const free = st.leads.filter(l => !l.on_board);
+				$w.find('[data-crm-all]').prop('checked', !!free.length && free.every(l => st.picked.has(l.name)));
+				$w.find('[data-crm-count]').text(st.picked.size ? __('{0} selected', [st.picked.size]) : '');
+				dlg.set_primary_action(st.picked.size ? __('Import {0}', [st.picked.size]) : __('Import'), () => run());
+			};
+			const fetch = append => {
+				const v = dlg.get_values(true) || {};
+				const mine = ++st.seq;
+				st.loading = true;
+				if (!append) { st.leads = []; render(); }
+				return frappe.xcall(M + 'get_crm_leads', {
+					lead_owner: v.lead_owner || null, status: v.status || null, from_date: v.from_date || null, to_date: v.to_date || null,
+					txt: (v.txt || '').trim() || null, start: append ? st.leads.length : 0,
+				}).then(r => {
+					if (mine !== st.seq) return;
+					st.loading = false;
+					if (r.statuses) dlg.set_df_property('status', 'options', [{ value: '', label: __('All') }].concat(r.statuses.map(x => ({ value: x, label: x }))));
+					if (r.owners) dlg.set_df_property('lead_owner', 'options', [{ value: '', label: __('All') }].concat(r.owners.map(o => ({ value: o.user, label: `${o.name} (${o.count})` }))));
+					st.leads = append ? st.leads.concat(r.leads) : r.leads;
+					st.more = r.more;
+					render();
+				}).catch(() => { st.loading = false; render(); });
+			};
+			let first = true;
+			const reload = () => { if (!first) fetch(false); };
+			const run = () => {
+				const names = Array.from(st.picked);
+				if (!names.length) { frappe.msgprint(__('Tick at least one CRM lead.')); return; }
+				dlg.disable_primary_action();
+				frappe.xcall(M + 'import_crm_leads', { names }).then(r => {
+					dlg.enable_primary_action();
+					const created = r.created || [], skipped = r.skipped || [];
+					st.picked.clear();
+					if (created.length) frappe.show_alert({ message: created.length === 1 ? __('1 deal created from CRM') : __('{0} deals created from CRM', [created.length]), indicator: 'green' });
+					if (skipped.length) frappe.msgprint(`<p>${__('Not imported:')}</p><ul>${skipped.map(x => `<li>${esc(x.lead)}: ${esc(x.reason)}${x.deal ? ' (' + esc(x.deal) + ')' : ''}</li>`).join('')}</ul>`);
+					dlg.hide();
+					this.load().then(() => { if (created.length === 1) this.open(created[0].deal); });
+				}).catch(() => dlg.enable_primary_action());
+			};
+			$w.on('change', '[data-crm-pick]', e => { const n = $(e.currentTarget).attr('data-crm-pick'); if (e.currentTarget.checked) st.picked.add(n); else st.picked.delete(n); sync(); });
+			$w.on('change', '[data-crm-all]', e => {
+				const on = e.currentTarget.checked;
+				st.leads.filter(l => !l.on_board).forEach(l => (on ? st.picked.add(l.name) : st.picked.delete(l.name)));
+				$w.find('[data-crm-pick]:not([disabled])').prop('checked', on);
+				sync();
+			});
+			$w.on('click', '[data-crm-more]', () => fetch(true));
+			$w.on('click', '[data-crm-open]', e => { dlg.hide(); this.open_deal($(e.currentTarget).attr('data-crm-open')); });
+			dlg.fields_dict.txt.$input.on('input', frappe.utils.debounce(() => fetch(false), 300));
+			dlg.$wrapper.addClass('sob-crm-dlg');
+			dlg.show();
+			first = false;
+			fetch(false);
 		}
 
 		// New Lead (Leads board): the account, its status and owner, contact, and optionally the first volume row
@@ -3789,7 +4084,7 @@
 			// quick notes
 			$d.on('click', '[data-qnote]', e => this.add_quick_note(this.state.sel, $(e.currentTarget).attr('data-qnote'), e.currentTarget));
 			// manual deal value
-			$d.on('click', '[data-act="value-reset"]', () => this.apply(this.state.sel, { value_override: 0 }, __('Deal value now follows the requirements')));
+			$d.on('click', '[data-act="value-reset"]', () => this.apply(this.state.sel, { value_override: 0 }, __('Deal value now follows the products')));
 			// requirement lines
 			$d.on('click', '[data-act="req-add"]', () => this.req_add(this.state.sel, this.$drawer));
 			$d.on('click', '[data-req-remove]', e => this.req_remove(this.state.sel, $(e.currentTarget).attr('data-req-remove')));
