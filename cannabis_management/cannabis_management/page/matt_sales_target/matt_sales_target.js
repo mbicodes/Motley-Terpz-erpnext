@@ -86,7 +86,7 @@ frappe.pages['matt-sales-target'].on_page_load = function (wrapper) {
             shimmerEl('sd-ar-matrix');
             frappe.call({
                 method: API + 'get_ar_matrix',
-                args: { mode: mtx },
+                args: { mode: mtx, matt: 1 },
                 callback: function (r) {
                     if (!r.message) return;
                     arMatrixCache[mtx] = r.message;
@@ -127,6 +127,138 @@ frappe.pages['matt-sales-target'].on_page_load = function (wrapper) {
         if (matrixCache[currentMatrix]) renderMatrix('sd-matrix', matrixCache[currentMatrix]);
     }
 
+    // ── Revenue matrix ────────────────────────────────────────────────────
+    // Targets come from the backend (get_matt_sales_matrix, matt rules):
+    // Territory targets are annual; period_target / cell_targets are the
+    // share for that period/column via the Monthly Distribution — the same
+    // rule the Pro-rated Target KPI card uses. The screen and the Excel
+    // export are both drawn from buildMatrixModel() so they always agree.
+    var MATRIX_COMPANIES = [
+      { label:'Motley Terpz', cos:['Motley Terpz','MTPZ'],
+        tot:'motley_totals', avg:'avg_motley',
+        color:'#7c3aed', bg:'#f5f3ff', border:'#7c3aed', xbg:'#ede9fe',
+        igs:[
+          {d:'Packaged Goods', m:['Packaged goods','Packaged Goods']},
+          {d:'Rosin',          m:['Rosins','Rosin','Total Rosin']},
+          {d:'Bubble Cured',   m:['Bubble Cured']},
+          {d:'Static',         m:['Static']},
+          {d:'Pre Rolls',      m:['Pre Rolls','Pre-Rolls','Pre Roll']},
+          {d:'Gummies',        m:['Gummies']},
+          {d:'Others',         m:null},
+        ]},
+      { label:'TSBC Ranch', cos:['TSBC Ranch'],
+        tot:'tsbc_totals', avg:'avg_tsbc',
+        color:'#059669', bg:'#f0fdf4', border:'#059669', xbg:'#dcfce7',
+        igs:[
+          {d:'Fresh Frozen Main', m:['Fresh Frozen Main','Fresh Frozen - Main',
+                                    'Fresh Frozen','Fresh Frozen - SHO','Fresh Frozen - BHO',
+                                    'Fresh Frozen Untested','Fresh Frozen - To Be Determined',
+                                    'Frozen']},
+        ]},
+    ];
+
+    function nz(v) { return Math.abs(v || 0) >= 0.005; }
+
+    function buildMatrixModel(matrix) {
+        var cols = matrix.columns || [];
+        var tp   = matrix.target_period || {};
+        var defaultLabels = { monthly: 'Monthly Target', weekly: 'Weekly Target', daily: 'Daily Target' };
+        var pByIG = {};
+        (matrix.products || []).forEach(function (p) { pByIG[p.item_group] = p; });
+        var cig = matrix.company_ig_map || {};
+
+        function getVal(coNames, matchSet, col) {
+            var rev = 0, qty = 0;
+            coNames.forEach(function (cn) {
+                var cd = cig[cn] || {};
+                Object.keys(cd).forEach(function (ig) {
+                    var inSet = matchSet.some(function (m) { return m.toLowerCase() === ig.toLowerCase(); });
+                    if (inSet) {
+                        rev += ((cd[ig][col] || {}).rev) || 0;
+                        qty += ((cd[ig][col] || {}).qty) || 0;
+                    }
+                });
+            });
+            return { rev: rev, qty: qty };
+        }
+        function getOthersVal(coNames, namedSets, col) {
+            var rev = 0, qty = 0, excluded = {};
+            namedSets.forEach(function (ms) { ms.forEach(function (m) { excluded[m.toLowerCase()] = 1; }); });
+            coNames.forEach(function (cn) {
+                var cd = cig[cn] || {};
+                Object.keys(cd).forEach(function (ig) {
+                    if (!excluded[ig.toLowerCase()]) {
+                        rev += ((cd[ig][col] || {}).rev) || 0;
+                        qty += ((cd[ig][col] || {}).qty) || 0;
+                    }
+                });
+            });
+            return { rev: rev, qty: qty };
+        }
+        function getTarget(matchList) {
+            if (!matchList) return null;
+            for (var i = 0; i < matchList.length; i++) {
+                var p = pByIG[matchList[i]];
+                if (p && p.has_target) return p;
+            }
+            return null;
+        }
+
+        var n = cols.length || 1;
+        var rows = [];
+        var total = { kind: 'total', label: 'Total', targetUnits: 0, targetRev: 0,
+                      cells: cols.map(function () { return { rev: 0 }; }), avgRev: 0 };
+
+        MATRIX_COMPANIES.forEach(function (co) {
+            var coTotals  = matrix[co.tot] || {};
+            var namedSets = co.igs.filter(function (r) { return r.m !== null; }).map(function (r) { return r.m; });
+            var coRow = { kind: 'company', co: co, label: co.label, targetUnits: 0, targetRev: 0,
+                          cells: cols.map(function (c) { return { rev: coTotals[c] || 0 }; }),
+                          avgRev: matrix[co.avg] || 0 };
+            var igRows = co.igs.map(function (igDef) {
+                var p = getTarget(igDef.m);
+                var cells = cols.map(function (col) {
+                    var v = igDef.m === null ? getOthersVal(co.cos, namedSets, col) : getVal(co.cos, igDef.m, col);
+                    return {
+                        rev: v.rev, qty: v.qty,
+                        tRev: (p && p.cell_targets)      ? (p.cell_targets[col] || 0)      : 0,
+                        tQty: (p && p.cell_target_units) ? (p.cell_target_units[col] || 0) : 0,
+                    };
+                });
+                var tU = p ? (p.period_target_units || 0) : 0;
+                var tR = p ? (p.period_target || 0) : 0;
+                coRow.targetUnits += tU;
+                coRow.targetRev   += tR;
+                return { kind: 'ig', co: co, label: igDef.d, targetUnits: tU, targetRev: tR,
+                         avgPrice: (p && p.avg_price) || 0, cells: cells,
+                         avgRev: cells.reduce(function (s, c) { return s + c.rev; }, 0) / n,
+                         avgQty: cells.reduce(function (s, c) { return s + c.qty; }, 0) / n };
+            });
+            rows.push(coRow);
+            rows = rows.concat(igRows);
+            total.targetUnits += coRow.targetUnits;
+            total.targetRev   += coRow.targetRev;
+            total.avgRev      += coRow.avgRev;
+            coRow.cells.forEach(function (c, i) { total.cells[i].rev += c.rev; });
+        });
+        rows.push(total);
+
+        return {
+            cols: cols,
+            showAvg: currentMatrix === 'weekly',
+            targetLabel: tp.label || defaultLabels[currentMatrix] || 'Weekly Target',
+            targetRange: tp.from_date ? (tp.from_date === tp.to_date ? tp.from_date : tp.from_date + ' → ' + tp.to_date) : '',
+            rows: rows,
+        };
+    }
+
+    function cellClass(actual, target, prefix) {
+        if (!target || target <= 0 || !nz(actual)) return '';
+        var r = actual / target;
+        var k = r >= 1 ? 'green' : r >= 0.7 ? 'amber' : 'red';
+        return (prefix || '') + k;
+    }
+
     function renderMatrix(containerId, matrix) {
         var el = rootEl.querySelector('#' + containerId);
         if (!el) return;
@@ -135,210 +267,62 @@ frappe.pages['matt-sales-target'].on_page_load = function (wrapper) {
             return;
         }
 
-        var isQty   = currentView === 'qty';
-        var cols    = matrix.columns;
-        var showAvg = currentMatrix === 'weekly';
-        var AVG     = 'Avg (8 Wks)';
-        var targetDiv, targetLabel;
-        if (currentMatrix === 'monthly')    { targetDiv = 1;  targetLabel = 'Monthly Target'; }
-        else if (currentMatrix === 'daily') { targetDiv = 20; targetLabel = 'Daily Target'; }
-        else                                { targetDiv = 4;  targetLabel = 'Weekly Target'; }
-
-        var pByIG = {};
-        (matrix.products || []).forEach(function(p) { pByIG[p.item_group] = p; });
-        var cig = matrix.company_ig_map || {};
-
-        var CDEFS = [
-          { label:'Motley Terpz', cos:['Motley Terpz','MTPZ'],
-            tot:'motley_totals', avg:'avg_motley',
-            color:'#7c3aed', bg:'#f5f3ff', border:'#7c3aed',
-            igs:[
-              {d:'Packaged Goods', m:['Packaged goods','Packaged Goods']},
-              {d:'Rosin',          m:['Rosins','Rosin','Total Rosin']},
-              {d:'Bubble Cured',   m:['Bubble Cured']},
-              {d:'Static',         m:['Static']},
-              {d:'Pre Rolls',      m:['Pre Rolls','Pre-Rolls','Pre Roll']},
-              {d:'Gummies',        m:['Gummies']},
-              {d:'Others',         m:null},
-            ]},
-          { label:'TSBC Ranch', cos:['TSBC Ranch'],
-            tot:'tsbc_totals', avg:'avg_tsbc',
-            color:'#059669', bg:'#f0fdf4', border:'#059669',
-            igs:[
-              {d:'Fresh Frozen Main', m:['Fresh Frozen Main','Fresh Frozen - Main',
-                                        'Fresh Frozen','Fresh Frozen - SHO','Fresh Frozen - BHO',
-                                        'Fresh Frozen Untested','Fresh Frozen - To Be Determined',
-                                        'Frozen']},
-            ]},
-        ];
-
-        function getVal(coNames, matchSet, col) {
-            var rev = 0, qty = 0;
-            coNames.forEach(function(cn) {
-                var cd = cig[cn] || {};
-                Object.keys(cd).forEach(function(ig) {
-                    var inSet = matchSet === null ? true : matchSet.some(function(m){
-                        return m.toLowerCase() === ig.toLowerCase();
-                    });
-                    if (inSet) {
-                        rev += ((cd[ig][col]||{}).rev)||0;
-                        qty += ((cd[ig][col]||{}).qty)||0;
-                    }
-                });
-            });
-            return {rev:rev, qty:qty};
-        }
-
-        function getOthersVal(coNames, namedSets, col) {
-            var rev = 0, qty = 0;
-            var excluded = {};
-            namedSets.forEach(function(ms) {
-                if (!ms) return;
-                ms.forEach(function(m){ excluded[m.toLowerCase()] = 1; });
-            });
-            coNames.forEach(function(cn) {
-                var cd = cig[cn] || {};
-                Object.keys(cd).forEach(function(ig) {
-                    if (!excluded[ig.toLowerCase()]) {
-                        rev += ((cd[ig][col]||{}).rev)||0;
-                        qty += ((cd[ig][col]||{}).qty)||0;
-                    }
-                });
-            });
-            return {rev:rev, qty:qty};
-        }
-
-        function getTarget(matchList) {
-            if (!matchList) return null;
-            for (var i=0; i<matchList.length; i++) {
-                var p = pByIG[matchList[i]];
-                if (p && p.has_target) return p;
-            }
-            return null;
-        }
-
-        function cc(actual, target) {
-            if (!target || target <= 0) return '';
-            var r = actual / target;
-            return r>=1 ? 'sd-cell-green' : r>=0.7 ? 'sd-cell-amber' : actual > 0 ? 'sd-cell-red' : '';
-        }
+        var isQty = currentView === 'qty';
+        var M     = buildMatrixModel(matrix);
+        var esc   = frappe.utils.escape_html;
+        var dash  = '—';
+        function money(v) { return nz(v) ? fmtCurrency(v) : dash; }
+        function units(v) { return nz(v) ? fmtQty(v) : dash; }
+        var tgtTitle = esc(M.targetLabel + (M.targetRange ? ' · ' + M.targetRange : '')
+                     + ' · annual Territory target × Monthly Distribution');
 
         var html = '<table class="sd-matrix"><thead><tr>';
         html += '<th class="sd-matrix-th-product">Company / Item Group</th>';
         html += '<th class="sd-matrix-th-static">Target Units</th>';
         html += '<th class="sd-matrix-th-static">Avg Price</th>';
-        html += '<th class="sd-matrix-th-static">' + (isQty?'Target Units':targetLabel) + '</th>';
-        cols.forEach(function(c){ html += '<th class="sd-matrix-th-period">' + frappe.utils.escape_html(c) + '</th>'; });
-        if (showAvg) html += '<th class="sd-matrix-th-avg">' + AVG + '</th>';
+        html += '<th class="sd-matrix-th-static" title="' + tgtTitle + '">' + esc(isQty ? 'Target Units' : M.targetLabel) + '</th>';
+        M.cols.forEach(function (c) { html += '<th class="sd-matrix-th-period">' + esc(c) + '</th>'; });
+        if (M.showAvg) html += '<th class="sd-matrix-th-avg">Avg (8 Wks)</th>';
         html += '</tr></thead><tbody>';
 
-        var grandTotals = {}; cols.forEach(function(c){ grandTotals[c]=0; });
-        var grandAvg = 0;
-
-        CDEFS.forEach(function(co) {
-            var coTotals = matrix[co.tot] || {};
-            var coAvg    = matrix[co.avg] || 0;
-            cols.forEach(function(c){ grandTotals[c] += coTotals[c]||0; });
-            grandAvg += coAvg;
-
-            var namedSets = co.igs.filter(function(r){return r.m!==null;}).map(function(r){return r.m;});
-
-            var coTargetUnits = 0, coTargetRev = 0;
-            co.igs.forEach(function(igDef) {
-                if (!igDef.m) return;
-                var p = getTarget(igDef.m);
-                if (p) {
-                    coTargetUnits += (p.target_units   || 0) / targetDiv;
-                    coTargetRev   += (p.monthly_target || 0) / targetDiv;
-                }
-            });
-
-            html += '<tr style="background:' + co.bg + ';border-top:2px solid ' + co.border + ';">';
-            html += '<td class="sd-matrix-product" style="font-weight:800;color:' + co.color + ';border-right:1px solid #e2e8f0;">'
-                  + frappe.utils.escape_html(co.label) + '</td>';
-            html += '<td class="sd-matrix-num" style="font-weight:700;color:' + co.color + ';">'
-                  + (coTargetUnits > 0 ? fmtQty(coTargetUnits) : '—') + '</td>';
-            html += '<td class="sd-matrix-num">—</td>';
-            if (isQty) {
-                html += '<td class="sd-matrix-num" style="font-weight:700;color:' + co.color + ';">'
-                      + (coTargetUnits > 0 ? fmtQty(coTargetUnits) : '—') + '</td>';
-            } else {
-                html += '<td class="sd-matrix-num" style="font-weight:700;color:' + co.color + ';">'
-                      + (coTargetRev > 0 ? fmtCurrency(coTargetRev) : '—') + '</td>';
-            }
-            cols.forEach(function(c) {
-                var v = coTotals[c]||0;
-                html += '<td class="sd-matrix-num" style="font-weight:700;color:' + co.color + ';">'
-                      + (v > 0 ? fmtCurrency(v) : '—') + '</td>';
-            });
-            if (showAvg) html += '<td class="sd-matrix-num sd-matrix-avg" style="color:' + co.color + ';">'
-                               + (coAvg > 0 ? fmtCurrency(coAvg) : '—') + '</td>';
-            html += '</tr>';
-
-            co.igs.forEach(function(igDef) {
-                var p = getTarget(igDef.m);
-                var tgtRev   = (p && p.monthly_target) ? p.monthly_target / targetDiv : 0;
-                var tgtUnits = (p && p.target_units)   ? p.target_units   / targetDiv : 0;
-
-                html += '<tr>';
-                html += '<td class="sd-matrix-product" style="padding-left:24px;font-weight:500;color:#475569;">'
-                      + frappe.utils.escape_html(igDef.d) + '</td>';
-                html += '<td class="sd-matrix-num">' + (tgtUnits ? fmtQty(tgtUnits) : '—') + '</td>';
-                html += '<td class="sd-matrix-num">' + (p && p.avg_price ? fmtCurrency(p.avg_price) : '—') + '</td>';
-                if (isQty) {
-                    html += '<td class="sd-matrix-num sd-matrix-target-rev">' + (tgtUnits ? fmtQty(tgtUnits) : '—') + '</td>';
-                } else {
-                    html += '<td class="sd-matrix-num sd-matrix-target-rev">' + (tgtRev ? fmtCurrency(tgtRev) : '—') + '</td>';
-                }
-                cols.forEach(function(col) {
-                    var vals = igDef.m === null
-                        ? getOthersVal(co.cos, namedSets, col)
-                        : getVal(co.cos, igDef.m, col);
-                    if (isQty) {
-                        html += '<td class="sd-matrix-num ' + cc(vals.qty, tgtUnits) + '">'
-                              + (vals.qty > 0 ? fmtQty(vals.qty) : '—') + '</td>';
-                    } else {
-                        var ct = (p && p.cell_targets) ? (p.cell_targets[col]||0) : 0;
-                        html += '<td class="sd-matrix-num ' + cc(vals.rev, ct) + '">'
-                              + (vals.rev > 0 ? fmtCurrency(vals.rev) : '—') + '</td>';
-                    }
-                });
-                if (showAvg) {
-                    var igRevs = cols.map(function(c){
-                        return igDef.m === null
-                            ? getOthersVal(co.cos, namedSets, c).rev
-                            : getVal(co.cos, igDef.m, c).rev;
-                    });
-                    var igAvg = igRevs.reduce(function(s,v){return s+v;},0) / (cols.length||1);
-                    html += '<td class="sd-matrix-num sd-matrix-avg">' + (igAvg > 0 ? fmtCurrency(igAvg) : '—') + '</td>';
-                }
+        M.rows.forEach(function (row) {
+            var tgtCell = isQty ? units(row.targetUnits) : money(row.targetRev);
+            if (row.kind === 'company') {
+                var co = row.co, st = 'font-weight:700;color:' + co.color + ';';
+                html += '<tr style="background:' + co.bg + ';border-top:2px solid ' + co.border + ';">';
+                html += '<td class="sd-matrix-product" style="font-weight:800;color:' + co.color + ';border-right:1px solid #e2e8f0;">' + esc(row.label) + '</td>';
+                html += '<td class="sd-matrix-num" style="' + st + '">' + units(row.targetUnits) + '</td>';
+                html += '<td class="sd-matrix-num">' + dash + '</td>';
+                html += '<td class="sd-matrix-num" style="' + st + '">' + tgtCell + '</td>';
+                row.cells.forEach(function (c) { html += '<td class="sd-matrix-num" style="' + st + '">' + money(c.rev) + '</td>'; });
+                if (M.showAvg) html += '<td class="sd-matrix-num sd-matrix-avg" style="color:' + co.color + ';">' + money(row.avgRev) + '</td>';
                 html += '</tr>';
-            });
+            } else if (row.kind === 'ig') {
+                html += '<tr>';
+                html += '<td class="sd-matrix-product" style="padding-left:24px;font-weight:500;color:#475569;">' + esc(row.label) + '</td>';
+                html += '<td class="sd-matrix-num">' + units(row.targetUnits) + '</td>';
+                html += '<td class="sd-matrix-num">' + money(row.avgPrice) + '</td>';
+                html += '<td class="sd-matrix-num sd-matrix-target-rev">' + tgtCell + '</td>';
+                row.cells.forEach(function (c) {
+                    var val = isQty ? c.qty : c.rev, tgt = isQty ? c.tQty : c.tRev;
+                    var title = tgt > 0 ? ' title="Target ' + esc(isQty ? fmtQty(tgt) : fmtCurrency(tgt)) + '"' : '';
+                    html += '<td class="sd-matrix-num ' + cellClass(val, tgt, 'sd-cell-') + '"' + title + '>'
+                          + (isQty ? units(val) : money(val)) + '</td>';
+                });
+                if (M.showAvg) html += '<td class="sd-matrix-num sd-matrix-avg">' + (isQty ? units(row.avgQty) : money(row.avgRev)) + '</td>';
+                html += '</tr>';
+            } else {
+                html += '<tr class="sd-matrix-foot-grand-total"><td class="sd-matrix-product sd-matrix-foot-label">Total</td>';
+                html += '<td class="sd-matrix-num sd-matrix-total-cell">' + units(row.targetUnits) + '</td>';
+                html += '<td class="sd-matrix-num">' + dash + '</td>';
+                html += '<td class="sd-matrix-num sd-matrix-total-cell">' + tgtCell + '</td>';
+                row.cells.forEach(function (c) { html += '<td class="sd-matrix-num sd-matrix-total-cell">' + money(c.rev) + '</td>'; });
+                if (M.showAvg) html += '<td class="sd-matrix-num sd-matrix-avg sd-matrix-total-cell">' + money(row.avgRev) + '</td>';
+                html += '</tr>';
+            }
         });
 
-        var totalTargetUnits = 0, totalTargetRev = 0;
-        CDEFS.forEach(function(co) {
-            co.igs.forEach(function(igDef) {
-                if (!igDef.m) return;
-                var p = getTarget(igDef.m);
-                if (p) {
-                    totalTargetUnits += (p.target_units   || 0) / targetDiv;
-                    totalTargetRev   += (p.monthly_target || 0) / targetDiv;
-                }
-            });
-        });
-
-        html += '<tr class="sd-matrix-foot-grand-total"><td class="sd-matrix-product sd-matrix-foot-label">Total</td>';
-        html += '<td class="sd-matrix-num sd-matrix-total-cell">' + (totalTargetUnits > 0 ? fmtQty(totalTargetUnits) : '—') + '</td>';
-        html += '<td class="sd-matrix-num">—</td>';
-        html += '<td class="sd-matrix-num sd-matrix-total-cell">' + (totalTargetRev > 0 ? fmtCurrency(totalTargetRev) : '—') + '</td>';
-        cols.forEach(function(c){
-            var v = grandTotals[c]||0;
-            html += '<td class="sd-matrix-num sd-matrix-total-cell">' + (v > 0 ? fmtCurrency(v) : '—') + '</td>';
-        });
-        if (showAvg) html += '<td class="sd-matrix-num sd-matrix-avg sd-matrix-total-cell">'
-                           + (grandAvg > 0 ? fmtCurrency(grandAvg) : '—') + '</td>';
-        html += '</tr></tbody></table>';
+        html += '</tbody></table>';
         el.innerHTML = html;
     }
 
@@ -435,6 +419,27 @@ frappe.pages['matt-sales-target'].on_page_load = function (wrapper) {
         html += arTd(newTotal);
         html += '</tr>';
 
+        // Money received on Payment Entries but not applied to a Sales Invoice
+        // (advances, over-payments, other references). Legacy + New AR +
+        // Unallocated = Total Incoming in the Bank Incoming table.
+        var unalloc = coll.unallocated;
+        if (unalloc) {
+            html += '<tr>';
+            html += '<td class="sd-matrix-product" style="color:#64748b;font-weight:600;" '
+                  + 'title="Received on Payment Entries but not allocated to a Sales Invoice">Unallocated receipts'
+                  + ' <span style="font-size:10px;font-weight:500;color:#94a3b8;">not on an invoice</span></td>';
+            html += '<td class="sd-matrix-num">—</td>';
+            html += '<td class="sd-matrix-num">—</td>';
+            var unTotal = 0;
+            cols.forEach(function (c) {
+                var v = unalloc[c] || 0;
+                if (inTotal(c)) unTotal += v;
+                html += '<td class="sd-matrix-num">' + (Math.abs(v) >= 0.005 ? fmtCurrency(v) : '—') + '</td>';
+            });
+            html += '<td class="sd-matrix-num">' + (Math.abs(unTotal) >= 0.005 ? fmtCurrency(unTotal) : '—') + '</td>';
+            html += '</tr>';
+        }
+
         html += '</tbody></table>';
         el.innerHTML = html;
     }
@@ -499,71 +504,31 @@ frappe.pages['matt-sales-target'].on_page_load = function (wrapper) {
             frappe.msgprint('No data to export yet.'); return;
         }
 
-        var isQty   = currentView === 'qty';
-        var cols    = matrix.columns;
-        var showAvg = currentMatrix === 'weekly';
-        var FF_KEY  = 'Fresh Frozen';
-
-        var targetDiv, targetLabel;
-        if (currentMatrix === 'monthly')    { targetDiv = 1;  targetLabel = 'Monthly Target'; }
-        else if (currentMatrix === 'daily') { targetDiv = 20; targetLabel = 'Daily Target'; }
-        else                                { targetDiv = 4;  targetLabel = 'Weekly Target'; }
-
-        var motleyProducts = matrix.products.filter(function (p) { return p.item_group !== FF_KEY; });
-        var ffProduct      = matrix.products.find(function (p)   { return p.item_group === FF_KEY; }) || null;
-
-        var motleyTargetRev = 0, motleyTargetUnits = 0;
-        motleyProducts.forEach(function (p) {
-            motleyTargetRev   += p.monthly_target ? p.monthly_target / targetDiv : 0;
-            motleyTargetUnits += p.target_units   ? p.target_units   / targetDiv : 0;
-        });
-
-        var tsbcMonthly     = matrix.tsbc_monthly_target || 400000;
-        var tsbcTargetRev   = tsbcMonthly / targetDiv;
-        var tsbcTargetUnits = 2000 / targetDiv;
-        var ffTargetRev     = ffProduct ? (ffProduct.monthly_target ? ffProduct.monthly_target / targetDiv : 0) : 0;
-        var ffTargetUnits   = ffProduct ? (ffProduct.target_units   ? ffProduct.target_units   / targetDiv : 0) : 0;
-
-        var avgActuals = {}, avgUnits = {};
-        if (showAvg) {
-            matrix.products.forEach(function (p) {
-                var rSum = 0, qSum = 0;
-                cols.forEach(function (c) { rSum += p.actuals[c] || 0; qSum += (p.units && p.units[c]) || 0; });
-                avgActuals[p.item_group] = cols.length ? rSum / cols.length : 0;
-                avgUnits[p.item_group]   = cols.length ? qSum / cols.length : 0;
-            });
-        }
+        // Same rows, targets and totals as the on-screen matrix. The TSBC
+        // target is the Fresh Frozen Main Territory row; Master Touch and
+        // LA Canna sales are already inside the Motley Terpz row, so the
+        // Total row is Motley Terpz + TSBC Ranch with nothing counted twice.
+        var isQty = currentView === 'qty';
+        var M     = buildMatrixModel(matrix);
 
         function he(s) {
-            return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+            return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
         }
-        function fmtNum(v) {
-            if (!v || v <= 0) return '';
-            return isQty
-                ? parseFloat(v).toLocaleString(undefined, { maximumFractionDigits: 2 })
-                : '$ ' + parseFloat(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        function money(v) {
+            return nz(v) ? '$ ' + parseFloat(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
         }
-        function fmtTgt(v) { return fmtNum(v); }
-
-        function th(txt, extra) {
-            return '<td class="hdr"' + (extra || '') + '>' + he(txt) + '</td>';
+        function units(v) {
+            return nz(v) ? parseFloat(v).toLocaleString(undefined, { maximumFractionDigits: 2 }) : '—';
         }
-        function td(txt, cls, extra) {
-            return '<td' + (cls ? ' class="' + cls + '"' : '') + (extra || '') + '>' + he(txt) + '</td>';
+        function td(txt, cls, style) {
+            return '<td' + (cls ? ' class="' + cls + '"' : '') + (style ? ' style="' + style + '"' : '') + '>' + he(txt) + '</td>';
         }
-        function tdNum(v, cls) {
-            var s = fmtNum(v);
-            return '<td class="num' + (cls ? ' ' + cls : '') + '">' + he(s) + '</td>';
-        }
-        function tdTgt(v) {
-            return '<td class="num tgt">' + he(fmtTgt(v)) + '</td>';
-        }
-        function blank(n) { var s = ''; for (var i=0;i<n;i++) s += '<td></td>'; return s; }
+        function th(txt, cls) { return '<td class="hdr' + (cls ? ' ' + cls : '') + '">' + he(txt) + '</td>'; }
 
         var periodLabel = currentMatrix.charAt(0).toUpperCase() + currentMatrix.slice(1);
         var dateStr     = new Date().toLocaleDateString(undefined, { year:'numeric', month:'short', day:'numeric' });
-        var tgtColLabel = isQty ? targetLabel.replace('Target','Target Units') : targetLabel;
-        var numDataCols = cols.length + (showAvg ? 1 : 0);
+        var tgtColLabel = isQty ? M.targetLabel.replace('Target', 'Target Units') : M.targetLabel;
+        var totalCols   = 4 + M.cols.length + (M.showAvg ? 1 : 0);
 
         var html = [
             '<html xmlns:o="urn:schemas-microsoft-com:office:office"',
@@ -573,7 +538,7 @@ frappe.pages['matt-sales-target'].on_page_load = function (wrapper) {
             '<!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet>',
             '<x:Name>Sales Target</x:Name>',
             '<x:WorksheetOptions><x:FreezePanes/><x:FrozenNoSplit/>',
-            '<x:SplitHorizontal>2</x:SplitHorizontal><x:TopRowBottomPane>2</x:TopRowBottomPane>',
+            '<x:SplitHorizontal>4</x:SplitHorizontal><x:TopRowBottomPane>4</x:TopRowBottomPane>',
             '</x:WorksheetOptions></x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->',
             '<style>',
             'body{font-family:Calibri,Arial,sans-serif;font-size:11pt;}',
@@ -588,162 +553,65 @@ frappe.pages['matt-sales-target'].on_page_load = function (wrapper) {
             '.green{color:#065f46;background:#d1fae5;}',
             '.red{color:#991b1b;background:#fee2e2;}',
             '.amber{color:#92400e;background:#fef3c7;}',
-            '.tgt-motley td{background:#ede9fe;font-weight:700;}',
-            '.tgt-motley .lbl{color:#6d28d9;}',
-            '.motley-total td{background:#f1f5f9;font-weight:700;border-top:2px solid #7c3aed;}',
-            '.motley-total .lbl{color:#475569;}',
-            '.sep td{background:#fff;border:none;height:8px;}',
-            '.ff-row td{background:#f0fdf4;}',
-            '.tgt-tsbc td{background:#dcfce7;font-weight:700;}',
-            '.tgt-tsbc .lbl{color:#15803d;}',
-            '.tsbc-row td{background:#f0fdf4;font-weight:700;border-top:2px solid #059669;}',
-            '.tsbc-row .lbl{color:#065f46;}',
             '.lbl{font-weight:600;white-space:nowrap;}',
             '.dim{color:#94a3b8;}',
+            '.total td{background:#1e293b;color:#fff;font-weight:700;}',
             '</style></head><body>',
         ].join('\n');
 
         html += '<table>';
-
-        var totalCols = 4 + cols.length + (showAvg ? 1 : 0);
         html += '<tr><td class="title" colspan="' + totalCols + '">Sales Target - Matt &mdash; ' + he(periodLabel) + ' View</td></tr>';
-        html += '<tr><td class="sub" colspan="' + totalCols + '">Exported ' + he(dateStr) + ' &nbsp;&bull;&nbsp; ' + he(currentView === 'qty' ? 'Quantity View' : 'Revenue View') + '</td></tr>';
+        html += '<tr><td class="sub" colspan="' + totalCols + '">Exported ' + he(dateStr) + ' &nbsp;&bull;&nbsp; '
+              + he(isQty ? 'Quantity View' : 'Revenue View') + ' &nbsp;&bull;&nbsp; '
+              + he(M.targetLabel + (M.targetRange ? ' = ' + M.targetRange : '')) + ' &nbsp;&bull;&nbsp; '
+              + 'Targets: annual Territory targets &times; Monthly Distribution &nbsp;&bull;&nbsp; returns deducted &nbsp;&bull;&nbsp; weeks Mon&ndash;Sun</td></tr>';
         html += '<tr><td colspan="' + totalCols + '" style="border:none;height:4px;background:#fff;"></td></tr>';
 
         html += '<tr>';
-        html += th('Item Group', ' class="hdr hdr-left"');
+        html += th('Company / Item Group', 'hdr-left');
         html += th('Target Units');
         html += th('Avg Price');
         html += th(tgtColLabel);
-        cols.forEach(function (c) { html += th(c); });
-        if (showAvg) html += th('Avg (8 Wks)');
+        M.cols.forEach(function (c) { html += th(c); });
+        if (M.showAvg) html += th('Avg (8 Wks)');
         html += '</tr>';
 
-        motleyProducts.forEach(function (p, i) {
-            var bg = i % 2 === 0 ? '' : ' style="background:#f9fafb;"';
-            html += '<tr' + bg + '>';
-            html += td(p.item_group, 'lbl');
-            var dU = p.target_units ? p.target_units / targetDiv : 0;
-            html += td(dU ? Math.round(dU).toLocaleString() : '—', 'num dim');
-            html += td(p.avg_price ? ('$' + parseFloat(p.avg_price).toFixed(2)) : '—', 'num dim');
-            if (isQty) {
-                var tU = p.target_units ? p.target_units / targetDiv : 0;
-                html += td(tU ? Math.round(tU).toLocaleString() : '—', 'num tgt');
+        M.rows.forEach(function (row) {
+            var tgtCell = isQty ? units(row.targetUnits) : money(row.targetRev);
+            if (row.kind === 'company') {
+                var st = 'background:' + row.co.xbg + ';color:' + row.co.color + ';font-weight:700;border-top:2px solid ' + row.co.border + ';';
+                html += '<tr>';
+                html += td(row.label, 'lbl', st);
+                html += td(units(row.targetUnits), 'num', st);
+                html += td('—', 'num', st);
+                html += td(tgtCell, 'num', st);
+                row.cells.forEach(function (c) { html += td(money(c.rev), 'num', st); });
+                if (M.showAvg) html += td(money(row.avgRev), 'num', st);
+                html += '</tr>';
+            } else if (row.kind === 'ig') {
+                html += '<tr>';
+                html += td(row.label, 'lbl', 'padding-left:22px;');
+                html += td(units(row.targetUnits), 'num dim');
+                html += td(money(row.avgPrice), 'num dim');
+                html += td(tgtCell, 'num tgt');
+                row.cells.forEach(function (c) {
+                    var val = isQty ? c.qty : c.rev, tgt = isQty ? c.tQty : c.tRev;
+                    var cls = cellClass(val, tgt, '');
+                    html += td(isQty ? units(val) : money(val), 'num' + (cls ? ' ' + cls : ''));
+                });
+                if (M.showAvg) html += td(isQty ? units(row.avgQty) : money(row.avgRev), 'num');
+                html += '</tr>';
             } else {
-                var tR = p.monthly_target ? p.monthly_target / targetDiv : 0;
-                html += td(tR ? ('$ ' + tR.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})) : '—', 'num tgt');
+                html += '<tr class="total">';
+                html += td('Total', 'lbl');
+                html += td(units(row.targetUnits), 'num');
+                html += td('', 'num');
+                html += td(tgtCell, 'num');
+                row.cells.forEach(function (c) { html += td(money(c.rev), 'num'); });
+                if (M.showAvg) html += td(money(row.avgRev), 'num');
+                html += '</tr>';
             }
-            cols.forEach(function (col) {
-                var val = isQty ? ((p.units && p.units[col]) || 0) : (p.actuals[col] || 0);
-                var tgt = isQty ? (p.target_units ? p.target_units / targetDiv : 0) : ((p.cell_targets && p.cell_targets[col]) || 0);
-                var cls = '';
-                if (val > 0 && tgt > 0) { var r = val/tgt; cls = r>=1 ? 'green' : r>=0.7 ? 'amber' : 'red'; }
-                html += td(val > 0 ? fmtNum(val) : '—', 'num' + (cls ? ' ' + cls : ''));
-            });
-            if (showAvg) {
-                var aV = isQty ? (avgUnits[p.item_group]||0) : (avgActuals[p.item_group]||0);
-                html += td(aV > 0 ? fmtNum(aV) : '—', 'num');
-            }
-            html += '</tr>';
         });
-
-        html += '<tr class="motley-total">';
-        html += td('Motley', 'lbl');
-        html += td('', 'num'); html += td('', 'num');
-        var tmV = isQty ? (motleyTargetUnits ? Math.round(motleyTargetUnits).toLocaleString() : '—')
-                        : (motleyTargetRev   ? ('$ ' + motleyTargetRev.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})) : '—');
-        html += td(tmV, 'num tgt');
-        cols.forEach(function (c) {
-            var v = (matrix.motley_totals && matrix.motley_totals[c]) || 0;
-            html += td(v > 0 ? fmtNum(v) : '—', 'num');
-        });
-        if (showAvg) html += td(matrix.avg_motley > 0 ? fmtNum(matrix.avg_motley) : '—', 'num');
-        html += '</tr>';
-
-        html += '<tr class="sep"><td colspan="' + totalCols + '"></td></tr>';
-
-        if (ffProduct) {
-            html += '<tr class="ff-row">';
-            html += td(FF_KEY, 'lbl');
-            var ffU = ffProduct.target_units ? ffProduct.target_units / targetDiv : 0;
-            html += td(ffU ? Math.round(ffU).toLocaleString() : '—', 'num dim');
-            html += td('—', 'num dim');
-            var ffTV = isQty ? (ffTargetUnits ? Math.round(ffTargetUnits).toLocaleString() : '—')
-                             : (ffTargetRev   ? ('$ ' + ffTargetRev.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})) : '—');
-            html += td(ffTV, 'num tgt');
-            cols.forEach(function (col) {
-                var val = isQty ? ((ffProduct.units && ffProduct.units[col])||0) : (ffProduct.actuals[col]||0);
-                var tgt = (ffProduct.cell_targets && ffProduct.cell_targets[col]) || 0;
-                var cls = '';
-                if (val > 0 && tgt > 0) { var r = val/tgt; cls = r>=1 ? 'green' : r>=0.7 ? 'amber' : 'red'; }
-                html += td(val > 0 ? fmtNum(val) : '—', 'num' + (cls ? ' ' + cls : ''));
-            });
-            if (showAvg) {
-                var ffAvg = isQty ? (avgUnits[FF_KEY]||0) : (avgActuals[FF_KEY]||0);
-                html += td(ffAvg > 0 ? fmtNum(ffAvg) : '—', 'num');
-            }
-            html += '</tr>';
-        }
-
-        html += '<tr class="tsbc-row">';
-        html += td('TSBC', 'lbl');
-        html += td('—', 'num dim'); html += td('—', 'num dim');
-        var ttV = isQty ? (ffTargetUnits ? Math.round(ffTargetUnits).toLocaleString() : '—')
-                        : (ffTargetRev   ? ('$ ' + ffTargetRev.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})) : '—');
-        html += td(ttV, 'num tgt');
-        cols.forEach(function (c) {
-            var v   = ffProduct ? (isQty ? ((ffProduct.units && ffProduct.units[c]) || 0) : (ffProduct.actuals[c] || 0)) : ((matrix.tsbc_totals && matrix.tsbc_totals[c]) || 0);
-            var tgt = ffProduct ? ((ffProduct.cell_targets && ffProduct.cell_targets[c]) || 0) : 0;
-            var cls = '';
-            if (v > 0 && tgt > 0) { var r = v/tgt; cls = r>=1 ? 'green' : r>=0.7 ? 'amber' : 'red'; }
-            html += td(v > 0 ? fmtNum(v) : '—', 'num' + (cls ? ' ' + cls : ''));
-        });
-        if (showAvg) {
-            var ffAvgEx = isQty ? (avgUnits[FF_KEY] || 0) : (avgActuals[FF_KEY] || 0);
-            html += td(ffAvgEx > 0 ? fmtNum(ffAvgEx) : '—', 'num');
-        }
-        html += '</tr>';
-
-        html += '<tr class="sep"><td colspan="' + totalCols + '"></td></tr>';
-
-        html += '<tr style="background:#eef2ff;">';
-        html += td('Master Touch Manufacturing', 'lbl');
-        html += td('—', 'num dim'); html += td('—', 'num dim'); html += td('—', 'num dim');
-        cols.forEach(function (c) {
-            var v = (matrix.mtm_totals && matrix.mtm_totals[c]) || 0;
-            html += td(v > 0 ? fmtNum(v) : '—', 'num');
-        });
-        if (showAvg) html += td(matrix.avg_mtm > 0 ? fmtNum(matrix.avg_mtm) : '—', 'num');
-        html += '</tr>';
-
-        html += '<tr style="background:#eef2ff;">';
-        html += td('LA Canna', 'lbl');
-        html += td('—', 'num dim'); html += td('—', 'num dim'); html += td('—', 'num dim');
-        cols.forEach(function (c) {
-            var v = (matrix.la_canna_totals && matrix.la_canna_totals[c]) || 0;
-            html += td(v > 0 ? fmtNum(v) : '—', 'num');
-        });
-        if (showAvg) html += td(matrix.avg_la_canna > 0 ? fmtNum(matrix.avg_la_canna) : '—', 'num');
-        html += '</tr>';
-
-        html += '<tr class="sep"><td colspan="' + totalCols + '"></td></tr>';
-
-        html += '<tr style="background:#1e293b;color:#fff;font-weight:700;">';
-        html += '<td class="lbl" style="color:#fff;padding:7px 12px;">Total</td>';
-        html += '<td></td><td></td><td></td>';
-        cols.forEach(function (c) {
-            var motley  = (matrix.motley_totals   && matrix.motley_totals[c])   || 0;
-            var tsbc    = ffProduct ? (ffProduct.actuals[c] || 0) : ((matrix.tsbc_totals && matrix.tsbc_totals[c]) || 0);
-            var mtm     = (matrix.mtm_totals      && matrix.mtm_totals[c])      || 0;
-            var lacanna = (matrix.la_canna_totals && matrix.la_canna_totals[c]) || 0;
-            var total   = motley + tsbc + mtm + lacanna;
-            html += '<td style="text-align:right;font-family:Courier New,monospace;padding:7px 12px;color:#fff;">' + (total > 0 ? fmtNum(total) : '—') + '</td>';
-        });
-        if (showAvg) {
-            var avgT = (matrix.avg_motley||0)+(matrix.avg_tsbc||0)+(matrix.avg_mtm||0)+(matrix.avg_la_canna||0);
-            html += '<td style="text-align:right;font-family:Courier New,monospace;padding:7px 12px;color:#fff;">' + (avgT > 0 ? fmtNum(avgT) : '—') + '</td>';
-        }
-        html += '</tr>';
 
         html += '</table></body></html>';
 
@@ -767,7 +635,7 @@ frappe.pages['matt-sales-target'].on_page_load = function (wrapper) {
 
         frappe.call({
             method: API + 'get_sales_dashboard_data',
-            args: { period: period, territory: territory || null },
+            args: { period: period, territory: territory || null, matt: 1 },
             callback: function (r) {
                 if (!r.message) return;
                 var d = r.message, k;

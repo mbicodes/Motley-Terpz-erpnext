@@ -48,6 +48,8 @@ DISPLAY_ORDER = [
     "Frozen",
 ]
 
+FF_TARGET_GROUP = "Fresh Frozen Main"
+
 
 def _get_target_detail_fields():
     fields = ["item_group", "target_qty", "average_rate", "target_amount"]
@@ -85,6 +87,81 @@ def _build_descendants_map(parent_item_groups):
             all_descendants.append(c)
 
     return child_to_parent, all_descendants
+
+
+# ── Matt dashboard rules (Data Fix Spec, 1 Dec 2026) ─────────────────────────
+# Territory targets are ANNUAL. A month's share is annual × that month's
+# Monthly Distribution % (Target Detail.distribution_id, e.g. "MON"); a shorter
+# range gets month share × days / days in month, summed month by month so a
+# week that crosses a month end is split by day. With no distribution the
+# share is days / 365. The KPI card and every matrix cell use this one rule.
+
+_MONTH_INDEX = {datetime.date(2000, m, 1).strftime('%B'): m for m in range(1, 13)}
+
+
+def _distribution_fractions(distribution_ids):
+    """{distribution: {month_no: fraction}} for the given Monthly Distributions."""
+    names = sorted({d for d in distribution_ids if d})
+    out = {}
+    if not names:
+        return out
+    rows = frappe.get_all(
+        "Monthly Distribution Percentage",
+        filters={"parent": ("in", names), "parenttype": "Monthly Distribution"},
+        fields=["parent", "month", "percentage_allocation"],
+    )
+    for r in rows:
+        m = _MONTH_INDEX.get((r.month or '').strip())
+        if m:
+            out.setdefault(r.parent, {})[m] = float(r.percentage_allocation or 0) / 100.0
+    return out
+
+
+def _target_for_range(annual, from_date, to_date, month_fracs=None):
+    """Share of an annual target that falls in [from_date, to_date]."""
+    import calendar as _cal
+    from frappe.utils import getdate, flt as _flt
+
+    annual = _flt(annual)
+    if not annual:
+        return 0.0
+    d, end = getdate(from_date), getdate(to_date)
+    total = 0.0
+    while d <= end:
+        dim = _cal.monthrange(d.year, d.month)[1]
+        seg_end = min(d.replace(day=dim), end)
+        days = (seg_end - d).days + 1
+        if month_fracs:
+            month_share = annual * month_fracs.get(d.month, 0.0)
+        else:
+            month_share = annual * dim / 365.0
+        total += month_share * days / dim
+        d = seg_end + datetime.timedelta(days=1)
+    return total
+
+
+def _monday_weeks_before(date, count):
+    """The last `count` Monday–Sunday weeks, oldest first; the current week runs to `date`."""
+    monday = date - datetime.timedelta(days=date.weekday())
+    blocks = []
+    for i in range(count - 1, -1, -1):
+        ws = monday - datetime.timedelta(weeks=i)
+        we_full = ws + datetime.timedelta(days=6)
+        we = min(we_full, date)
+        blocks.append({
+            "label":     "Wk of {0} {1}".format(ws.day, ws.strftime('%b')),
+            "from_date": str(ws),
+            "to_date":   str(we),
+            "is_full":   we == we_full,
+            "col_type":  "weekly",
+        })
+    return blocks
+
+
+def _week_blocks(date, count, calendar_weeks=False):
+    if calendar_weeks:
+        return _monday_weeks_before(date, count)
+    return _calendar_blocks_before(date, count)
 
 
 @frappe.whitelist()
@@ -456,7 +533,7 @@ def get_matt_bank_matrix(mode='monthly'):
     import datetime as dt_mod
     from frappe.utils import getdate, flt as _flt
 
-    columns = _matt_period_columns(mode)
+    columns = _matt_period_columns(mode, calendar_weeks=True)
 
     if not columns:
         return {"columns": [], "column_dates": [], "totals": {}, "grand_total": 0.0}
@@ -464,6 +541,10 @@ def get_matt_bank_matrix(mode='monthly'):
     min_date = min(c["from_date"] for c in columns)
     max_date = max(c["to_date"] for c in columns)
 
+    # Customer receipts only: the voucher must credit an external customer.
+    # EXISTS (not JOIN) so a Payment Entry with several customer GL rows
+    # (one per invoice + one for the unallocated part) is counted once, and
+    # intercompany receipts (e.g. TSBC <- Master Touch JEs) stay out.
     def _fetch(account_type):
         return frappe.db.sql("""
             SELECT bank_gle.posting_date,
@@ -471,15 +552,21 @@ def get_matt_bank_matrix(mode='monthly'):
             FROM `tabGL Entry` bank_gle
             INNER JOIN `tabAccount` acc
                 ON acc.name = bank_gle.account AND acc.account_type = %(at)s
-            INNER JOIN `tabGL Entry` cust_gle
-                ON cust_gle.voucher_no  = bank_gle.voucher_no
-               AND cust_gle.party_type  = 'Customer'
-               AND cust_gle.party       != ''
-               AND cust_gle.is_cancelled = 0
             WHERE bank_gle.posting_date BETWEEN %(s)s AND %(e)s
               AND bank_gle.debit       > 0
               AND bank_gle.is_cancelled = 0
-        """, {"s": min_date, "e": max_date, "at": account_type}, as_dict=True)
+              AND EXISTS (
+                  SELECT 1 FROM `tabGL Entry` cust_gle
+                  WHERE cust_gle.voucher_type = bank_gle.voucher_type
+                    AND cust_gle.voucher_no   = bank_gle.voucher_no
+                    AND cust_gle.party_type   = 'Customer'
+                    AND cust_gle.party       != ''
+                    AND cust_gle.party NOT IN %(exc)s
+                    AND cust_gle.credit       > 0
+                    AND cust_gle.is_cancelled = 0
+              )
+        """, {"s": min_date, "e": max_date, "at": account_type,
+              "exc": _get_excluded_customers()}, as_dict=True)
 
     col_labels = [c["label"] for c in columns]
     col_ranges = [(c["label"], getdate(c["from_date"]), getdate(c["to_date"]))
@@ -530,10 +617,15 @@ def get_sales_territories():
 
 
 @frappe.whitelist()
-def get_sales_dashboard_data(period='weekly', territory=None, company=None):
+def get_sales_dashboard_data(period='weekly', territory=None, company=None, matt=0):
+    # matt=1 → Matt dashboard rules: target = _target_for_range (Monthly
+    # Distribution), returns deducted from actuals. Other callers keep the
+    # old days/365 target and invoices-only actuals.
     import datetime as dt_mod
     from frappe.utils import getdate, get_first_day, flt as _flt
 
+    matt = cint(matt)
+    ret_clause = "" if matt else "AND si.is_return = 0"
     today = getdate(nowdate())
 
     if period == 'daily':
@@ -595,7 +687,7 @@ def get_sales_dashboard_data(period='weekly', territory=None, company=None):
         all_td = frappe.get_all(
             "Target Detail",
             filters={"parent": territory, "parenttype": "Territory"},
-            fields=_get_target_detail_fields() + ["fiscal_year"],
+            fields=_get_target_detail_fields() + ["fiscal_year", "distribution_id"],
             order_by="fiscal_year desc, idx asc",
         )
         seen_ig = {}
@@ -608,13 +700,19 @@ def get_sales_dashboard_data(period='weekly', territory=None, company=None):
         rows = sorted(seen_ig.values(),
                       key=lambda t: (DISPLAY_ORDER.index(t.item_group)
                                      if t.item_group in DISPLAY_ORDER else 999))
+        dist_fracs = _distribution_fractions([t.distribution_id for t in rows]) if matt else {}
         for t in rows:
             from_si = bool(t.get('sales_invoice_', 1))
             t_qty   = _flt(t.get('target_qty'))
             avg_rate = _flt(t.get('average_rate'))
             t_amount = _flt(t.get('target_amount')) or (t_qty * avg_rate)
-            p_qty = (t_qty / fy_days) * window_days if fy_days else 0
-            p_rev = (t_amount / fy_days) * window_days if fy_days else 0
+            if matt:
+                fracs = dist_fracs.get(t.distribution_id)
+                p_qty = _target_for_range(t_qty, from_date, to_date, fracs)
+                p_rev = _target_for_range(t_amount, from_date, to_date, fracs)
+            else:
+                p_qty = (t_qty / fy_days) * window_days if fy_days else 0
+                p_rev = (t_amount / fy_days) * window_days if fy_days else 0
             targets.append({
                 "item_group":        t.item_group,
                 "from_sales_invoice": from_si,
@@ -641,11 +739,11 @@ def get_sales_dashboard_data(period='weekly', territory=None, company=None):
             LEFT JOIN `tabItem` i       ON i.name = sii.item_code
             WHERE si.docstatus = 1
               AND si.posting_date BETWEEN %(from_date)s AND %(to_date)s
-              AND si.is_return = 0
+              {ret_clause}
               AND si.customer NOT IN %(internal_customers)s
               AND i.item_group IN %(ig)s
             GROUP BY i.item_group
-        """, {
+        """.format(ret_clause=ret_clause), {
             'from_date': from_date, 'to_date': to_date,
             'internal_customers': _get_excluded_customers(),
             'ig': tuple(all_si_item_groups),
@@ -692,9 +790,9 @@ def get_sales_dashboard_data(period='weekly', territory=None, company=None):
         JOIN `tabSales Invoice` si ON si.name = sii.parent
         WHERE si.docstatus = 1
           AND si.posting_date BETWEEN %(from_date)s AND %(to_date)s
-          AND si.is_return = 0
+          {ret_clause}
           AND si.customer NOT IN %(internal_customers)s
-    """, {
+    """.format(ret_clause=ret_clause), {
         'from_date': from_date, 'to_date': to_date,
         'internal_customers': _get_excluded_customers(),
     })[0][0])
@@ -723,10 +821,14 @@ LEGACY_MONTHLY_PACE = 400_000.0
 
 
 @frappe.whitelist()
-def get_ar_matrix(mode='monthly'):
+def get_ar_matrix(mode='monthly', matt=0):
+    # matt=1 → Monday–Sunday week columns (same buckets as the sales and bank
+    # matrices), legacy pace split by day, plus an "unallocated" row: money
+    # received on Payment Entries that is not applied to a Sales Invoice.
     import datetime as dt_mod
     from frappe.utils import getdate, get_first_day, get_last_day, flt as _flt
 
+    matt = cint(matt)
     today = getdate(nowdate())
     excluded = _get_excluded_customers()
 
@@ -749,7 +851,7 @@ def get_ar_matrix(mode='monthly'):
     legacy_ar = _bal("AND si.posting_date < %(cutoff)s",  {"cutoff": LEGACY_AR_CUTOFF})
     new_ar    = _bal("AND si.posting_date >= %(cutoff)s", {"cutoff": LEGACY_AR_CUTOFF})
 
-    all_columns = _matt_period_columns(mode, today)
+    all_columns = _matt_period_columns(mode, today, calendar_weeks=bool(matt))
 
     min_date = min(c["from_date"] for c in all_columns) if all_columns else str(today)
     max_date = max(c["to_date"]   for c in all_columns) if all_columns else str(today)
@@ -799,9 +901,43 @@ def get_ar_matrix(mode='monthly'):
                 else:
                     new_ar_coll[label] += amt
 
+    unallocated = {l: 0.0 for l in col_labels}
+    if matt:
+        recv_rows = frappe.db.sql("""
+            SELECT pe.posting_date,
+                   pe.paid_amount - COALESCE((
+                       SELECT SUM(per.allocated_amount)
+                       FROM `tabPayment Entry Reference` per
+                       WHERE per.parent = pe.name
+                         AND per.parenttype = 'Payment Entry'
+                         AND per.reference_doctype = 'Sales Invoice'
+                   ), 0) AS unallocated
+            FROM `tabPayment Entry` pe
+            LEFT JOIN `tabCustomer` c ON c.name = pe.party
+            WHERE pe.docstatus = 1
+              AND pe.payment_type = 'Receive'
+              AND pe.party_type = 'Customer'
+              AND pe.posting_date BETWEEN %(s)s AND %(e)s
+              AND pe.party NOT IN %(exc)s
+              AND COALESCE(c.is_internal_customer, 0) = 0
+              AND (c.represents_company IS NULL OR c.represents_company = '')
+        """, {"s": min_date, "e": max_date, "exc": excluded}, as_dict=True)
+        for r in recv_rows:
+            amt = _flt(r.unallocated)
+            if not r.posting_date or abs(amt) < 0.005:
+                continue
+            pd = getdate(str(r.posting_date))
+            for label, fd, td in col_ranges:
+                if fd <= pd <= td:
+                    unallocated[label] += amt
+
     pace_by_col = {}
     for c in all_columns:
         fd = getdate(c["from_date"]); td = getdate(c["to_date"])
+        if matt:
+            pace_by_col[c["label"]] = _target_for_range(
+                LEGACY_MONTHLY_PACE * 12, fd, td, {m: 1 / 12.0 for m in range(1, 13)})
+            continue
         col_days = (td - fd).days + 1
         month_days = (getdate(str(get_last_day(fd))) - getdate(str(get_first_day(fd)))).days + 1
         frac = col_days / float(month_days)
@@ -825,6 +961,7 @@ def get_ar_matrix(mode='monthly'):
             "total":  totals,
             "legacy": legacy,
             "new_ar": new_ar_coll,
+            "unallocated": unallocated,
         },
         "pace_by_col":          pace_by_col,
         "legacy_monthly_target": LEGACY_MONTHLY_PACE,
@@ -833,6 +970,7 @@ def get_ar_matrix(mode='monthly'):
             "total":  _row_total(totals),
             "legacy": _row_total(legacy),
             "new_ar": _row_total(new_ar_coll),
+            "unallocated": _row_total(unallocated),
         },
         "avg": {
             "total":  _avg(totals),
@@ -918,7 +1056,7 @@ def _calendar_blocks_before(date, count):
     return blocks
 
 
-def _matt_period_columns(mode, today=None):
+def _matt_period_columns(mode, today=None, calendar_weeks=False):
     import datetime as dt_mod
     from frappe.utils import getdate, get_last_day
 
@@ -926,7 +1064,7 @@ def _matt_period_columns(mode, today=None):
     mode = (mode or 'monthly').lower()
 
     if mode == 'weekly':
-        return _calendar_blocks_before(today, 8)
+        return _week_blocks(today, 8, calendar_weeks)
 
     if mode == 'daily':
         cols = []
@@ -954,7 +1092,7 @@ def _matt_period_columns(mode, today=None):
             "is_full": mend == mend_dt,
             "col_type": "monthly",
         })
-    cols.extend(_calendar_blocks_before(today, 4))
+    cols.extend(_week_blocks(today, 4, calendar_weeks))
     return cols
 
 
@@ -965,10 +1103,14 @@ def _matt_total_columns(columns, mode):
 
 
 @frappe.whitelist()
-def get_sales_matrix(territory=None):
+def get_sales_matrix(territory=None, matt=0):
+    # matt=1 → Matt dashboard rules (see _target_for_range): annual targets via
+    # Monthly Distribution, returns in actuals, Monday–Sunday week columns.
     import datetime as dt_mod
     from frappe.utils import getdate, get_first_day, get_last_day, flt as _flt
 
+    matt = cint(matt)
+    ret = "" if matt else "AND si.is_return = 0"
     today = getdate(nowdate())
 
     try:
@@ -1010,7 +1152,7 @@ def get_sales_matrix(territory=None):
         all_td = frappe.get_all(
             "Target Detail",
             filters={"parent": territory, "parenttype": "Territory"},
-            fields=_get_target_detail_fields() + ["fiscal_year"],
+            fields=_get_target_detail_fields() + ["fiscal_year", "distribution_id"],
             order_by="fiscal_year desc, idx asc",
         )
         seen_ig = {}
@@ -1030,6 +1172,7 @@ def get_sales_matrix(territory=None):
 
     target_index = {}
     si_parent_groups = []
+    dist_fracs = _distribution_fractions([t.get("distribution_id") for t in targets_raw]) if matt else {}
     for t in targets_raw:
         from_si = bool(t.get('sales_invoice_', 1))
         t_qty  = _flt(t.target_qty)
@@ -1040,6 +1183,7 @@ def get_sales_matrix(territory=None):
             "avg_price":          avg_rt,
             "target_rev":         t_amt,
             "from_sales_invoice": from_si,
+            "month_fracs":        dist_fracs.get(t.get("distribution_id")),
         }
         if from_si:
             si_parent_groups.append(t.item_group)
@@ -1083,10 +1227,10 @@ def get_sales_matrix(territory=None):
             "is_full": mend == mend_dt,
             "col_type": "monthly",
         })
-    for blk in _calendar_blocks_before(today, 4):
+    for blk in _week_blocks(today, 4, matt):
         monthly_columns.append(blk)
 
-    weekly_columns = _calendar_blocks_before(today, 8)
+    weekly_columns = _week_blocks(today, 8, matt)
 
     daily_columns = []
     week_monday = today - dt_mod.timedelta(days=today.weekday())
@@ -1129,12 +1273,12 @@ def get_sales_matrix(territory=None):
             FROM `tabSales Invoice Item` sii
             JOIN `tabSales Invoice` si  ON si.name = sii.parent
             LEFT JOIN `tabItem` i       ON i.name = sii.item_code
-            WHERE si.docstatus = 1 AND si.is_return = 0
+            WHERE si.docstatus = 1 {ret}
                 AND si.posting_date BETWEEN %(s)s AND %(e)s
                 AND si.customer NOT IN %(ic)s
                 AND i.item_group IN %(ig)s
             GROUP BY si.posting_date, si.company, i.item_group
-        """, {'s': min_date, 'e': max_date,
+        """.format(ret=ret), {'s': min_date, 'e': max_date,
               'ic': excluded_customers, 'ig': tuple(all_si_item_groups)}, as_dict=True)
 
         cogs_rows = frappe.db.sql("""
@@ -1158,12 +1302,12 @@ def get_sales_matrix(territory=None):
             FROM `tabSales Invoice Item` sii
             JOIN `tabSales Invoice` si ON si.name = sii.parent
             JOIN `tabItem` i           ON i.name = sii.item_code
-            WHERE si.docstatus = 1 AND si.is_return = 0
+            WHERE si.docstatus = 1 {ret}
               AND si.posting_date BETWEEN %(s)s AND %(e)s
               AND si.customer NOT IN %(ic)s
               AND (i.item_group IN %(ig)s OR sii.item_code = %(toll)s)
             GROUP BY si.posting_date, si.company
-        """, {'s': min_date, 'e': max_date,
+        """.format(ret=ret), {'s': min_date, 'e': max_date,
               'ic': excluded_customers, 'ig': tuple(all_si_item_groups),
               'toll': TOLLING_ITEM_CODE}, as_dict=True)
     else:
@@ -1177,23 +1321,23 @@ def get_sales_matrix(territory=None):
         FROM `tabSales Invoice Item` sii
         JOIN `tabSales Invoice` si ON si.name = sii.parent
         LEFT JOIN `tabItem` i ON i.name = sii.item_code
-        WHERE si.docstatus = 1 AND si.is_return = 0
+        WHERE si.docstatus = 1 {ret}
           AND si.posting_date BETWEEN %(s)s AND %(e)s
           AND si.customer NOT IN %(ic)s
         GROUP BY si.posting_date, si.company, i.item_group
-    """, {'s': min_date, 'e': max_date, 'ic': excluded_customers}, as_dict=True) if min_date and max_date else []
+    """.format(ret=ret), {'s': min_date, 'e': max_date, 'ic': excluded_customers}, as_dict=True) if min_date and max_date else []
 
     mtm_lacanna_rows = frappe.db.sql("""
         SELECT si.posting_date, si.company,
                SUM(sii.base_net_amount) AS rev
         FROM `tabSales Invoice Item` sii
         JOIN `tabSales Invoice` si ON si.name = sii.parent
-        WHERE si.docstatus = 1 AND si.is_return = 0
+        WHERE si.docstatus = 1 {ret}
           AND si.posting_date BETWEEN %(s)s AND %(e)s
           AND si.company IN ('Master Touch Manufacturing', 'LA Canna Distro')
           AND si.customer NOT IN %(ic)s
         GROUP BY si.posting_date, si.company
-    """, {'s': min_date, 'e': max_date, 'ic': excluded_customers}, as_dict=True) if min_date and max_date else []
+    """.format(ret=ret), {'s': min_date, 'e': max_date, 'ic': excluded_customers}, as_dict=True) if min_date and max_date else []
 
     toll_rows = frappe.db.sql("""
         SELECT si.posting_date,
@@ -1202,12 +1346,12 @@ def get_sales_matrix(territory=None):
                SUM(sii.base_net_amount) AS rev
         FROM `tabSales Invoice Item` sii
         JOIN `tabSales Invoice` si ON si.name = sii.parent
-        WHERE si.docstatus = 1 AND si.is_return = 0
+        WHERE si.docstatus = 1 {ret}
           AND si.posting_date BETWEEN %(s)s AND %(e)s
           AND si.customer NOT IN %(ic)s
           AND sii.item_code = %(toll)s
         GROUP BY si.posting_date
-    """, {'s': min_date, 'e': max_date,
+    """.format(ret=ret), {'s': min_date, 'e': max_date,
           'ic': excluded_customers,
           'toll': TOLLING_ITEM_CODE,
           'toll_key': TOLLING_ROW_KEY}, as_dict=True)
@@ -1218,17 +1362,40 @@ def get_sales_matrix(territory=None):
     _week_subs  = [c for c in monthly_columns if c.get('col_type') == 'weekly']
     _m1 = _build_matrix(_month_only, target_index, rev_rows, cogs_rows,
                         company_rev_rows, monthly_oh, default_margin_pct,
-                        'monthly', child_to_parent, DISPLAY_ORDER, mtm_lacanna_rows, all_company_ig_rows)
+                        'monthly', child_to_parent, DISPLAY_ORDER, mtm_lacanna_rows, all_company_ig_rows,
+                        matt=matt)
     _m2 = _build_matrix(_week_subs, target_index, rev_rows, cogs_rows,
                         company_rev_rows, monthly_oh, default_margin_pct,
-                        'weekly', child_to_parent, DISPLAY_ORDER, mtm_lacanna_rows, all_company_ig_rows)
+                        'weekly', child_to_parent, DISPLAY_ORDER, mtm_lacanna_rows, all_company_ig_rows,
+                        matt=matt)
     monthly = _merge_matrices(_m1, _m2)
     weekly = _build_matrix(weekly_columns, target_index, rev_rows, cogs_rows,
                            company_rev_rows, monthly_oh, default_margin_pct,
-                           'weekly', child_to_parent, DISPLAY_ORDER, mtm_lacanna_rows, all_company_ig_rows)
+                           'weekly', child_to_parent, DISPLAY_ORDER, mtm_lacanna_rows, all_company_ig_rows,
+                           matt=matt)
     daily = _build_matrix(daily_columns, target_index, rev_rows, cogs_rows,
                           company_rev_rows, monthly_oh, default_margin_pct,
-                          'daily', child_to_parent, DISPLAY_ORDER, mtm_lacanna_rows, all_company_ig_rows)
+                          'daily', child_to_parent, DISPLAY_ORDER, mtm_lacanna_rows, all_company_ig_rows,
+                          matt=matt)
+
+    if matt:
+        # The static "<period> Target" column: the full current month / Mon–Sun
+        # week / today, from the same annual rule as the cells and the KPI card.
+        cur_month_start = today.replace(day=1)
+        cur_monday = today - dt_mod.timedelta(days=today.weekday())
+        ref_periods = {
+            "monthly": ("Monthly Target", cur_month_start, getdate(str(get_last_day(today)))),
+            "weekly":  ("Weekly Target", cur_monday, cur_monday + dt_mod.timedelta(days=6)),
+            "daily":   ("Daily Target", today, today),
+        }
+        for key, matrix in (("monthly", monthly), ("weekly", weekly), ("daily", daily)):
+            label, p_from, p_to = ref_periods[key]
+            matrix["target_period"] = {"label": label, "from_date": str(p_from), "to_date": str(p_to)}
+            for p in matrix["products"]:
+                t = target_index.get(p["item_group"])
+                fracs = t.get("month_fracs") if t else None
+                p["period_target"] = _target_for_range(p.get("annual_target"), p_from, p_to, fracs)
+                p["period_target_units"] = _target_for_range(p.get("annual_units"), p_from, p_to, fracs)
 
     return {
         "monthly": monthly, "weekly": weekly, "daily": daily,
@@ -1276,19 +1443,26 @@ def _merge_matrices(a, b):
         pa = a_by_ig.get(ig, {})
         pb = b_by_ig.get(ig, {})
         base = pa or pb
-        merged_products.append({
+        merged_product = {
             "item_group":         ig,
             "has_target":         base.get("has_target", False),
             "from_sales_invoice": base.get("from_sales_invoice", True),
             "target_units":       base.get("target_units", 0),
             "avg_price":          base.get("avg_price", 0),
             "target_rev":         base.get("target_rev", 0),
-            "monthly_target":     base.get("monthly_target", 0),
             "actuals":      _md(pa.get("actuals", {}),      pb.get("actuals", {})),
             "units":        _md(pa.get("units", {}),        pb.get("units", {})),
             "cell_targets": _md(pa.get("cell_targets", {}), pb.get("cell_targets", {})),
             "row_total":    pa.get("row_total", 0) + pb.get("row_total", 0),
-        })
+        }
+        if "annual_target" in base:
+            merged_product["annual_target"] = base.get("annual_target", 0)
+            merged_product["annual_units"] = base.get("annual_units", 0)
+            merged_product["cell_target_units"] = _md(pa.get("cell_target_units", {}),
+                                                      pb.get("cell_target_units", {}))
+        else:
+            merged_product["monthly_target"] = base.get("monthly_target", 0)
+        merged_products.append(merged_product)
 
     all_cols = merged_cols
     n = len(all_cols)
@@ -1378,7 +1552,7 @@ def _empty_matrix(columns, target_index=None, display_order=None):
 def _build_matrix(columns, target_index, rev_rows, cogs_rows,
                   company_rev_rows, monthly_oh, default_margin_pct, granularity,
                   child_to_parent=None, display_order=None, mtm_lacanna_rows=None,
-                  all_company_ig_rows=None):
+                  all_company_ig_rows=None, matt=False):
     import datetime as dt_mod
     from frappe.utils import getdate, get_first_day, get_last_day, flt as _flt
 
@@ -1477,6 +1651,7 @@ def _build_matrix(columns, target_index, rev_rows, cogs_rows,
     target_net, target_rev_by_col = {}, {}
     tsbc_target_by_col = {}
     product_col_targets = {ig: {} for ig in target_index}
+    product_col_target_units = {ig: {} for ig in target_index}
 
     for label, fd, td, col_type in col_ranges:
         col_days = (td - fd).days + 1
@@ -1489,15 +1664,25 @@ def _build_matrix(columns, target_index, rev_rows, cogs_rows,
             col_frac = col_days / 28.0
 
         oh[label] = monthly_oh * col_frac
-        tsbc_target_by_col[label] = TSBC_MONTHLY_TARGET * col_frac
 
         col_target_rev = 0.0
         for ig, t in target_index.items():
-            monthly_target = _flt(t['target_rev'])
-            cell_target = monthly_target * col_frac
+            if matt:
+                # Annual target → this column's share (same rule as the KPI card).
+                fracs = t.get('month_fracs')
+                cell_target = _target_for_range(t['target_rev'], fd, td, fracs)
+                product_col_target_units[ig][label] = _target_for_range(t['target_units'], fd, td, fracs)
+            else:
+                cell_target = _flt(t['target_rev']) * col_frac
             product_col_targets[ig][label] = cell_target
             col_target_rev += cell_target
         target_rev_by_col[label] = col_target_rev
+
+        if matt:
+            # TSBC target = the Fresh Frozen Main territory row only.
+            tsbc_target_by_col[label] = product_col_targets.get(FF_TARGET_GROUP, {}).get(label, 0.0)
+        else:
+            tsbc_target_by_col[label] = TSBC_MONTHLY_TARGET * col_frac
 
         rev_col  = totals[label]
         cogs_col = cogs[label]
@@ -1516,19 +1701,26 @@ def _build_matrix(columns, target_index, rev_rows, cogs_rows,
         actuals = {col: cols[col]["rev"] for col in col_labels}
         units   = {col: cols[col]["qty"] for col in col_labels}
         cell_targets = product_col_targets.get(ig, {col: 0 for col in col_labels})
-        products.append({
+        product = {
             "item_group":         ig,
             "has_target":         ig in target_index,
             "from_sales_invoice": t.get("from_sales_invoice", True),
             "target_units":       t["target_units"],
             "avg_price":          t["avg_price"],
             "target_rev":         t["target_rev"],
-            "monthly_target":     _flt(t["target_rev"]),
             "actuals":            actuals,
             "units":              units,
             "cell_targets":       cell_targets,
             "row_total":          sum(actuals.values()),
-        })
+        }
+        if matt:
+            # Territory targets are annual: no "monthly_target" in Matt mode.
+            product["annual_target"] = _flt(t["target_rev"])
+            product["annual_units"] = _flt(t["target_units"])
+            product["cell_target_units"] = product_col_target_units.get(ig, {})
+        else:
+            product["monthly_target"] = _flt(t["target_rev"])
+        products.append(product)
 
     _order = display_order or list(target_index.keys())
     def sort_key(p):
@@ -1570,7 +1762,7 @@ def _build_matrix(columns, target_index, rev_rows, cogs_rows,
         "avg_grand":      _avg(grand_totals),
         "avg_tsbc_target":_avg(tsbc_target_by_col),
         "avg_net":        _avg(target_net),
-        "tsbc_monthly_target": TSBC_MONTHLY_TARGET,
+        "tsbc_monthly_target": 0.0 if matt else TSBC_MONTHLY_TARGET,
     }
 
 
@@ -1639,7 +1831,7 @@ def get_jamie_expense_summary():
 
 @frappe.whitelist()
 def get_matt_sales_matrix(territory=None):
-    result = get_sales_matrix(territory=territory)
+    result = get_sales_matrix(territory=territory, matt=1)
 
     MERGE_INTO_MOTLEY = {'Master Touch Manufacturing', 'LA Canna Distro'}
 
