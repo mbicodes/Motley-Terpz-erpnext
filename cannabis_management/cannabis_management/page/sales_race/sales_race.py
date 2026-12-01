@@ -137,7 +137,6 @@ def _sales_rows(doctype, first, last, company):
         left join `tabItem` it on it.name = i.item_code
         where d.docstatus = 1 and d.{date_field} between %(a)s and %(b)s
           and d.customer not in %(ic)s
-          {"and d.is_return = 0" if doctype == "Sales Invoice" else ""}
           {"and d.company = %(company)s" if company else ""}
         """,
         {"a": first, "b": last, "company": company, "ic": _get_excluded_customers()}, as_dict=True,

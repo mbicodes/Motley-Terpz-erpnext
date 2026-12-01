@@ -129,7 +129,7 @@ frappe.pages['matt-sales-target'].on_page_load = function (wrapper) {
 
     // ── Revenue matrix ────────────────────────────────────────────────────
     // Targets come from the backend (get_matt_sales_matrix, matt rules):
-    // Territory targets are annual; period_target / cell_targets are the
+    // Territory targets are monthly; period_target / cell_targets are the
     // share for that period/column via the Monthly Distribution — the same
     // rule the Pro-rated Target KPI card uses. The screen and the Excel
     // export are both drawn from buildMatrixModel() so they always agree.
@@ -274,7 +274,7 @@ frappe.pages['matt-sales-target'].on_page_load = function (wrapper) {
         function money(v) { return nz(v) ? fmtCurrency(v) : dash; }
         function units(v) { return nz(v) ? fmtQty(v) : dash; }
         var tgtTitle = esc(M.targetLabel + (M.targetRange ? ' · ' + M.targetRange : '')
-                     + ' · annual Territory target × Monthly Distribution');
+                     + ' · monthly Territory target × (Monthly Distribution × 12)');
 
         var html = '<table class="sd-matrix"><thead><tr>';
         html += '<th class="sd-matrix-th-product">Company / Item Group</th>';
@@ -564,7 +564,7 @@ frappe.pages['matt-sales-target'].on_page_load = function (wrapper) {
         html += '<tr><td class="sub" colspan="' + totalCols + '">Exported ' + he(dateStr) + ' &nbsp;&bull;&nbsp; '
               + he(isQty ? 'Quantity View' : 'Revenue View') + ' &nbsp;&bull;&nbsp; '
               + he(M.targetLabel + (M.targetRange ? ' = ' + M.targetRange : '')) + ' &nbsp;&bull;&nbsp; '
-              + 'Targets: annual Territory targets &times; Monthly Distribution &nbsp;&bull;&nbsp; returns deducted &nbsp;&bull;&nbsp; weeks Mon&ndash;Sun</td></tr>';
+              + 'Targets: monthly Territory targets &times; (Monthly Distribution &times; 12) &nbsp;&bull;&nbsp; returns deducted &nbsp;&bull;&nbsp; weeks Mon&ndash;Sun</td></tr>';
         html += '<tr><td colspan="' + totalCols + '" style="border:none;height:4px;background:#fff;"></td></tr>';
 
         html += '<tr>';

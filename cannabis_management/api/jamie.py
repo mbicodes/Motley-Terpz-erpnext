@@ -90,11 +90,12 @@ def _build_descendants_map(parent_item_groups):
 
 
 # ── Matt dashboard rules (Data Fix Spec, 1 Dec 2026) ─────────────────────────
-# Territory targets are ANNUAL. A month's share is annual × that month's
-# Monthly Distribution % (Target Detail.distribution_id, e.g. "MON"); a shorter
-# range gets month share × days / days in month, summed month by month so a
-# week that crosses a month end is split by day. With no distribution the
-# share is days / 365. The KPI card and every matrix cell use this one rule.
+# Territory target amounts are MONTHLY targets. A month's target is
+# target × (that month's Monthly Distribution % × 12) (Target Detail.distribution_id,
+# e.g. "MON" = 8.333% → × 1); a shorter range gets month target × days / days in
+# month, summed month by month so a week that crosses a month end is split by
+# day. With no distribution every month gets the target as is. The KPI card and
+# every matrix cell use this one rule.
 
 _MONTH_INDEX = {datetime.date(2000, m, 1).strftime('%B'): m for m in range(1, 13)}
 
@@ -117,13 +118,13 @@ def _distribution_fractions(distribution_ids):
     return out
 
 
-def _target_for_range(annual, from_date, to_date, month_fracs=None):
-    """Share of an annual target that falls in [from_date, to_date]."""
+def _target_for_range(monthly, from_date, to_date, month_fracs=None):
+    """Share of a monthly target that falls in [from_date, to_date]."""
     import calendar as _cal
     from frappe.utils import getdate, flt as _flt
 
-    annual = _flt(annual)
-    if not annual:
+    monthly = _flt(monthly)
+    if not monthly:
         return 0.0
     d, end = getdate(from_date), getdate(to_date)
     total = 0.0
@@ -132,9 +133,9 @@ def _target_for_range(annual, from_date, to_date, month_fracs=None):
         seg_end = min(d.replace(day=dim), end)
         days = (seg_end - d).days + 1
         if month_fracs:
-            month_share = annual * month_fracs.get(d.month, 0.0)
+            month_share = monthly * month_fracs.get(d.month, 0.0) * 12
         else:
-            month_share = annual * dim / 365.0
+            month_share = monthly
         total += month_share * days / dim
         d = seg_end + datetime.timedelta(days=1)
     return total
@@ -936,7 +937,7 @@ def get_ar_matrix(mode='monthly', matt=0):
         fd = getdate(c["from_date"]); td = getdate(c["to_date"])
         if matt:
             pace_by_col[c["label"]] = _target_for_range(
-                LEGACY_MONTHLY_PACE * 12, fd, td, {m: 1 / 12.0 for m in range(1, 13)})
+                LEGACY_MONTHLY_PACE, fd, td)
             continue
         col_days = (td - fd).days + 1
         month_days = (getdate(str(get_last_day(fd))) - getdate(str(get_first_day(fd)))).days + 1
@@ -1104,7 +1105,7 @@ def _matt_total_columns(columns, mode):
 
 @frappe.whitelist()
 def get_sales_matrix(territory=None, matt=0):
-    # matt=1 → Matt dashboard rules (see _target_for_range): annual targets via
+    # matt=1 → Matt dashboard rules (see _target_for_range): monthly targets via
     # Monthly Distribution, returns in actuals, Monday–Sunday week columns.
     import datetime as dt_mod
     from frappe.utils import getdate, get_first_day, get_last_day, flt as _flt
@@ -1380,7 +1381,7 @@ def get_sales_matrix(territory=None, matt=0):
 
     if matt:
         # The static "<period> Target" column: the full current month / Mon–Sun
-        # week / today, from the same annual rule as the cells and the KPI card.
+        # week / today, from the same monthly rule as the cells and the KPI card.
         cur_month_start = today.replace(day=1)
         cur_monday = today - dt_mod.timedelta(days=today.weekday())
         ref_periods = {
@@ -1394,8 +1395,8 @@ def get_sales_matrix(territory=None, matt=0):
             for p in matrix["products"]:
                 t = target_index.get(p["item_group"])
                 fracs = t.get("month_fracs") if t else None
-                p["period_target"] = _target_for_range(p.get("annual_target"), p_from, p_to, fracs)
-                p["period_target_units"] = _target_for_range(p.get("annual_units"), p_from, p_to, fracs)
+                p["period_target"] = _target_for_range(p.get("monthly_target"), p_from, p_to, fracs)
+                p["period_target_units"] = _target_for_range(p.get("monthly_units"), p_from, p_to, fracs)
 
     return {
         "monthly": monthly, "weekly": weekly, "daily": daily,
@@ -1455,13 +1456,11 @@ def _merge_matrices(a, b):
             "cell_targets": _md(pa.get("cell_targets", {}), pb.get("cell_targets", {})),
             "row_total":    pa.get("row_total", 0) + pb.get("row_total", 0),
         }
-        if "annual_target" in base:
-            merged_product["annual_target"] = base.get("annual_target", 0)
-            merged_product["annual_units"] = base.get("annual_units", 0)
+        merged_product["monthly_target"] = base.get("monthly_target", 0)
+        if "cell_target_units" in base:
+            merged_product["monthly_units"] = base.get("monthly_units", 0)
             merged_product["cell_target_units"] = _md(pa.get("cell_target_units", {}),
                                                       pb.get("cell_target_units", {}))
-        else:
-            merged_product["monthly_target"] = base.get("monthly_target", 0)
         merged_products.append(merged_product)
 
     all_cols = merged_cols
@@ -1668,7 +1667,7 @@ def _build_matrix(columns, target_index, rev_rows, cogs_rows,
         col_target_rev = 0.0
         for ig, t in target_index.items():
             if matt:
-                # Annual target → this column's share (same rule as the KPI card).
+                # Monthly target → this column's share (same rule as the KPI card).
                 fracs = t.get('month_fracs')
                 cell_target = _target_for_range(t['target_rev'], fd, td, fracs)
                 product_col_target_units[ig][label] = _target_for_range(t['target_units'], fd, td, fracs)
@@ -1713,13 +1712,10 @@ def _build_matrix(columns, target_index, rev_rows, cogs_rows,
             "cell_targets":       cell_targets,
             "row_total":          sum(actuals.values()),
         }
+        product["monthly_target"] = _flt(t["target_rev"])
         if matt:
-            # Territory targets are annual: no "monthly_target" in Matt mode.
-            product["annual_target"] = _flt(t["target_rev"])
-            product["annual_units"] = _flt(t["target_units"])
+            product["monthly_units"] = _flt(t["target_units"])
             product["cell_target_units"] = product_col_target_units.get(ig, {})
-        else:
-            product["monthly_target"] = _flt(t["target_rev"])
         products.append(product)
 
     _order = display_order or list(target_index.keys())
