@@ -356,12 +356,19 @@ def merge_leads(names, choices=None):
 
 	# everything attached to the old leads moves: notes, tasks, call logs, emails, WhatsApp, files, comments,
 	# versions, ToDos and any other Link / Dynamic Link to them. Raw updates keep each item's date and author.
-	from frappe.model.rename_doc import get_link_fields, rename_dynamic_links, update_link_field_values
+	from frappe.model.rename_doc import (get_link_fields, rename_dynamic_links, rename_versions, update_attachments,
+		update_link_field_values)
 
 	link_fields = [f for f in get_link_fields(CRM) if f["parent"] != DEAL or f["fieldname"] != "crm_lead"]
 	for n in old:
 		update_link_field_values(link_fields, n, new.name, CRM)
 		rename_dynamic_links(CRM, n, new.name)
+		# attached_to_name / docname / document_name are Data fields, not Dynamic Links: without these the files
+		# would be removed and the version history dropped when the old lead is deleted
+		update_attachments(CRM, n, new.name)
+		rename_versions(CRM, n, new.name)
+		frappe.db.sql("""update `tabNotification Log` set document_name = %s
+			where document_type = 'CRM Lead' and document_name = %s""", (new.name, n))
 		frappe.db.sql("""update `tabCommunication Link` set link_name = %s
 			where link_doctype = 'CRM Lead' and link_name = %s""", (new.name, n))
 		# child rows of the old lead (status change log) belong to the new one
