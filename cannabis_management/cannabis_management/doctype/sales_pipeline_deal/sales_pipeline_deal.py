@@ -289,5 +289,8 @@ class SalesPipelineDeal(Document):
 		acc.save()
 
 	def on_trash(self):
+		if self.crm_lead:
+			from cannabis_management.cannabis_management.page.sales_operation_board.sales_operation_board import clear_crm_sent
+			clear_crm_sent(self.crm_lead)
 		sales_ops.publish_board_update(self.name)
 		sales_ops_calendar.queue_deal(self.name)

@@ -1295,10 +1295,21 @@ def _crm_on_board(names):
 	return {r.crm_lead: r.name for r in frappe.get_all(DT, filters={"crm_lead": ("in", list(names))}, fields=["name", "crm_lead"])}
 
 
-def _can_import(lead_owner, user=None):
-	"""Pipeline managers import any CRM lead; everyone else only the leads they own in CRM."""
+def _crm_co_owners(names):
+	"""{crm lead: [co-owner users]}."""
+	if not names or not frappe.get_meta(CRM).has_field("co_owners"):
+		return {}
+	out = {}
+	for r in frappe.get_all("Sales Pipeline Co Owner", filters={"parenttype": CRM, "parent": ("in", list(names))},
+			fields=["parent", "user"], order_by="idx asc"):
+		out.setdefault(r.parent, []).append(r.user)
+	return out
+
+
+def _can_import(lead_owner, user=None, co_owners=None):
+	"""Pipeline managers send or pull any CRM lead; everyone else only the leads they own or co-own in CRM."""
 	user = user or frappe.session.user
-	return sales_ops.is_manager(user) or (lead_owner or "") == user
+	return sales_ops.is_manager(user) or (lead_owner or "") == user or user in (co_owners or [])
 
 
 @frappe.whitelist()
@@ -1321,11 +1332,12 @@ def search_accounts(txt=None):
 		leads = frappe.get_all(CRM, or_filters={"organization": ("like", like), "lead_name": ("like", like),
 			"first_name": ("like", like), "last_name": ("like", like)}, fields=CRM_FIELDS, order_by="modified desc", limit_page_length=5)
 		on_board = _crm_on_board([r.name for r in leads])
+		co = _crm_co_owners([r.name for r in leads])
 		for r in leads:
 			out_leads.append({
 				"name": r.name, "title": _crm_title(r), "person": _crm_person(r) if (r.organization or "").strip() else "",
 				"status": r.status, "owner_name": frappe.utils.get_fullname(r.lead_owner) if r.lead_owner else _("No lead owner"),
-				"on_board": on_board.get(r.name), "can_import": _can_import(r.lead_owner),
+				"on_board": on_board.get(r.name), "can_import": _can_import(r.lead_owner, co_owners=co.get(r.name)),
 			})
 	out_cust = []
 	if frappe.has_permission("Customer", "read"):
@@ -1346,7 +1358,10 @@ def get_crm_leads(lead_owner=None, status=None, from_date=None, to_date=None, tx
 	manager = sales_ops.is_manager(user)
 	filters = []
 	if not manager:
-		filters.append([CRM, "lead_owner", "=", user])
+		co_owned = frappe.get_all("Sales Pipeline Co Owner", filters={"parenttype": CRM, "user": user}, pluck="parent") \
+			if frappe.get_meta(CRM).has_field("co_owners") else []
+		mine = frappe.get_all(CRM, filters={"lead_owner": user}, pluck="name")
+		filters.append([CRM, "name", "in", list(set(mine + co_owned)) or [""]])
 	elif lead_owner:
 		filters.append([CRM, "lead_owner", "=", lead_owner] if lead_owner != "__none" else [CRM, "lead_owner", "is", "not set"])
 	if status:
@@ -1409,8 +1424,12 @@ def _deal_from_crm(r, s):
 	doc.deal_owner = r.lead_owner if r.lead_owner in active else ""
 	doc.stage = s.first_stage
 	doc.lead_source = _lead_source(s, r.source)
-	doc.deal_notes = _("Imported from CRM {0}").format(r.name)
+	doc.deal_notes = _("From CRM {0}").format(r.name)
 	doc.crm_lead = r.name
+	# CRM co-owners who are active owners on the board carry over
+	for u in _crm_co_owners([r.name]).get(r.name, []):
+		if u in active and u != doc.deal_owner:
+			doc.append("co_owners", {"user": u})
 	# the account on the Leads board: an existing one with the same name, else a new one (Qualified Lead when CRM says Qualified)
 	acc = sales_ops.find_account(None, None, account)
 	if not acc:
@@ -1426,13 +1445,29 @@ def _deal_from_crm(r, s):
 		doc.flags.allow_unassigned = True
 		doc.flags.ignore_mandatory = True
 	doc.insert()
-	frappe.get_doc(CRM, r.name).add_comment("Comment", _("Added to Sales Operation Board as {0}").format(doc.name))
+	mark_crm_sent(r.name, doc.name)
 	return doc.name
+
+
+def mark_crm_sent(lead, deal):
+	"""The four Sales Board fields and the comment on the CRM lead; same for Send (CRM) and Pull (board)."""
+	if frappe.get_meta(CRM).has_field("sent_to_sales_board"):
+		frappe.db.set_value(CRM, lead, {"sent_to_sales_board": 1, "sales_board_deal": deal,
+			"sent_on": frappe.utils.now_datetime(), "sent_by": frappe.session.user}, update_modified=False)
+	frappe.get_doc(CRM, lead).add_comment("Comment", _("Sent to Sales Operation Board as {0}").format(deal))
+
+
+def clear_crm_sent(lead):
+	"""A deleted deal frees its CRM lead so it can be sent again."""
+	if lead and _crm_installed() and frappe.get_meta(CRM).has_field("sent_to_sales_board") and frappe.db.exists(CRM, lead):
+		frappe.db.set_value(CRM, lead, {"sent_to_sales_board": 0, "sales_board_deal": None, "sent_on": None,
+			"sent_by": None}, update_modified=False)
 
 
 @frappe.whitelist()
 def import_crm_leads(names):
-	"""Import from CRM: one deal per ticked CRM lead. One-way and on demand; a lead already on the board is skipped."""
+	"""Pull from CRM (board) and Send to Sales Board (CRM): one deal per CRM lead. One-way copy at the time of
+	sending; a lead already on the board is skipped."""
 	if isinstance(names, str):
 		names = json.loads(names) if names.strip().startswith("[") else [names]
 	frappe.has_permission(DT, "create", throw=True)
@@ -1442,10 +1477,11 @@ def import_crm_leads(names):
 	if not names:
 		frappe.throw(_("Please tick at least one CRM lead."))
 	if len(names) > 200:
-		frappe.throw(_("Please import at most 200 CRM leads at a time."))
+		frappe.throw(_("Please send at most 200 CRM leads at a time."))
 	s = sales_ops.get_settings()
 	leads = {r.name: r for r in frappe.get_all(CRM, filters={"name": ("in", names)}, fields=CRM_FIELDS)}
 	on_board = _crm_on_board(names)
+	co = _crm_co_owners(names)
 	created, skipped = [], []
 	for n in names:
 		r = leads.get(n)
@@ -1453,7 +1489,7 @@ def import_crm_leads(names):
 			skipped.append({"lead": n, "reason": _("not found")})
 		elif on_board.get(n):
 			skipped.append({"lead": n, "deal": on_board[n], "reason": _("already on the board")})
-		elif not _can_import(r.lead_owner):
+		elif not _can_import(r.lead_owner, co_owners=co.get(n)):
 			skipped.append({"lead": n, "reason": _("owned by {0} in CRM").format(frappe.utils.get_fullname(r.lead_owner) if r.lead_owner else _("nobody"))})
 		else:
 			created.append({"lead": n, "deal": _deal_from_crm(r, s), "account": _crm_title(r)})

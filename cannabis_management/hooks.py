@@ -84,6 +84,7 @@ boot_session = [
 before_migrate = ["cannabis_management.compat.install_frappe_shims"]
 
 after_migrate = [
+    "cannabis_management.crm_bridge.install",
     "cannabis_management.workspace_cleanup.remove_unwanted_workspaces",
     "cannabis_management.workspace_cleanup.ensure_ar_weekly_review_stub",
     "cannabis_management.workspace_cleanup.ensure_renamed_workspace_stubs",
@@ -246,6 +247,8 @@ doc_events = {
     },
     "CRM Lead": {
         "before_insert": "cannabis_management.api.crm_account_enhancements.check_lead_duplicate",
+        "validate": "cannabis_management.crm_bridge.lead_validate",
+        "on_update": "cannabis_management.crm_bridge.lead_on_update",
     },
     "CRM Organization": {
         "before_insert": "cannabis_management.api.crm_account_enhancements.check_organization_duplicate",

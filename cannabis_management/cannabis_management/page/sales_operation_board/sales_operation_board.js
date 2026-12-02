@@ -253,7 +253,7 @@
 
 			page.set_primary_action(__('New Deal'), () => this.new_deal(), 'add');
 			// Frappe CRM leads onto the Deals board (shown once the board knows the user may import)
-			this.$crm_btn = page.add_button(__('Import from CRM'), () => this.import_crm());
+			this.$crm_btn = page.add_button(__('Pull from CRM'), () => this.import_crm());
 			this.$crm_btn.hide();
 			page.add_button(__('Export'), () => this.export_xlsx());
 			page.add_menu_item(__('Deal List'), () => frappe.set_route('List', DT));
@@ -3502,10 +3502,10 @@
 					this.open_deal(r.name);
 				} else if (r.kind === 'crm') {
 					if (r.on_board) { dlg.hide(); this.open_deal(r.on_board); return; }
-					if (!r.can_import) { frappe.msgprint(__('{0} is owned by {1} in CRM. Only they or a pipeline manager can bring it onto the board.', [r.title, r.owner_name])); return; }
+					if (!r.can_import) { frappe.msgprint(__('{0} is owned by {1} in CRM. Only its owner, a co-owner or a pipeline manager can send it to the board.', [r.title, r.owner_name])); return; }
 					frappe.xcall(M + 'import_crm_leads', { names: [r.name] }).then(res => {
 						const c = (res.created || [])[0];
-						if (!c) { frappe.msgprint(((res.skipped || [])[0] || {}).reason || __('The CRM lead could not be imported.')); return; }
+						if (!c) { frappe.msgprint(((res.skipped || [])[0] || {}).reason || __('The CRM lead could not be sent to the board.')); return; }
 						dlg.hide();
 						frappe.show_alert({ message: __('Deal created from CRM lead {0}', [r.title]), indicator: 'green' });
 						this.load().then(() => this.open(c.deal));
@@ -3533,12 +3533,12 @@
 			$list.on('click', '[data-acc-i]', e => pick(+$(e.currentTarget).attr('data-acc-i')));
 		}
 
-		// Import from CRM: pick Frappe CRM leads and make one deal each. Non-managers see only the leads they own.
+		// Pull from CRM: pick Frappe CRM leads and make one deal each. Non-managers see only the leads they own or co-own.
 		import_crm() {
 			const manager = !!this.data.is_manager;
 			const st = { leads: [], picked: new Set(), more: false, loading: false, seq: 0 };
 			const dlg = new frappe.ui.Dialog({
-				title: __('Import from CRM'),
+				title: __('Pull from CRM'),
 				size: 'extra-large',
 				fields: [
 					{ fieldname: 'lead_owner', fieldtype: 'Select', label: __('Lead Owner'), options: [{ value: '', label: __('All') }], hidden: manager ? 0 : 1, onchange: () => reload() },
@@ -3551,7 +3551,7 @@
 					{ fieldtype: 'Section Break' },
 					{ fieldname: 'list_html', fieldtype: 'HTML' },
 				],
-				primary_action_label: __('Import'),
+				primary_action_label: __('Pull'),
 				primary_action: () => run(),
 			});
 			const $w = dlg.fields_dict.list_html.$wrapper;
@@ -3561,7 +3561,7 @@
 				const row = l => {
 					const on = !!l.on_board;
 					return `<tr class="${on ? 'sob-crm-on' : ''}">
-						<td><input type="checkbox" data-crm-pick="${esc(l.name)}"${on ? ' disabled' : ''}${st.picked.has(l.name) ? ' checked' : ''} aria-label="${esc(__('Import {0}', [l.title]))}"></td>
+						<td><input type="checkbox" data-crm-pick="${esc(l.name)}"${on ? ' disabled' : ''}${st.picked.has(l.name) ? ' checked' : ''} aria-label="${esc(__('Pull {0}', [l.title]))}"></td>
 						<td><b>${esc(l.title)}</b>${l.person && l.person !== l.title ? `<div class="sob-muted">${esc(l.person)}</div>` : ''}</td>
 						<td>${esc(l.status || '')}</td>
 						<td>${esc(l.owner_name || '—')}</td>
@@ -3571,7 +3571,7 @@
 					</tr>`;
 				};
 				$w.html(`<div class="sob-crm">
-					${manager ? '' : `<p class="text-muted small">${__('Showing the CRM leads you own. A pipeline manager can import any lead.')}</p>`}
+					${manager ? '' : `<p class="text-muted small">${__('Showing the CRM leads you own or co-own. A pipeline manager can pull any lead.')}</p>`}
 					<div class="sob-crm-scroll"><table class="table table-sm sob-crm-table">
 						<thead><tr><th><input type="checkbox" data-crm-all${all ? ' checked' : ''}${free.length ? '' : ' disabled'} aria-label="${esc(__('Select all shown'))}"></th>
 							<th>${__('Lead')}</th><th>${__('CRM Status')}</th><th>${__('Lead Owner')}</th><th>${__('Created')}</th><th>${__('Email / Phone')}</th><th></th></tr></thead>
@@ -3587,7 +3587,7 @@
 				const free = st.leads.filter(l => !l.on_board);
 				$w.find('[data-crm-all]').prop('checked', !!free.length && free.every(l => st.picked.has(l.name)));
 				$w.find('[data-crm-count]').text(st.picked.size ? __('{0} selected', [st.picked.size]) : '');
-				dlg.set_primary_action(st.picked.size ? __('Import {0}', [st.picked.size]) : __('Import'), () => run());
+				dlg.set_primary_action(st.picked.size ? __('Pull {0}', [st.picked.size]) : __('Pull'), () => run());
 			};
 			const fetch = append => {
 				const v = dlg.get_values(true) || {};
@@ -3618,7 +3618,7 @@
 					const created = r.created || [], skipped = r.skipped || [];
 					st.picked.clear();
 					if (created.length) frappe.show_alert({ message: created.length === 1 ? __('1 deal created from CRM') : __('{0} deals created from CRM', [created.length]), indicator: 'green' });
-					if (skipped.length) frappe.msgprint(`<p>${__('Not imported:')}</p><ul>${skipped.map(x => `<li>${esc(x.lead)}: ${esc(x.reason)}${x.deal ? ' (' + esc(x.deal) + ')' : ''}</li>`).join('')}</ul>`);
+					if (skipped.length) frappe.msgprint(`<p>${__('Not pulled:')}</p><ul>${skipped.map(x => `<li>${esc(x.lead)}: ${esc(x.reason)}${x.deal ? ' (' + esc(x.deal) + ')' : ''}</li>`).join('')}</ul>`);
 					dlg.hide();
 					this.load().then(() => { if (created.length === 1) this.open(created[0].deal); });
 				}).catch(() => dlg.enable_primary_action());
