@@ -1693,6 +1693,8 @@ def search_accounts(txt=None, board=None, side=None):
 	lead = board == "lead"
 	frappe.has_permission(ACC if lead else DT, "read", throw=True)
 	side = sales_ops.side_of(side)
+	if not sales_ops.can_see_side(side):
+		frappe.throw(_("You do not have access to the {0} side of the board.").format(_(side)), frappe.PermissionError)
 	vendor = side == "Vendor"
 	txt = " ".join((txt or "").split())
 	if len(txt) < 2:

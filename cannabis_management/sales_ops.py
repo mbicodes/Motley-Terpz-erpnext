@@ -191,15 +191,22 @@ def clear_settings_memo():
 
 
 def can_see_side(side, user=None):
-	"""Vendors: Purchase Manager / Purchase User and pipeline managers. Customers: everyone else with access to the
-	board (a purchase-only user sees just the Vendors side); pipeline managers see both."""
+	"""Vendors: only Administrator and the people with an active owner row whose Side is Vendor or Both in
+	Sales Pipeline Settings > Owners (no role or System Manager opens it). Customers: pipeline managers, sales users
+	and everyone else with access to the board who is not purchase-only."""
 	user = user or frappe.session.user
+	if side_of(side) == "Vendor":
+		if user == "Administrator":
+			return True
+		try:
+			owners = get_settings("Vendor").all_owners
+		except Exception:
+			return False
+		return any(o.user == user and o.active and o.side in ("Vendor", "Both") for o in owners)
 	if is_manager(user):
 		return True
 	roles = set(frappe.get_roles(user))
 	purchase = bool(roles & set(PURCHASE_ROLES))
-	if side_of(side) == "Vendor":
-		return purchase or any(o.user == user and o.active and o.side in ("Vendor", "Both") for o in get_settings("Vendor").all_owners)
 	sales = bool(roles & {"Sales User", "Sales Manager"})
 	return sales or not purchase
 
@@ -285,7 +292,8 @@ def _and(*conds):
 def deal_query_conditions(user=None):
 	user = user or frappe.session.user
 	if is_manager(user):
-		return ""
+		# pipeline managers see every deal, but the Vendors side only when it is open to them
+		return side_condition(DEAL, user)
 	# sales people see only the deals they are assigned to: owner or co-owner (not unassigned deals)
 	u = frappe.db.escape(user)
 	return _and(side_condition(DEAL, user), (
@@ -310,10 +318,10 @@ def is_co_owner(name, user=None):
 
 def deal_has_permission(doc, ptype=None, user=None, debug=False):
 	user = user or frappe.session.user
-	if is_manager(user):
-		return None
 	if not can_see_side(doc.get("party_type"), user):
 		return False
+	if is_manager(user):
+		return None
 	owner = doc.get("deal_owner") or ""
 	saved_owner = owner
 	saved = doc.get("name") and not doc.get("__islocal")
@@ -343,7 +351,7 @@ def _deal_access_sql(user):
 def account_query_conditions(user=None):
 	user = user or frappe.session.user
 	if is_manager(user):
-		return ""
+		return side_condition(ACCOUNT, user)
 	# the relationship manager, the account's co-owners, plus anyone working a deal on the account
 	u = frappe.db.escape(user)
 	return _and(side_condition(ACCOUNT, user), (
@@ -371,10 +379,10 @@ def works_account(name, user=None):
 
 def account_has_permission(doc, ptype=None, user=None, debug=False):
 	user = user or frappe.session.user
-	if is_manager(user):
-		return None
 	if not can_see_side(doc.get("party_type"), user):
 		return False
+	if is_manager(user):
+		return None
 	if ptype == "create":
 		return None
 	saved = doc.get("name") and not doc.get("__islocal")
