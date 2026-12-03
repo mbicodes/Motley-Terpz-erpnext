@@ -31,13 +31,36 @@ from cannabis_management.toll.constants import (
 COGS_REPORT = "Repack Conversion COGS (A to B)"
 
 
+def _section_end(doctype, after, skip):
+	"""Last field of the section that holds `after`, ignoring the toll fields in `skip`.
+
+	A Section Break takes every field below it up to the next break, so a conditional toll section has to sit at the
+	END of a section. Dropped straight after toll_job / remarks it swallowed Date, Company, Manifest etc. on every
+	non-toll Delivery Note (and Total Amount, Job Card, Amended From on Stock Entry) and hid them.
+	"""
+	fields = [df for df in frappe.get_meta(doctype, cached=False).fields if df.fieldname not in skip]
+	names = [df.fieldname for df in fields]
+	if after not in names:
+		return after
+	last = after
+	for df in fields[names.index(after) + 1:]:
+		if df.fieldtype in ("Section Break", "Tab Break"):
+			break
+		last = df.fieldname
+	return last
+
+
 def custom_fields():
 	toll_dep = "eval:doc.toll_job"
+	se_anchor = _section_end("Stock Entry", "remarks",
+		{"toll_section", "wash_date", "washer", "wash_notes", "toll_column_break", "press_date", "press_notes"})
+	dn_anchor = _section_end("Delivery Note", "customer_name",
+		{"toll_return_section", "outbound_manifest", "toll_return_column_break", "outbound_tags"})
 	return {
 		"Stock Entry": [
 			dict(fieldname="toll_job", label="Toll Job", fieldtype="Link", options="Toll Job", insert_after="stock_entry_type",
 				search_index=1, no_copy=1, allow_on_submit=0, description="Customer-owned material: set by the Toll Processing Board."),
-			dict(fieldname="toll_section", label="Toll Processing", fieldtype="Section Break", insert_after="remarks",
+			dict(fieldname="toll_section", label="Toll Processing", fieldtype="Section Break", insert_after=se_anchor,
 				collapsible=1, depends_on=toll_dep),
 			dict(fieldname="wash_date", label="Wash Date", fieldtype="Date", insert_after="toll_section", no_copy=1),
 			dict(fieldname="washer", label="Washer", fieldtype="Data", insert_after="wash_date", no_copy=1),
@@ -49,11 +72,11 @@ def custom_fields():
 		"Delivery Note": [
 			dict(fieldname="toll_job", label="Toll Job", fieldtype="Link", options="Toll Job", insert_after="customer_name",
 				search_index=1, no_copy=1, description="Return of customer-owned material: set by the Toll Processing Board."),
-			dict(fieldname="toll_return_section", label="Toll Return", fieldtype="Section Break", insert_after="toll_job",
+			dict(fieldname="toll_return_section", label="Toll Return", fieldtype="Section Break", insert_after=dn_anchor,
 				collapsible=0, depends_on=toll_dep),
 			dict(fieldname="outbound_manifest", label="Outbound METRC Manifest", fieldtype="Data", insert_after="toll_return_section", no_copy=1),
 			dict(fieldname="driver_name", label="Driver", fieldtype="Data", insert_after="outbound_manifest", no_copy=1),
-			dict(fieldname="toll_return_column_break", fieldtype="Column Break", insert_after="driver_name"),
+			dict(fieldname="toll_return_column_break", fieldtype="Column Break", insert_after="outbound_manifest"),
 			dict(fieldname="outbound_tags", label="Outbound METRC Tags", fieldtype="Small Text", insert_after="toll_return_column_break", no_copy=1),
 		],
 		"Sales Invoice": [
