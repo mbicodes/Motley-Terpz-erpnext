@@ -18,7 +18,9 @@ class SalesPipelineAccount(Document):
 			self.lead_status = s.first_status
 		if not sales_ops.status_info(s, self.lead_status):
 			frappe.throw(_("Lead status {0} is not set up in Sales Pipeline Settings.").format(self.lead_status))
+		self._clean_co_owners()
 		self._check_owner(s)
+		self._check_co_owners(s)
 		self._prefill_from_customer()
 		self._apply_volume(s)
 		self._status_since()
@@ -26,6 +28,39 @@ class SalesPipelineAccount(Document):
 
 	def _before(self):
 		return None if self.is_new() else self.get_doc_before_save()
+
+	def co_owner_list(self):
+		return [r.user for r in (self.get("co_owners") or []) if r.user]
+
+	def _clean_co_owners(self):
+		"""One row per person; the relationship manager is never also a co-owner."""
+		seen, keep = set(), []
+		for r in self.get("co_owners") or []:
+			if not r.user or r.user == self.account_owner or r.user in seen:
+				continue
+			seen.add(r.user)
+			keep.append(r)
+		if len(keep) != len(self.get("co_owners") or []):
+			self.set("co_owners", keep)
+
+	def _check_co_owners(self, s):
+		"""Co-owners must be active owners; only the relationship manager or a pipeline manager changes them."""
+		before = self._before()
+		prev = [r.user for r in (before.get("co_owners") or [])] if before else []
+		co = self.co_owner_list()
+		active = [o.user for o in s.owners if o.active]
+		for u in co:
+			if u not in prev and u not in active:
+				frappe.throw(_("{0} is not an active owner in Sales Pipeline Settings, so they cannot be a co-owner.").format(u))
+		if self.flags.ignore_permissions or frappe.flags.in_patch or frappe.flags.in_migrate:
+			return
+		user = frappe.session.user
+		if sales_ops.is_manager(user) or set(co) == set(prev) - {self.account_owner}:
+			return
+		prev_owner = before.account_owner if before else None
+		if self.account_owner == user and prev_owner in (None, "", user):
+			return
+		frappe.throw(_("Only the relationship manager or a pipeline manager can change the co-owners."))
 
 	def _check_owner(self, s):
 		if not self.account_owner:
@@ -146,9 +181,21 @@ class SalesPipelineAccount(Document):
 			if before:
 				sales_ops.notify([self.account_owner], _("{0} made you the relationship manager for {1}").format(
 					frappe.utils.get_fullname(frappe.session.user), self.account_name))
+		prev_co = [r.user for r in (before.get("co_owners") or [])] if before else []
+		added = [u for u in self.co_owner_list() if u not in prev_co]
+		if added and not self.flags.in_merge:
+			sales_ops.notify(added, _("{0} added you as a co-owner of {1}").format(
+				frappe.utils.get_fullname(frappe.session.user), self.account_name))
 		sales_ops.publish_board_update(self.name)
 		sales_ops_calendar.queue_account(self.name)
 
 	def on_trash(self):
+		# a CRM lead pulled onto the Leads board can be pulled again once its account is gone (not when merged:
+		# the merged account takes the CRM lead over)
+		if self.crm_lead and not self.flags.in_merge and not frappe.db.exists(sales_ops.DEAL, {"crm_lead": self.crm_lead}) \
+				and not frappe.db.exists(sales_ops.ACCOUNT, {"crm_lead": self.crm_lead, "name": ("!=", self.name)}):
+			from cannabis_management.cannabis_management.page.sales_operation_board.sales_operation_board import clear_crm_sent
+			clear_crm_sent(self.crm_lead)
+		sales_ops_calendar.drop_events(self.name)
 		sales_ops.publish_board_update(self.name)
 		sales_ops_calendar.queue_account(self.name)

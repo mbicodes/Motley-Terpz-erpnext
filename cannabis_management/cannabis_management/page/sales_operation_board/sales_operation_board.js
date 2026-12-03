@@ -41,6 +41,9 @@
 		undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-15-6.7L3 13"/>',
 		scale: '<path d="M12 3v18M5 21h14M3 7h18"/><path d="m6 7-3 7a3 3 0 0 0 6 0zM18 7l-3 7a3 3 0 0 0 6 0z"/>',
 		deal: '<path d="M3 7h18v13H3z"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/>',
+		users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+		trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/>',
+		merge: '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/>',
 	};
 	// One line-icon style everywhere (lucide shapes): stroke 1.5, colour from the text it sits in.
 	const svg = (p, size) => `<svg width="${size || 14}" height="${size || 14}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
@@ -252,12 +255,16 @@
 			this.acc_cols = this.read_cols(LS_ACC_COLS, ACC_COLS, ACC_DEFAULT_COLS);
 
 			page.set_primary_action(__('New Deal'), () => this.new_deal(), 'add');
-			// Frappe CRM leads onto the Deals board (shown once the board knows the user may import)
+			// Frappe CRM leads onto the Leads board as lead cards (shown once the board knows the user may import)
 			this.$crm_btn = page.add_button(__('Pull from CRM'), () => this.import_crm());
 			this.$crm_btn.hide();
+			// merge duplicates into one new record: leads on Leads, deals on Deals
+			this.$merge_btn = page.add_button(__('Merge'), () => this.merge_records(this.state.board === 'lead' ? 'lead' : 'deal'));
+			this.$merge_btn.hide();
 			page.add_button(__('Export'), () => this.export_xlsx());
-			page.add_menu_item(__('Deal List'), () => frappe.set_route('List', DT));
-			page.add_menu_item(__('Account List'), () => frappe.set_route('List', ACC_DT));
+			// the ⋯ menu follows the board: Lead List on Leads, Deal List on Deals
+			this.$menu_deals = page.add_menu_item(__('Deal List'), () => frappe.set_route('List', DT));
+			this.$menu_leads = page.add_menu_item(__('Lead List'), () => frappe.set_route('List', ACC_DT));
 			page.add_menu_item(__('Sales Pipeline Settings'), () => frappe.set_route('Form', 'Sales Pipeline Settings'));
 			page.add_menu_item(__('Google Calendar'), () => this.google_calendar());
 
@@ -571,7 +578,7 @@
 			const q = (s.q || '').trim().toLowerCase();
 			const owners = s.owners || [];
 			return (this.data ? this.data.accounts : []).filter(a =>
-				(!owners.length || owners.includes(a.account_owner || NONE)) &&
+				(!owners.length || owners.includes(a.account_owner || NONE) || (a.co_owners || []).some(u => owners.includes(u))) &&
 				(!s.prods.length || (a.volume || []).some(v => s.prods.includes(v.product_line))) &&
 				(!q || [a.name, a.account_name, a.lead_status, a.contact_name, a.customer, a.customer_title, a.lead_title, a.email, a.phone,
 					a.relationship_notes, (a.volume || []).map(v => v.product_line + ' ' + (v.notes || '')).join(' ')]
@@ -841,7 +848,10 @@
 		// New Lead on the Leads board, New Deal on the Deals board
 		set_primary() {
 			const lead = this.state.board === 'lead';
-			if (this.$crm_btn) this.$crm_btn.toggle(!lead && !!this.data.can_import_crm);
+			if (this.$crm_btn) this.$crm_btn.toggle(lead && !!this.data.can_import_crm_lead);
+			if (this.$merge_btn) this.$merge_btn.toggle(lead ? !!this.data.can_merge_accounts : !!this.data.can_merge_deals);
+			if (this.$menu_deals && this.$menu_deals.closest) this.$menu_deals.closest('li').toggle(!lead);
+			if (this.$menu_leads && this.$menu_leads.closest) this.$menu_leads.closest('li').toggle(lead);
 			const key = lead ? 'lead' : 'deal';
 			if (this._prim === key) return;
 			this._prim = key;
@@ -951,7 +961,7 @@
 			return up ? `<div class="sob-card-next ev-${up.key}">${svg(up.icon, 12)}<span>${esc(__(up.label))} ${esc(nice(d[up.field]))}</span></div>` : '';
 		}
 
-		co_list(d) { return d._acc ? [] : (d.co_owners || []).filter(u => u && u !== d.deal_owner); }
+		co_list(d) { return (d && d.co_owners || []).filter(u => u && u !== this.own(d)); }
 
 		// Primary owner, then up to two co-owners overlapped, then "+N".
 		avatar(d) {
@@ -966,7 +976,7 @@
 			co.slice(0, 2).forEach(u => parts.push(one(u, ' co', ' (' + __('co-owner') + ')')));
 			if (co.length > 2) parts.push(`<span class="sob-av more" data-tip="${esc(co.slice(2).map(u => this.owner_name(u)).join(', '))}">+${co.length - 2}</span>`);
 			if (!co.length) return parts[0];
-			const label = (d.deal_owner ? this.owner_name(d.deal_owner) : __('Unassigned')) + ' · ' + __('Co-owners') + ': ' + co.map(u => this.owner_name(u)).join(', ');
+			const label = (ow ? this.owner_name(ow) : __('Unassigned')) + ' · ' + __('Co-owners') + ': ' + co.map(u => this.owner_name(u)).join(', ');
 			return `<span class="sob-avs" role="img" aria-label="${esc(label)}">${parts.join('')}</span>`;
 		}
 
@@ -1037,6 +1047,7 @@
 				acts.push(b(`data-pop="follow" data-deal="${n}" aria-haspopup="dialog"`, ICON.clock, __('Set the next follow-up')));
 				if (d.is_lost) acts.push(b(`data-reopen="${n}"`, ICON.undo, __('Reopen in {0}', [this.first_stage_of('deal')])));
 				else acts.push(b(`data-pop="stage" data-deal="${n}" aria-haspopup="dialog"`, ICON.move, __('Move to another stage')));
+				acts.push(b(`data-pop="owners" data-deal="${n}" aria-haspopup="dialog"`, ICON.users, __('Owner and co-owners')));
 			}
 			const side = [];
 			if (d.phone) side.push(`<a class="sob-ca" data-card-call href="tel:${esc(String(d.phone).replace(/[^0-9+]/g, ''))}" draggable="false" data-tip="${esc(__('Call {0}', [d.phone]))}" aria-label="${esc(__('Call {0}', [d.phone]))}">${svg(ICON.phone, 16)}</a>`);
@@ -1082,7 +1093,8 @@
 			return `
 				<div class="sob-card sob-acc${this.state.sel === a.name ? ' sel' : ''}${this.busy[a.name] ? ' busy' : ''}" role="button" tabindex="0"
 					draggable="${this.can_edit(a) ? 'true' : 'false'}" data-card="${esc(a.name)}"${opts.col ? ` data-from-owner="${esc(opts.col)}"` : ''}
-					aria-label="${esc(a.account)}" style="--sob-stage:${esc(st.colour || '#A1A1AA')}">
+					aria-label="${esc(a.account + (opts.co ? ' (' + __('Co-owner') + ')' : ''))}" style="--sob-stage:${esc(st.colour || '#A1A1AA')}">
+					${opts.co ? `<span class="sob-card-tag">${__('Co-owner')}</span>` : ''}
 					<div class="sob-card-top">
 						<span class="sob-card-acc">${esc(a.account)}</span>
 						<span class="sob-card-side">${this.avatar(a)}</span>
@@ -1107,6 +1119,7 @@
 			if (can) {
 				acts.push(b(`data-pop="follow" data-deal="${n}" aria-haspopup="dialog"`, ICON.clock, __('Set the next follow-up')));
 				acts.push(b(`data-pop="stage" data-deal="${n}" aria-haspopup="dialog"`, ICON.move, __('Change the lead status')));
+				acts.push(b(`data-pop="owners" data-deal="${n}" aria-haspopup="dialog"`, ICON.users, __('Relationship manager and co-owners')));
 			}
 			if (this.data.can_create) acts.push(b(`data-new-deal="${n}"`, ICON.plus, __('Start a new deal with this account')));
 			const side = [];
@@ -1215,11 +1228,11 @@
 							<div class="sob-col-sub">${esc(acc ? this.acc_col_sub(items) : this.col_sub(items))}</div>
 							${unassigned && items.length ? `<div class="sob-col-note">${acc ? __('Drag these accounts to a relationship manager') : __('Drag these deals to an owner')}</div>` : ''}
 						</header>
-						${items.map(d => (acc ? this.acc_card(d, { stage_chip: true, col: c.id }) : this.card(d, { stage_chip: true, co: shared(d), col: c.id }))).join('')}
+						${items.map(d => (acc ? this.acc_card(d, { stage_chip: true, co: shared(d), col: c.id }) : this.card(d, { stage_chip: true, co: shared(d), col: c.id }))).join('')}
 						${items.length ? '' : `<div class="sob-col-empty">${unassigned ? (acc ? __('Every account has an owner') : __('Every deal has an owner')) : (acc ? __('Drop an account here to reassign') : __('Drop a deal here to reassign'))}</div>`}
 					</section>`;
 			}).join('');
-			const hint = acc ? __('Drag an account to another relationship manager. They are notified.')
+			const hint = acc ? __('Drag an account to another relationship manager. They are notified. Shared accounts also appear in each co-owner\'s column.')
 				: __('Drag a card to another owner to change its owner. The new owner is notified. Shared deals also appear in each co-owner\'s column.');
 			this.keep_scroll($v, `<div class="sob-hint">${hint}</div><div class="sob-scroll" data-lg-hscroll><div class="sob-columns">${html}</div></div>`, '.sob-scroll');
 		}
@@ -1615,31 +1628,89 @@
 			if (d && d._acc) {
 				// the relationship manager, anyone working a deal on the account, or a pipeline manager (server checks the same)
 				const u = this.data.user;
-				return !!(this.data.can_write_account && (this.data.is_manager || d.account_owner === u ||
+				return !!(this.data.can_write_account && (this.data.is_manager || d.account_owner === u || this.co_list(d).includes(u) ||
 					this.deals_of(d).some(x => x.deal_owner === u || this.co_list(x).includes(u))));
 			}
 			return !!(d && this.data.can_write && (this.data.is_manager || d.deal_owner === this.data.user || this.co_list(d).includes(this.data.user)));
 		}
 
-		// Only the primary owner or a pipeline manager changes the co-owners.
+		// Only the primary owner (the relationship manager on an account) or a pipeline manager changes the co-owners.
 		can_edit_owners(d) {
-			return !!(d && !d._acc && this.data.can_write && (this.data.is_manager || d.deal_owner === this.data.user));
+			if (d && d._acc) return !!(this.data.can_write_account && (this.data.is_manager || d.account_owner === this.data.user));
+			return !!(d && this.data.can_write && (this.data.is_manager || d.deal_owner === this.data.user));
 		}
 
-		co_owner_block(d) {
+		// Delete: pipeline managers any record, others only their own (the deal owner, the lead's relationship manager)
+		can_delete(d) {
+			if (!d) return false;
+			const mine = this.data.is_manager || this.own(d) === this.data.user;
+			return !!(mine && (d._acc ? this.data.can_delete_account : this.data.can_delete_deal));
+		}
+
+		// The name at the top of the sheet; click (or the pen) to rename it, Enter saves, Escape cancels.
+		title_ed(d) {
+			const field = d._acc ? 'account_name' : 'account';
+			const name = d._acc ? (d.account_name || d.account) : d.account;
+			if (!this.can_edit(d)) return `<h2>${esc(name)}</h2>`;
+			if (this.editing(d, 'f:' + field)) {
+				return `<div class="sob-title-edit"><input class="sob-ed-input sob-title-input" type="text" data-ed-field="${field}" data-keep="f:${field}" value="${esc(name)}" aria-label="${esc(d._acc ? __('Lead name') : __('Deal name'))}">
+					<small class="sob-muted">${__('Enter to save, Esc to cancel')}</small></div>`;
+			}
+			const pen = svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>', 16);
+			return `<h2 class="sob-ed sob-title-ed" role="button" tabindex="0" data-ed="${field}" data-tip="${esc(__('Click to rename'))}">${esc(name)}<span class="sob-pen" aria-hidden="true">${pen}</span></h2>`;
+		}
+
+		// Delete from the sheet: asks first. A lead that still has deals goes only together with its deals.
+		delete_record(name) {
+			const d = this.find(name);
+			if (!d || !this.can_delete(d)) return;
+			const acc = !!d._acc;
+			const deals = acc ? this.deals_of(d) : [];
+			const fields = [{ fieldtype: 'HTML', options: `<p>${acc ? __('Delete the lead <b>{0}</b> from the board?', [esc(d.account)]) : __('Delete the deal <b>{0}</b> ({1})?', [esc(d.account), esc(d.name)])}</p>
+				<p class="text-muted small">${__('Its notes and activity go with it. A System Manager can restore it from Deleted Documents.')}</p>
+				${deals.length ? `<p>${__('It has these deals:')}</p><ul>${deals.map(x => `<li>${esc(x.name)} · ${esc(__(x.stage))}${+x.deal_value ? ' · ' + esc(usd(x.deal_value)) : ''}</li>`).join('')}</ul>` : ''}` }];
+			if (deals.length) fields.push({ fieldname: 'with_deals', fieldtype: 'Check', label: __('Also delete its {0} deal(s)', [deals.length]),
+				description: __('Required: a lead cannot be deleted while it still has deals. To keep the deals, merge this lead into another one instead.') });
+			const dlg = new frappe.ui.Dialog({
+				title: acc ? __('Delete lead') : __('Delete deal'),
+				size: 'small',
+				fields,
+				primary_action_label: __('Delete'),
+				primary_action: v => {
+					if (deals.length && !+v.with_deals) { frappe.msgprint(__('Tick "Also delete its deals" to delete this lead, or merge it into another lead to keep them.')); return; }
+					dlg.disable_primary_action();
+					frappe.xcall(M + 'delete_record', { name, doctype: acc ? ACC_DT : DT, with_deals: deals.length ? 1 : 0 }).then(r => {
+						dlg.hide();
+						const n = (r.deleted || []).length;
+						frappe.show_alert({ message: n > 1 ? __('{0} deleted with {1} deal(s)', [d.account, n - 1]) : __('{0} deleted', [d.account]), indicator: 'green' }, 6);
+						if (this.state.sel === name) this.close_drawer();
+						this.load();
+					}).catch(() => dlg.enable_primary_action());
+				},
+			});
+			dlg.$wrapper.find('.btn-modal-primary').removeClass('btn-primary').addClass('btn-danger');
+			dlg.show();
+		}
+
+		co_owner_block(d, where) {
 			const editable = this.can_edit_owners(d);
 			const co = this.co_list(d);
-			const people = (this.s.owners || []).filter(o => o.user !== d.deal_owner).map(o => ({ user: o.user, name: o.name, colour: o.colour }));
+			const own = this.own(d);
+			const lid = 'sob-co-label' + (where ? '-' + where : '');
+			const people = (this.s.owners || []).filter(o => o.user !== own).map(o => ({ user: o.user, name: o.name, colour: o.colour }));
 			co.forEach(u => { if (!people.some(p => p.user === u)) people.push({ user: u, name: this.owner_name(u), colour: '' }); });
 			const chip = p => {
 				const on = co.includes(p.user);
 				return `<button type="button" class="sob-pill sob-co-chip${on ? ' on' : ''}" data-co="${esc(p.user)}" aria-pressed="${on}"${editable ? '' : ' disabled'}>${p.colour ? `<span class="sob-dot" style="background:${esc(p.colour)}"></span>` : ''}${esc(p.name)}</button>`;
 			};
 			const shown = editable ? people : people.filter(p => co.includes(p.user));
+			const help = d._acc
+				? (editable ? __('Co-owners see and edit this account like the relationship manager. Tap a name to add or remove it.') : __('Only the relationship manager or a pipeline manager can change the co-owners.'))
+				: (editable ? __('Co-owners see and edit this deal like the owner. Tap a name to add or remove it.') : __('Only the deal owner or a pipeline manager can change the co-owners.'));
 			return `<div class="sob-block">
-				<div class="sob-cap" id="sob-co-label">${__('Co-owners')}</div>
-				<div class="sob-pills" role="group" aria-labelledby="sob-co-label">${shown.length ? shown.map(chip).join('') : `<span class="sob-muted">${__('No co-owners')}</span>`}</div>
-				<div class="sob-muted">${editable ? __('Co-owners see and edit this deal like the owner. Tap a name to add or remove it.') : __('Only the deal owner or a pipeline manager can change the co-owners.')}</div>
+				<div class="sob-cap" id="${lid}">${__('Co-owners')}</div>
+				<div class="sob-pills" role="group" aria-labelledby="${lid}">${shown.length ? shown.map(chip).join('') : `<span class="sob-muted">${__('No co-owners')}</span>`}</div>
+				<div class="sob-muted">${help}</div>
 			</div>`;
 		}
 
@@ -1788,7 +1859,7 @@
 					${this.ed(d, 'license_number', __('License #'), { placeholder: __('Add license number') })}
 				</div>` : '';
 			// imported from Frappe CRM: one-way, so the CRM lead stays the place for its CRM history
-			const crm = !d._acc && d.crm_lead ? `<div class="sob-crm-link"><span class="sob-badge lead">${__('CRM')}</span>
+			const crm = d.crm_lead ? `<div class="sob-crm-link"><span class="sob-badge lead">${__('CRM')}</span>
 				<a href="/crm/leads/${encodeURIComponent(d.crm_lead)}" target="_blank" rel="noopener">${__('Open in CRM')}</a><span class="sob-muted">${esc(d.crm_lead)}</span></div>` : '';
 			const locked = !editable && this.data.can_write ? `<div class="sob-muted">${d._acc ? __('Only the relationship manager, people with a deal here or a pipeline manager can edit the buyer.') : __('Only the deal owner or a pipeline manager can edit the buyer.')}</div>` : '';
 			return `<div class="sob-block"><div class="sob-cap">${__('Customer / Lead')}</div>${head}${search}${crm}</div>${fields}${locked}`;
@@ -2137,12 +2208,14 @@
 			const head = `
 				<div class="sob-d-row">${this.stage_chip(d.stage)}<span class="sob-muted">${+st.probability || 0}% · ${esc(d.name)}</span>
 					<button type="button" class="sob-x" data-act="close" aria-label="${__('Close')}">${svg(ICON.x, 16)}</button></div>
-				<h2>${esc(d.account)}</h2>
+				${this.title_ed(d)}
 				${this.acc_link(d)}
 				<div class="sob-muted">${esc((d.lines || []).length ? d.lines.map(l => [l.product_line, l.tier].filter(Boolean).join(' · ')).join(', ') : ([d.product_line, d.tier].filter(Boolean).join(' · ') || __('Product not set yet')))} · ${esc(d.deal_owner ? this.owner_name(d.deal_owner) : __('Unassigned'))}${this.co_list(d).length ? esc(' + ' + this.co_list(d).map(u => this.owner_name(u)).join(', ')) : ''}</div>`;
 			const foot = `
 				<button type="button" class="sob-btn" data-act="form">${__('Open full form')}</button>
 				${this.data.can_quote ? `<button type="button" class="sob-btn" data-act="quote">${__('Create Quotation')}</button>` : ''}
+				${this.data.can_merge_deals ? `<button type="button" class="sob-btn" data-act="merge-deal">${svg(ICON.merge, 14)}${__('Merge with…')}</button>` : ''}
+				${this.can_delete(d) ? `<button type="button" class="sob-btn danger" data-act="delete">${svg(ICON.trash, 14)}${__('Delete')}</button>` : ''}
 				${tab === 'overview' ? this.email_button(d) : ''}
 				${can && won && d.stage !== won.name && !d.is_lost ? `<button type="button" class="sob-btn won" data-act="won">${__('Mark Won')}</button>` : ''}
 				${can && lost && d.stage !== lost.name ? `<button type="button" class="sob-btn lost" data-act="lost">${__('Mark Lost')}</button>` : ''}
@@ -2232,6 +2305,7 @@
 						<label class="sob-cap">${__('Lead source')}
 							<select data-panel-field="lead_source"${can ? '' : ' disabled'}>${sources.map(p => `<option value="${esc(p)}"${p === (a.lead_source || '') ? ' selected' : ''}>${esc(p || '—')}</option>`).join('')}</select></label>
 					</div>
+					${this.co_owner_block(a)}
 					<div class="sob-dates"><label class="sob-date"><span class="ev-followup">${svg(ICON.phone, 12)} ${__('Next follow-up')}</span>
 						<input type="date" data-panel-field="next_step_due" value="${esc(a.next_step_due || '')}"${can ? '' : ' disabled'}></label></div>
 					<div class="sob-fields">
@@ -2261,10 +2335,12 @@
 			const head = `
 				<div class="sob-d-row">${this.stage_chip(a.lead_status, true)}<span class="sob-muted">${+st.probability || 0}% · ${esc(a.name)}</span>
 					<button type="button" class="sob-x" data-act="close" aria-label="${__('Close')}">${svg(ICON.x, 16)}</button></div>
-				<h2>${esc(a.account)}</h2>
+				${this.title_ed(a)}
 				<div class="sob-muted">${esc(a.account_owner ? this.owner_name(a.account_owner) : __('Unassigned'))}${a.customer || a.lead ? ' · ' + esc(a.customer ? (a.customer_title || a.customer) : (a.lead_title || a.lead)) : ''}${a.open_deals ? ' · ' + esc(__('{0} open {1}', [a.open_deals, a.open_deals === 1 ? __('deal') : __('deals')])) : ''}</div>`;
 			const foot = `
 				<button type="button" class="sob-btn" data-act="form">${__('Open full form')}</button>
+				${this.data.can_merge_accounts ? `<button type="button" class="sob-btn" data-act="merge-acc">${svg(ICON.merge, 14)}${__('Merge with…')}</button>` : ''}
+				${this.can_delete(a) ? `<button type="button" class="sob-btn danger" data-act="delete">${svg(ICON.trash, 14)}${__('Delete')}</button>` : ''}
 				${this.data.can_create ? `<button type="button" class="sob-btn primary" data-new-deal="${esc(a.name)}">${svg(ICON.plus, 14)}${__('New deal')}</button>` : ''}
 				${tab === 'overview' ? this.email_button(a) : ''}`;
 			return { head, body, foot };
@@ -2385,6 +2461,11 @@
 			const d = this.find(deal);
 			if (!d || !field) { this.render_drawer(); return; }
 			let v = (el.value || '').trim();
+			if ((field === 'account' || field === 'account_name') && !v) {
+				frappe.show_alert({ message: __('The name cannot be empty.'), indicator: 'red' });
+				this.render_drawer();
+				return;
+			}
 			if (NUM_FIELDS.includes(field)) {
 				if (v === '') v = null;
 				else {
@@ -2636,6 +2717,7 @@
 			}
 			if ('customer' in patch) a.customer_title = null;
 			if ('lead' in patch) a.lead_title = null;
+			if (patch.account_name) { prev.account = a.account; a.account = patch.account_name; }
 			this.busy[name] = true;
 			this.render();
 			return frappe.xcall(M + 'update_account', { name, values: patch })
@@ -2918,12 +3000,14 @@
 			const d = this.find(this.pop.name);
 			if (!d) { this.close_pop(); return; }
 			const kind = this.pop.kind;
-			const titles = { notes: __('Notes'), reqs: __('Products'), vol: __('Volume and demand'), follow: __('Next follow-up'), stage: d._acc ? __('Lead status') : __('Move to') };
+			const titles = { notes: __('Notes'), reqs: __('Products'), vol: __('Volume and demand'), follow: __('Next follow-up'), stage: d._acc ? __('Lead status') : __('Move to'),
+				owners: __('Owners') };
 			let body = '';
 			if (kind === 'notes') body = this.pop_notes(d);
 			else if (kind === 'reqs') body = this.pop_reqs(d);
 			else if (kind === 'vol') body = this.pop_vol(d);
 			else if (kind === 'follow') body = this.pop_follow(d);
+			else if (kind === 'owners') body = this.pop_owners(d);
 			else body = this.pop_stage(d);
 			// keep what is typed and where the cursor is when the pop-up re-renders (saves, board reloads)
 			const kept = {};
@@ -3004,6 +3088,21 @@
 					<button type="button" class="sob-btn primary sm" data-pop-act="date-set">${__('Set')}</button>
 					${cur ? `<button type="button" class="sob-btn sm" data-pop-act="date-clear">${__('Clear')}</button>` : ''}
 				</div>`;
+		}
+
+		// Owner (relationship manager on an account) and co-owners, from the card
+		pop_owners(d) {
+			const own = this.own(d);
+			const field = this.own_field(d);
+			const can = d._acc ? this.data.can_write_account : this.data.can_write;
+			const pick = can && this.data.is_manager;
+			const opts = (d._acc ? [] : [['', __('Unassigned')]]).concat(this.owner_choices(d).map(o => [o.user, o.name]));
+			if (own && !opts.some(o => o[0] === own)) opts.push([own, this.owner_name(own)]);
+			return `
+				<label class="sob-cap sob-pop-owner">${d._acc ? __('Relationship manager') : __('Owner')}
+					<select data-pop-owner="${field}"${pick ? '' : ' disabled'}>${opts.map(o => `<option value="${esc(o[0])}"${(own || '') === o[0] ? ' selected' : ''}>${esc(o[1])}</option>`).join('')}</select></label>
+				${pick ? '' : `<div class="sob-muted">${__('Only a pipeline manager can change the {0}.', [d._acc ? __('relationship manager') : __('owner')])}</div>`}
+				${this.co_owner_block(d, 'pop')}`;
 		}
 
 		pop_stage(d) {
@@ -3208,6 +3307,22 @@
 				if (!name) return;
 				this.close_pop();
 				this.apply(name, this.stage_patch(this.find(name), st), __('Moved to {0}', [__(st)]));
+			});
+			$p.on('change', '[data-pop-owner]', e => {
+				const name = this.pop && this.pop.name;
+				const d = name && this.find(name);
+				if (!d) return;
+				const v = e.currentTarget.value;
+				this.apply(name, { [e.currentTarget.getAttribute('data-pop-owner')]: v }, v ? __('{0} now owns {1}', [this.owner_name(v), d.account]) : __('Saved'));
+			});
+			$p.on('click', '[data-co]', e => {
+				const name = this.pop && this.pop.name;
+				const d = name && this.find(name);
+				if (!d || !this.can_edit_owners(d)) return;
+				const u = $(e.currentTarget).attr('data-co');
+				const co = this.co_list(d);
+				const next = co.includes(u) ? co.filter(x => x !== u) : co.concat([u]);
+				this.apply(d.name, { co_owners: next }, co.includes(u) ? __('{0} removed as a co-owner', [this.owner_name(u)]) : __('{0} added as a co-owner', [this.owner_name(u)]));
 			});
 			$p.on('click', '[data-act="vol-add"]', () => this.pop && this.vol_add(this.pop.name, $p));
 			$p.on('click', '[data-vol-remove]', e => this.pop && this.vol_remove(this.pop.name, $(e.currentTarget).attr('data-vol-remove')));
@@ -3533,12 +3648,14 @@
 			$list.on('click', '[data-acc-i]', e => pick(+$(e.currentTarget).attr('data-acc-i')));
 		}
 
-		// Pull from CRM: pick Frappe CRM leads and make one deal each. Non-managers see only the leads they own or co-own.
+		// Pull from CRM: pick Frappe CRM leads and make one deal each (Deals board) or one lead card each (Leads board).
+		// Non-managers see only the leads they own or co-own.
 		import_crm() {
 			const manager = !!this.data.is_manager;
+			const board = this.state.board === 'lead' ? 'lead' : 'deal';
 			const st = { leads: [], picked: new Set(), more: false, loading: false, seq: 0 };
 			const dlg = new frappe.ui.Dialog({
-				title: __('Pull from CRM'),
+				title: board === 'lead' ? __('Pull from CRM to Leads') : __('Pull from CRM to Deals'),
 				size: 'extra-large',
 				fields: [
 					{ fieldname: 'lead_owner', fieldtype: 'Select', label: __('Lead Owner'), options: [{ value: '', label: __('All') }], hidden: manager ? 0 : 1, onchange: () => reload() },
@@ -3571,6 +3688,9 @@
 					</tr>`;
 				};
 				$w.html(`<div class="sob-crm">
+					<p class="text-muted small">${board === 'lead'
+						? __('Each CRM lead becomes a lead card here, with its contact, address, owner, co-owners, notes and files. If a lead with the same name is already on the board, the CRM lead is linked to it and fills in what it is missing.')
+						: __('Each CRM lead becomes a deal in {0}, with its contact, address, owner, co-owners, notes and files, and a lead card on the Leads board.', [__(this.first_stage_of('deal'))])}</p>
 					${manager ? '' : `<p class="text-muted small">${__('Showing the CRM leads you own or co-own. A pipeline manager can pull any lead.')}</p>`}
 					<div class="sob-crm-scroll"><table class="table table-sm sob-crm-table">
 						<thead><tr><th><input type="checkbox" data-crm-all${all ? ' checked' : ''}${free.length ? '' : ' disabled'} aria-label="${esc(__('Select all shown'))}"></th>
@@ -3596,7 +3716,7 @@
 				if (!append) { st.leads = []; render(); }
 				return frappe.xcall(M + 'get_crm_leads', {
 					lead_owner: v.lead_owner || null, status: v.status || null, from_date: v.from_date || null, to_date: v.to_date || null,
-					txt: (v.txt || '').trim() || null, start: append ? st.leads.length : 0,
+					txt: (v.txt || '').trim() || null, start: append ? st.leads.length : 0, board,
 				}).then(r => {
 					if (mine !== st.seq) return;
 					st.loading = false;
@@ -3613,14 +3733,20 @@
 				const names = Array.from(st.picked);
 				if (!names.length) { frappe.msgprint(__('Tick at least one CRM lead.')); return; }
 				dlg.disable_primary_action();
-				frappe.xcall(M + 'import_crm_leads', { names }).then(r => {
+				frappe.xcall(M + 'import_crm_leads', { names, board }).then(r => {
 					dlg.enable_primary_action();
 					const created = r.created || [], skipped = r.skipped || [];
 					st.picked.clear();
-					if (created.length) frappe.show_alert({ message: created.length === 1 ? __('1 deal created from CRM') : __('{0} deals created from CRM', [created.length]), indicator: 'green' });
+					if (created.length) {
+						const linked = created.filter(x => x.linked).length;
+						const msg = board === 'lead'
+							? (created.length === 1 ? __('1 lead pulled from CRM') : __('{0} leads pulled from CRM', [created.length])) + (linked ? ' · ' + __('{0} linked to a lead already on the board', [linked]) : '')
+							: (created.length === 1 ? __('1 deal created from CRM') : __('{0} deals created from CRM', [created.length]));
+						frappe.show_alert({ message: msg, indicator: 'green' }, 7);
+					}
 					if (skipped.length) frappe.msgprint(`<p>${__('Not pulled:')}</p><ul>${skipped.map(x => `<li>${esc(x.lead)}: ${esc(x.reason)}${x.deal ? ' (' + esc(x.deal) + ')' : ''}</li>`).join('')}</ul>`);
 					dlg.hide();
-					this.load().then(() => { if (created.length === 1) this.open(created[0].deal); });
+					this.load().then(() => { if (created.length === 1) this.open(board === 'lead' ? created[0].account : created[0].deal); });
 				}).catch(() => dlg.enable_primary_action());
 			};
 			$w.on('change', '[data-crm-pick]', e => { const n = $(e.currentTarget).attr('data-crm-pick'); if (e.currentTarget.checked) st.picked.add(n); else st.picked.delete(n); sync(); });
@@ -3632,11 +3758,131 @@
 			});
 			$w.on('click', '[data-crm-more]', () => fetch(true));
 			$w.on('click', '[data-crm-open]', e => { dlg.hide(); this.open_deal($(e.currentTarget).attr('data-crm-open')); });
+			// the board can change under an open dialog (switching Leads / Deals is behind it), so it stays as opened
 			dlg.fields_dict.txt.$input.on('input', frappe.utils.debounce(() => fetch(false), 300));
 			dlg.$wrapper.addClass('sob-crm-dlg');
 			dlg.show();
 			first = false;
 			fetch(false);
+		}
+
+		// Merge: tick two or more leads (Leads board) or deals (Deals board), pick which value to keep for each field,
+		// and they become one NEW record. Everything on them moves to it; the ticked ones are deleted.
+		merge_records(kind, preset) {
+			const deal = kind === 'deal';
+			const st = { picked: new Set(preset || []), q: '' };
+			const all = () => deal
+				? (this.data.deals || []).slice().sort((a, b) => String(a.account).localeCompare(String(b.account)) || (a.creation < b.creation ? -1 : 1))
+				: (this.data.accounts || []).slice().sort((a, b) => String(a.account).localeCompare(String(b.account)));
+			const dlg = new frappe.ui.Dialog({
+				title: deal ? __('Merge deals') : __('Merge leads'),
+				size: 'large',
+				fields: [
+					{ fieldname: 'txt', fieldtype: 'Data', label: __('Search'), description: deal ? __('Account, contact, email or deal ID') : __('Name, contact, email or phone') },
+					{ fieldname: 'list_html', fieldtype: 'HTML' },
+				],
+				primary_action_label: __('Next'),
+				primary_action: () => next(),
+			});
+			const $w = dlg.fields_dict.list_html.$wrapper;
+			const prods = d => ((d.lines || []).length ? d.lines : [d]).map(l => [l.product_line, l.tier].filter(Boolean).join(' · ')).filter(Boolean).join(', ');
+			const render = () => {
+				const q = st.q.toLowerCase();
+				const rows = all().filter(a => st.picked.has(a.name) || !q ||
+					[a.name, a.account, a.contact_name, a.email, a.phone, a.customer_title, a.lead_title].join(' ').toLowerCase().indexOf(q) >= 0);
+				const row = a => `<tr>
+					<td><input type="checkbox" data-mg-pick="${esc(a.name)}"${st.picked.has(a.name) ? ' checked' : ''} aria-label="${esc(__('Merge {0}', [a.account]))}"></td>
+					<td><b>${esc(a.account)}</b><div class="sob-muted">${esc(deal ? prods(a) : [a.contact_name, a.email, a.phone].filter(Boolean).join(' · '))}</div></td>
+					<td>${esc(__(deal ? a.stage || '' : a.lead_status || ''))}</td>
+					<td>${esc(this.own(a) ? this.owner_name(this.own(a)) : __('Unassigned'))}</td>
+					<td>${deal ? (+a.deal_value ? esc(usd(a.deal_value)) : '—') : (a.open_deals || a.won_deals || a.lost_deals ? esc(String((+a.open_deals || 0) + (+a.won_deals || 0) + (+a.lost_deals || 0))) : '—')}</td>
+					<td class="sob-muted">${esc(a.name)}</td>
+				</tr>`;
+				$w.html(`<div class="sob-crm">
+					<p class="text-muted small">${deal
+						? __('Tick the deals that are the same deal. They become one new deal: their products, notes, emails, files, activity, stage history and owners all move to it, and the ticked deals are deleted.')
+						: __('Tick the leads that are the same account. They become one new lead: their deals, notes, emails, files, activity, volume and owners all move to it, and the ticked leads are deleted.')}</p>
+					<div class="sob-crm-scroll"><table class="table table-sm sob-crm-table">
+						<thead><tr><th></th><th>${deal ? __('Deal') : __('Lead')}</th><th>${deal ? __('Stage') : __('Lead status')}</th><th>${deal ? __('Owner') : __('Relationship manager')}</th><th>${deal ? __('Value') : __('Deals')}</th><th></th></tr></thead>
+						<tbody>${rows.map(row).join('') || `<tr><td colspan="6" class="text-muted">${deal ? __('No deals match.') : __('No leads match.')}</td></tr>`}</tbody>
+					</table></div>
+					<div class="sob-crm-foot"><b data-mg-count></b></div>
+				</div>`);
+				sync();
+			};
+			const sync = () => {
+				$w.find('[data-mg-count]').text(st.picked.size ? __('{0} selected', [st.picked.size]) : '');
+				dlg.set_primary_action(st.picked.size > 1 ? __('Next: merge {0}', [st.picked.size]) : __('Next'), () => next());
+			};
+			const next = () => {
+				const names = Array.from(st.picked);
+				if (names.length < 2) { frappe.msgprint(deal ? __('Tick at least two deals to merge.') : __('Tick at least two leads to merge.')); return; }
+				dlg.disable_primary_action();
+				frappe.xcall(M + (deal ? 'merge_deals_preview' : 'merge_accounts_preview'), { names }).then(p => {
+					dlg.enable_primary_action();
+					dlg.hide();
+					this.merge_confirm(p, kind);
+				}).catch(() => dlg.enable_primary_action());
+			};
+			$w.on('change', '[data-mg-pick]', e => { const n = $(e.currentTarget).attr('data-mg-pick'); if (e.currentTarget.checked) st.picked.add(n); else st.picked.delete(n); sync(); });
+			dlg.fields_dict.txt.$input.on('input', frappe.utils.debounce(() => { st.q = (dlg.get_value('txt') || '').trim(); render(); }, 200));
+			dlg.$wrapper.addClass('sob-crm-dlg');
+			render();
+			dlg.show();
+		}
+
+		// Step 2: one choice per field where they differ, then what moves, then Merge.
+		merge_confirm(p, kind) {
+			const deal = kind === 'deal';
+			const accs = p.accounts || [];
+			const differ = (p.fields || []).filter(f => f.differ);
+			const what = deal ? __('deals') : __('leads');
+			const line = a => deal
+				? [a.name, __(a.status || ''), a.owner_name, a.products, +a.value ? usd(a.value) : '', a.notes ? (a.notes === 1 ? __('1 note') : __('{0} notes', [a.notes])) : ''].filter(Boolean).join(' · ')
+				: [a.name, __(a.status || ''), a.owner_name, a.deals ? (a.deals === 1 ? __('1 deal') : __('{0} deals', [a.deals])) : '', a.notes ? (a.notes === 1 ? __('1 note') : __('{0} notes', [a.notes])) : ''].filter(Boolean).join(' · ');
+			const fields = [{ fieldtype: 'HTML', options: `<div class="sob-merge-sum">
+				<p>${deal ? __('These deals become one new deal:') : __('These leads become one new lead:')}</p>
+				<ul>${accs.map(a => `<li><b>${esc(a.title)}</b> <span class="text-muted">${esc(line(a))}</span></li>`).join('')}</ul>
+				${differ.length ? `<p class="text-muted">${deal ? __('They differ in the fields below. Pick the value the new deal keeps.') : __('They differ in the fields below. Pick the value the new lead keeps.')}</p>` : ''}
+			</div>` }];
+			differ.forEach(f => {
+				const seen = new Set();
+				const options = [];
+				f.values.forEach((v, i) => {
+					if (!v || seen.has(v)) return;
+					seen.add(v);
+					options.push({ value: accs[i].name, label: v });
+				});
+				const def = f.values[f.default] ? accs[f.default].name : (options[0] || {}).value;
+				fields.push({ fieldname: 'f_' + f.fieldname, fieldtype: 'Select', label: f.label, options, default: def });
+			});
+			const people = (p.people || []).map(x => x.name).join(', ');
+			fields.push({ fieldtype: 'HTML', options: `<div class="sob-merge-sum text-muted small">
+				<p>${deal
+					? __('Moves to the new deal: every product row (a row entered the same way on two deals counts once), note, email, file, activity and stage history line, and the buyer, deal, next-step, fulfillment and ops notes.')
+					: __('Moves to the new lead: every deal, note, email, file and activity line, all volume rows (a row recorded the same way on two leads counts once) and the relationship notes.')}</p>
+				${people ? `<p>${deal ? __('Owners: whoever is not the owner becomes a co-owner: {0}', [esc(people)]) : __('Owners: whoever is not the relationship manager becomes a co-owner: {0}', [esc(people)])}</p>` : ''}
+				<p>${deal ? __('The ticked deals are deleted. A System Manager can restore them from Deleted Documents.') : __('The ticked leads are deleted. A System Manager can restore them from Deleted Documents.')}</p>
+			</div>` });
+			const dlg = new frappe.ui.Dialog({
+				title: __('Merge {0} {1} into one', [accs.length, what]),
+				size: 'large',
+				fields,
+				primary_action_label: __('Merge {0} {1}', [accs.length, what]),
+				primary_action: v => {
+					const choices = {};
+					differ.forEach(f => { if (v['f_' + f.fieldname]) choices[f.fieldname] = v['f_' + f.fieldname]; });
+					dlg.disable_primary_action();
+					frappe.xcall(M + (deal ? 'merge_deals' : 'merge_accounts'), { names: accs.map(a => a.name), choices }).then(r => {
+						dlg.hide();
+						frappe.show_alert({ message: __('Merged into {0}', [r.name]), indicator: 'green' }, 7);
+						if (r.warning) frappe.msgprint(esc(r.warning));
+						if (this.state.sel && accs.some(a => a.name === this.state.sel)) this.state.sel = null;
+						this.load().then(() => this.open(r.name));
+					}).catch(() => dlg.enable_primary_action());
+				},
+			});
+			dlg.show();
 		}
 
 		// New Lead (Leads board): the account, its status and owner, contact, and optionally the first volume row
@@ -3664,6 +3910,9 @@
 					{ fieldname: 'account_owner', fieldtype: 'Select', label: __('Relationship manager'), reqd: 1, options: choices.map(o => ({ value: o.user, label: o.name })),
 						default: choices.some(o => o.user === me) ? me : (choices[0] || {}).user },
 					{ fieldname: 'next_step_due', fieldtype: 'Date', label: __('Next Follow-up') },
+					{ fieldname: 'co_owners', fieldtype: 'MultiCheck', label: __('Co-owners'), columns: 2,
+						options: (this.s.owners || []).map(o => ({ label: o.name, value: o.user })),
+						description: __('Optional. Co-owners see and edit the lead like the relationship manager.') },
 					{ fieldtype: 'Column Break' },
 					{ fieldname: 'contact_name', fieldtype: 'Data', label: __('Contact Name') },
 					{ fieldname: 'phone', fieldtype: 'Data', label: __('Phone') },
@@ -3700,6 +3949,8 @@
 					const values = {};
 					['account_name', 'customer', 'lead_status', 'account_owner', 'next_step_due', 'contact_name', 'phone', 'email', 'lead_source']
 						.forEach(k => { if (v[k]) values[k] = v[k]; });
+					const co = (v.co_owners || []).filter(u => u && u !== v.account_owner);
+					if (co.length) values.co_owners = co;
 					if (v.product_line) {
 						values.volume = [{ product_line: v.product_line, tier: v.tier || '', activity: v.activity || 'Procure', weekly_volume: +v.weekly_volume || 0,
 							wants_qty: +v.wants_qty || 0, wants_per: v.wants_per || 'Month', uom: v.uom || 'g', price: +v.price || 0 }];
@@ -4097,6 +4348,9 @@
 				const next = co.includes(u) ? co.filter(x => x !== u) : co.concat([u]);
 				this.apply(d.name, { co_owners: next }, co.includes(u) ? __('{0} removed as a co-owner', [this.owner_name(u)]) : __('{0} added as a co-owner', [this.owner_name(u)]));
 			});
+			$d.on('click', '[data-act="merge-acc"]', () => this.merge_records('lead', [this.state.sel]));
+			$d.on('click', '[data-act="delete"]', () => this.delete_record(this.state.sel));
+			$d.on('click', '[data-act="merge-deal"]', () => this.merge_records('deal', [this.state.sel]));
 			$d.on('click', '[data-act="quote"]', () => this.create_quotation(this.state.sel));
 			$d.on('click', '[data-act="won"]', () => this.apply(this.state.sel, { stage: this.won_stage().name }, __('Marked as won')));
 			$d.on('click', '[data-act="lost"]', () => this.apply(this.state.sel, { stage: this.lost_stage().name }, __('Marked as lost')));

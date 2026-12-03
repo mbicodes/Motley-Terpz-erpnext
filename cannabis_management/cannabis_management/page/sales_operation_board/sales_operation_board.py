@@ -23,7 +23,7 @@ FIELDS = [
 ]
 
 # Fields the page may change directly (drag and drop, inline edit, panel selectors, requirement prompts).
-BUYER_FIELDS = {"contact_name", "phone", "email", "location_address", "license_number", "customer", "lead", "pipeline_account"}
+BUYER_FIELDS = {"account", "contact_name", "phone", "email", "location_address", "license_number", "customer", "lead", "pipeline_account"}
 PRODUCT_FIELDS = {"product_line", "tier", "total_grams", "price_per_gram", "deal_products", "value_override"}
 NOTE_FIELDS = {"buyer_notes", "deal_notes", "next_steps", "fulfillment_notes", "ops_notes"}
 # deal details filled in from the List view
@@ -44,12 +44,12 @@ REQ_FIELDS = ("product_line", "tier", "total_grams", "price_per_gram", "details"
 # Accounts (Leads board)
 ACC_FIELDS = [
 	"name", "account_name", "lead_status", "account_owner", "next_step_due", "lead_source", "status_changed_on",
-	"customer", "lead", "contact_name", "phone", "email", "location_address", "license_number",
+	"customer", "lead", "crm_lead", "contact_name", "phone", "email", "location_address", "license_number",
 	"weekly_volume", "monthly_demand", "monthly_potential", "relationship_notes", "creation", "modified", "modified_by",
 ]
 ACC_EDITABLE = {
-	"account_name", "lead_status", "account_owner", "next_step_due", "lead_source", "customer", "lead", "contact_name",
-	"phone", "email", "location_address", "license_number", "relationship_notes", "volume",
+	"account_name", "lead_status", "account_owner", "co_owners", "next_step_due", "lead_source", "customer", "lead",
+	"contact_name", "phone", "email", "location_address", "license_number", "relationship_notes", "volume",
 }
 ACC_CREATE = ACC_EDITABLE - {"lead"}
 VOL_FIELDS = ("product_line", "tier", "activity", "weekly_volume", "wants_qty", "wants_per", "uom", "price", "notes")
@@ -195,12 +195,12 @@ def _set_products(doc, rows):
 		doc.total_grams = doc.price_per_gram = 0
 
 
-def _co_owners(deals):
+def _co_owners(deals, dt=DT):
 	names = [d.name for d in deals]
 	by = {}
 	if names:
 		for r in frappe.get_all(
-			sales_ops.CO_OWNER, filters={"parenttype": DT, "parent": ("in", names)},
+			sales_ops.CO_OWNER, filters={"parenttype": dt, "parent": ("in", names)},
 			fields=["parent", "user"], order_by="idx asc",
 		):
 			by.setdefault(r.parent, []).append(r.user)
@@ -292,6 +292,13 @@ def get_board():
 		# sellable grams per "Product Line|Tier", for the stock check while typing in the New Deal dialog
 		"stock": {k: v.grams for k, v in stock.items()},
 		"can_import_crm": bool(frappe.has_permission(DT, "create")) and _crm_installed(),
+		"can_import_crm_lead": bool(frappe.has_permission(ACC, "create")) and _crm_installed(),
+		# Merge on the Leads board: pipeline managers merge any accounts, relationship managers their own
+		"can_merge_accounts": bool(frappe.has_permission(ACC, "create")) and (sales_ops.is_manager(user) or bool(frappe.has_permission(ACC, "delete"))),
+		"can_merge_deals": bool(frappe.has_permission(DT, "create")) and (sales_ops.is_manager(user) or bool(frappe.has_permission(DT, "delete"))),
+		# Delete on the board: pipeline managers any record, others only their own (checked again per record)
+		"can_delete_deal": sales_ops.is_manager(user) or bool(frappe.has_permission(DT, "delete")),
+		"can_delete_account": sales_ops.is_manager(user) or bool(frappe.has_permission(ACC, "delete")),
 	}
 
 
@@ -328,6 +335,8 @@ def update_deal(name, values):
 	co = values.pop("co_owners", None) if "co_owners" in values else False
 	reqs = values.pop("deal_products", None) if "deal_products" in values else False
 	values = _clean(values)
+	if "account" in values and not values["account"]:
+		frappe.throw(_("The deal name cannot be empty."))
 	_check_own(doc, dict(values, **({"deal_products": 1} if reqs is not False else {})))
 	_check_product(values, doc)
 	if values.get("pipeline_account"):
@@ -679,6 +688,8 @@ def _version_lines(changed, s, lead_now=None, has_req=False):
 			ch.pop(f, None)
 	out = []
 	blank = lambda v: v in (None, "", 0, "0", "0.0")  # noqa: E731
+	if "account" in ch and ch["account"][0] and ch["account"][1]:
+		out.append(("buyer", _("Renamed from {0} to {1}").format(ch["account"][0], ch["account"][1])))
 	if "deal_owner" in ch:
 		old, new = ch["deal_owner"]
 		out.append(("owner", _("Owner changed from {0} to {1}").format(
@@ -1017,6 +1028,7 @@ def _accounts(s, today, deals):
 		return []
 	rows = frappe.get_list(ACC, fields=ACC_FIELDS, order_by="creation asc", limit_page_length=0)
 	_volumes(rows)
+	_co_owners(rows, ACC)
 	stats = sales_ops.deal_stats(deals)
 	for a in rows:
 		sales_ops.enrich_account(a, s, today, stats)
@@ -1066,6 +1078,7 @@ def update_account(name, values):
 	doc = frappe.get_doc(ACC, name)
 	doc.check_permission("write")
 	vol = values.pop("volume", None) if "volume" in values else False
+	co = values.pop("co_owners", None) if "co_owners" in values else False
 	for key, value in values.items():
 		if isinstance(value, str):
 			value = value.strip()
@@ -1078,6 +1091,8 @@ def update_account(name, values):
 		doc.set(key, value)
 	if vol is not False:
 		_set_volume(doc, vol)
+	if co is not False:
+		_set_co_owners(doc, co)
 	doc.save()
 	return {"name": doc.name, "volume": [r.name for r in doc.get("volume") or []]}
 
@@ -1092,6 +1107,7 @@ def create_account(values):
 	if bad:
 		frappe.throw(_("These fields cannot be set from the New Lead dialog: {0}").format(", ".join(sorted(bad))))
 	vol = values.pop("volume", None)
+	co = values.pop("co_owners", None)
 	values = {k: (v.strip() if isinstance(v, str) else v) for k, v in values.items()}
 	values = {k: v for k, v in values.items() if v not in ("", None)}
 	if not values.get("account_name") and not values.get("customer"):
@@ -1107,6 +1123,8 @@ def create_account(values):
 		doc.set(key, str(getdate(value)) if key == "next_step_due" else value)
 	if vol:
 		_set_volume(doc, vol)
+	if co:
+		_set_co_owners(doc, co)
 	doc.insert()
 	return doc.name
 
@@ -1171,6 +1189,10 @@ def _account_activity(doc):
 			old, new = ch["next_step_due"]
 			lines.append(("date", _("Next follow-up set to {0}").format(new) if new else _("Next follow-up cleared (was {0})").format(old)))
 		lines += _vol_lines(data)
+		for key, verb in (("added", _("{0} added as a co-owner")), ("removed", _("{0} removed as a co-owner"))):
+			for row in data.get(key) or []:
+				if isinstance(row, (list, tuple)) and len(row) == 2 and row[0] == "co_owners" and isinstance(row[1], dict):
+					lines.append(("owner", verb.format(sales_ops.owner_label(s, row[1].get("user")))))
 		for kind, text in lines:
 			items.append({"kind": kind, "text": _("{0} by {1}").format(text, by), "detail": "", "on": str(v.creation)})
 	for c in frappe.get_all(
@@ -1271,8 +1293,25 @@ def export_accounts_xlsx(names):
 CRM = "CRM Lead"
 CRM_FIELDS = ["name", "organization", "lead_name", "first_name", "last_name", "email", "mobile_no", "phone",
 	"lead_owner", "status", "source", "creation"]
+# more CRM Lead fields a pull copies, when this site has them
+CRM_EXTRA_FIELDS = ["website", "custom_address", "custom_city", "custom_state", "custom_license_name", "custom_license_number",
+	"custom_license_type", "custom_notes", "custom_next_followup_date", "custom_erp_customer", "custom_payment_terms",
+	"custom_credit_terms", "custom_account_owner", "custom_pipeline"]
 # CRM Lead Source -> the board's Lead Source list, when the names differ
-CRM_SOURCE_ALIASES = {"reference": "Referral", "referral": "Referral", "network": "Referral"}
+CRM_SOURCE_ALIASES = {
+	"reference": "Referral", "referral": "Referral", "network": "Referral", "supplier reference": "Referral",
+	"customer's vendor": "Referral", "existing customer": "Existing client", "website": "Inbound", "facebook": "Inbound",
+	"email": "Inbound", "advertisement": "Inbound", "walk in": "Inbound", "campaign": "Inbound", "mass mailing": "Inbound",
+	"cold calling": "Outbound", "exhibition": "Event",
+}
+# CRM status -> the lead status of the account (the first one that is set up in Settings); anything else: the first status
+CRM_STATUS_MAP = {
+	"qualified": ("Qualified Lead",), "sample/qc": ("Hot Lead", "Qualified Lead"), "active": ("Active Customer", "Recurring Customer"),
+	"converted": ("Active Customer", "Recurring Customer"), "inactive": ("Dormant Customer",), "lost": ("Lost Customer",),
+	"junk": ("Lost Customer",),
+}
+# comments the board and the CRM bridge write on a CRM lead; not copied back as notes
+CRM_OWN_COMMENTS = ("Sent to Sales Operation Board", "Sent to the Leads board", "Merged from ")
 
 
 def _crm_installed():
@@ -1288,11 +1327,23 @@ def _crm_person(r):
 	return name or (r.lead_name or "").strip()
 
 
-def _crm_on_board(names):
-	"""{crm lead: deal} for the CRM leads already on the board."""
+def _crm_fields():
+	meta = frappe.get_meta(CRM)
+	return CRM_FIELDS + [f for f in CRM_EXTRA_FIELDS if meta.has_field(f)]
+
+
+def _crm_on_board(names, board="deal"):
+	"""{crm lead: deal} for the CRM leads already on the Deals board; board="lead": {crm lead: account} on the Leads
+	board (an account pulled from it, or the account of its deal)."""
 	if not names:
 		return {}
-	return {r.crm_lead: r.name for r in frappe.get_all(DT, filters={"crm_lead": ("in", list(names))}, fields=["name", "crm_lead"])}
+	deals = frappe.get_all(DT, filters={"crm_lead": ("in", list(names))}, fields=["name", "crm_lead", "pipeline_account"])
+	if board != "lead":
+		return {r.crm_lead: r.name for r in deals}
+	out = {r.crm_lead: r.pipeline_account for r in deals if r.pipeline_account}
+	for r in frappe.get_all(ACC, filters={"crm_lead": ("in", list(names))}, fields=["name", "crm_lead"], order_by="creation asc"):
+		out.setdefault(r.crm_lead, r.name)
+	return out
 
 
 def _crm_co_owners(names):
@@ -1349,9 +1400,11 @@ def search_accounts(txt=None):
 
 
 @frappe.whitelist()
-def get_crm_leads(lead_owner=None, status=None, from_date=None, to_date=None, txt=None, start=0):
-	"""Import from CRM picker. Non-managers see only the CRM leads they own."""
-	frappe.has_permission(DT, "create", throw=True)
+def get_crm_leads(lead_owner=None, status=None, from_date=None, to_date=None, txt=None, start=0, board=None):
+	"""Import from CRM picker (Deals board: deals; board="lead": lead cards). Non-managers see only the CRM leads they
+	own or co-own."""
+	board = "lead" if board == "lead" else "deal"
+	frappe.has_permission(ACC if board == "lead" else DT, "create", throw=True)
 	if not _crm_installed():
 		frappe.throw(_("Frappe CRM is not installed on this site."))
 	user = frappe.session.user
@@ -1381,7 +1434,7 @@ def get_crm_leads(lead_owner=None, status=None, from_date=None, to_date=None, tx
 		limit_start=start, limit_page_length=page + 1)
 	more = len(rows) > page
 	rows = rows[:page]
-	on_board = _crm_on_board([r.name for r in rows])
+	on_board = _crm_on_board([r.name for r in rows], board)
 	leads = [{
 		"name": r.name, "title": _crm_title(r), "person": _crm_person(r), "email": r.email, "phone": r.mobile_no or r.phone,
 		"status": r.status, "lead_owner": r.lead_owner, "owner_name": frappe.utils.get_fullname(r.lead_owner) if r.lead_owner else "",
@@ -1408,53 +1461,187 @@ def _lead_source(s, source):
 	return alias if alias in lists else None
 
 
-def _deal_from_crm(r, s):
+def _crm_address(r):
+	return ", ".join(p for p in ((r.get(f) or "").strip() for f in ("custom_address", "custom_city", "custom_state")) if p) or None
+
+
+def _crm_license(r):
+	n = flt(r.get("custom_license_number"))  # a Float on CRM Lead
+	return ("{0:.0f}".format(n) if n == int(n) else str(n)) if n else None
+
+
+def _crm_status(s, crm_status):
+	for name in CRM_STATUS_MAP.get((crm_status or "").strip().lower(), ()):
+		if sales_ops.status_info(s, name):
+			return name
+	return None
+
+
+def _crm_owner(r, active):
+	"""The CRM Lead Owner (else its Account Owner) when they are an active owner on the board."""
+	return next((u for u in (r.lead_owner, r.get("custom_account_owner")) if u and u in active), None)
+
+
+def _crm_summary(r):
+	"""The CRM details the board has no field for, as text lines (plus the CRM notes field)."""
+	lines = []
+	for label, value in ((_("From CRM"), r.name), (_("CRM status"), r.status), (_("License name"), r.get("custom_license_name")),
+			(_("License type"), r.get("custom_license_type")), (_("Website"), r.get("website")),
+			(_("Pipeline"), r.get("custom_pipeline")), (_("Payment terms"), r.get("custom_payment_terms") or r.get("custom_credit_terms"))):
+		if value:
+			lines.append("{0}: {1}".format(label, value))
+	if (r.get("custom_notes") or "").strip():
+		lines.append(r.custom_notes.strip())
+	return "\n".join(lines)
+
+
+def _account_values_from_crm(r, s, active):
+	"""Account fields of a CRM lead (the Leads board card)."""
+	owner = _crm_owner(r, active)
+	if not owner:
+		# a relationship manager is required: the pipeline manager pulling it (they reassign it on the board)
+		user = frappe.session.user
+		owner = user if user in active else (sales_ops.manager_users(s) or [None])[0]
+	cust = r.get("custom_erp_customer")
+	if cust and not frappe.db.exists("Customer", cust):
+		cust = None
+	follow = r.get("custom_next_followup_date")
+	values = {
+		"account_name": _crm_title(r), "account_owner": owner, "contact_name": _crm_person(r),
+		"phone": r.mobile_no or r.phone, "email": r.email, "location_address": _crm_address(r),
+		"license_number": _crm_license(r), "lead_source": _lead_source(s, r.source),
+		"next_step_due": str(getdate(follow)) if follow else None, "customer": cust,
+	}
+	return {k: v for k, v in values.items() if v}
+
+
+def _copy_crm_notes(lead, dt, name):
+	"""The CRM lead's notes and comments become notes on the board, with their author and date."""
+	rows = []
+	if frappe.db.exists("DocType", "FCRM Note"):
+		for n in frappe.get_all("FCRM Note", filters={"reference_doctype": CRM, "reference_docname": lead},
+				fields=["title", "content", "owner", "creation"], order_by="creation asc"):
+			text = _note_text(n.content)
+			title = (n.title or "").strip()
+			rows.append(((title + "\n" + text).strip() if title and title not in text else text, n.owner, n.creation))
+	for c in frappe.get_all("Comment", filters={"reference_doctype": CRM, "reference_name": lead, "comment_type": "Comment"},
+			fields=["content", "owner", "creation"], order_by="creation asc"):
+		text = _note_text(c.content)
+		if text.startswith(CRM_OWN_COMMENTS) or " as a co-owner" in text:
+			continue
+		rows.append((text, c.owner, c.creation))
+	for text, owner, creation in rows:
+		if not text.strip():
+			continue
+		cm = frappe.get_doc({"doctype": "Comment", "comment_type": "Comment", "reference_doctype": dt, "reference_name": name,
+			"content": _note_html(_("CRM note") + ": " + text), "comment_email": owner, "comment_by": frappe.utils.get_fullname(owner)})
+		cm.insert(ignore_permissions=True)
+		frappe.db.set_value("Comment", cm.name, {"owner": owner, "creation": creation, "modified": creation}, update_modified=False)
+	return len(rows)
+
+
+def _copy_crm_files(lead, dt, name):
+	"""Files attached to the CRM lead are attached here too (same file, no copy on disk)."""
+	for f in frappe.get_all("File", filters={"attached_to_doctype": CRM, "attached_to_name": lead, "is_folder": 0},
+			fields=["file_name", "file_url", "is_private"]):
+		if frappe.db.exists("File", {"attached_to_doctype": dt, "attached_to_name": name, "file_url": f.file_url}):
+			continue
+		frappe.db.savepoint("crm_file")
+		try:
+			frappe.get_doc({"doctype": "File", "file_name": f.file_name, "file_url": f.file_url, "is_private": f.is_private,
+				"attached_to_doctype": dt, "attached_to_name": name}).insert(ignore_permissions=True)
+		except Exception:
+			# a file missing on disk must not stop the pull
+			frappe.db.rollback(save_point="crm_file")
+
+
+def _account_from_crm(r, s, co_users):
+	"""Pull from CRM on the Leads board: the CRM lead becomes a lead card (account). When an account with the same
+	name (or Customer) is already on the board, the CRM lead joins it and fills only its empty fields.
+	Returns (account name, created)."""
+	active = {o.user for o in s.owners if o.active}
+	values = _account_values_from_crm(r, s, active)
+	co = [u for u in dict.fromkeys(co_users or []) if u in active and u != values.get("account_owner")]
+	hit = frappe.db.get_value(ACC, {"crm_lead": r.name}, "name") or sales_ops.find_account(values.get("customer"), None, values["account_name"])
+	if hit:
+		doc = frappe.get_doc(ACC, hit)
+		first_link = not doc.crm_lead
+		for k, v in values.items():
+			if k not in ("account_name", "account_owner") and not doc.get(k):
+				doc.set(k, v)
+		if first_link:
+			doc.crm_lead = r.name
+		# the CRM owner and co-owners share the account
+		have = set(doc.co_owner_list()) | {doc.account_owner}
+		for u in [values.get("account_owner")] + co:
+			if u and u in active and u not in have:
+				doc.append("co_owners", {"user": u})
+				have.add(u)
+		doc.flags.ignore_permissions = True
+		doc.save()
+		if first_link:
+			_copy_crm_notes(r.name, ACC, doc.name)
+			_copy_crm_files(r.name, ACC, doc.name)
+		mark_crm_sent(r.name, account=doc.name)
+		return doc.name, False
+	values.update({"crm_lead": r.name, "co_owners": co, "relationship_notes": _crm_summary(r)})
+	doc = sales_ops.make_account(values, status=_crm_status(s, r.status))
+	_copy_crm_notes(r.name, ACC, doc.name)
+	_copy_crm_files(r.name, ACC, doc.name)
+	mark_crm_sent(r.name, account=doc.name)
+	return doc.name, True
+
+
+def _deal_from_crm(r, s, co_users=None):
 	"""Create the deal for one CRM lead (field mapping of Update Request #3). Returns the deal name."""
 	active = {o.user for o in s.owners if o.active}
-	account = _crm_title(r)
-	status = "Qualified Lead" if (r.status or "").lower() == "qualified" else None
-	if status and not sales_ops.status_info(s, status):
-		status = None
+	values = _account_values_from_crm(r, s, active)
+	account = values["account_name"]
 	doc = frappe.new_doc(DT)
 	doc.account = account
-	doc.contact_name = _crm_person(r)
-	doc.email = r.email
-	doc.phone = r.mobile_no or r.phone
+	for f in ("contact_name", "phone", "email", "location_address", "license_number", "lead_source", "next_step_due", "customer"):
+		if values.get(f):
+			doc.set(f, values[f])
 	# Lead Owner when they are an active owner in Settings, else Unassigned (a pipeline manager assigns it on the board)
-	doc.deal_owner = r.lead_owner if r.lead_owner in active else ""
+	doc.deal_owner = _crm_owner(r, active) or ""
 	doc.stage = s.first_stage
-	doc.lead_source = _lead_source(s, r.source)
-	doc.deal_notes = _("From CRM {0}").format(r.name)
+	doc.deal_notes = _crm_summary(r) or _("From CRM {0}").format(r.name)
 	doc.crm_lead = r.name
 	# CRM co-owners who are active owners on the board carry over
-	for u in _crm_co_owners([r.name]).get(r.name, []):
-		if u in active and u != doc.deal_owner:
-			doc.append("co_owners", {"user": u})
-	# the account on the Leads board: an existing one with the same name, else a new one (Qualified Lead when CRM says Qualified)
-	acc = sales_ops.find_account(None, None, account)
-	if not acc:
-		# an Unassigned import still needs a relationship manager for its account: the pipeline manager importing it
-		acc_owner = doc.deal_owner or (frappe.session.user if frappe.session.user in active else (sales_ops.manager_users(s) or [None])[0])
-		acc = sales_ops.make_account({
-			"account_name": account, "account_owner": acc_owner, "contact_name": doc.contact_name,
-			"phone": doc.phone, "email": doc.email, "lead_source": doc.lead_source,
-		}, status=status).name
+	co = [u for u in dict.fromkeys(co_users or []) if u in active and u != doc.deal_owner]
+	for u in co:
+		doc.append("co_owners", {"user": u})
+	# the account on the Leads board: the one pulled from this CRM lead, else one with the same name, else a new one
+	# (its lead status follows the CRM status)
+	acc = frappe.db.get_value(ACC, {"crm_lead": r.name}, "name") or sales_ops.find_account(values.get("customer"), None, account)
+	if acc:
+		if not frappe.db.get_value(ACC, acc, "crm_lead"):
+			frappe.db.set_value(ACC, acc, "crm_lead", r.name, update_modified=False)
+	else:
+		acc_values = dict(values, crm_lead=r.name, relationship_notes=_crm_summary(r),
+			co_owners=[u for u in co if u != values.get("account_owner")])
+		acc = sales_ops.make_account(acc_values, status=_crm_status(s, r.status)).name
 	doc.pipeline_account = acc
 	if not doc.deal_owner:
 		# Owner is mandatory on the form; an Unassigned import asks for an owner on its first change on the board
 		doc.flags.allow_unassigned = True
 		doc.flags.ignore_mandatory = True
 	doc.insert()
-	mark_crm_sent(r.name, doc.name)
+	_copy_crm_notes(r.name, DT, doc.name)
+	_copy_crm_files(r.name, DT, doc.name)
+	mark_crm_sent(r.name, deal=doc.name)
 	return doc.name
 
 
-def mark_crm_sent(lead, deal):
-	"""The four Sales Board fields and the comment on the CRM lead; same for Send (CRM) and Pull (board)."""
+def mark_crm_sent(lead, deal=None, account=None):
+	"""The Sales Board fields and the comment on the CRM lead; same for Send (CRM) and Pull (board)."""
 	if frappe.get_meta(CRM).has_field("sent_to_sales_board"):
-		frappe.db.set_value(CRM, lead, {"sent_to_sales_board": 1, "sales_board_deal": deal,
-			"sent_on": frappe.utils.now_datetime(), "sent_by": frappe.session.user}, update_modified=False)
-	frappe.get_doc(CRM, lead).add_comment("Comment", _("Sent to Sales Operation Board as {0}").format(deal))
+		values = {"sent_to_sales_board": 1, "sent_on": frappe.utils.now_datetime(), "sent_by": frappe.session.user}
+		if deal:
+			values["sales_board_deal"] = deal
+		frappe.db.set_value(CRM, lead, values, update_modified=False)
+	frappe.get_doc(CRM, lead).add_comment("Comment", _("Sent to Sales Operation Board as {0}").format(deal) if deal
+		else _("Sent to the Leads board of the Sales Operation Board as {0}").format(account))
 
 
 def clear_crm_sent(lead):
@@ -1465,12 +1652,14 @@ def clear_crm_sent(lead):
 
 
 @frappe.whitelist()
-def import_crm_leads(names):
-	"""Pull from CRM (board) and Send to Sales Board (CRM): one deal per CRM lead. One-way copy at the time of
-	sending; a lead already on the board is skipped."""
+def import_crm_leads(names, board=None):
+	"""Pull from CRM (board) and Send to Sales Board (CRM): one deal per CRM lead (board="lead": one lead card per CRM
+	lead). One-way copy at the time of sending; a lead already on that board is skipped. A lead that fails is listed
+	as not pulled; the others still come over."""
 	if isinstance(names, str):
 		names = json.loads(names) if names.strip().startswith("[") else [names]
-	frappe.has_permission(DT, "create", throw=True)
+	board = "lead" if board == "lead" else "deal"
+	frappe.has_permission(ACC if board == "lead" else DT, "create", throw=True)
 	if not _crm_installed():
 		frappe.throw(_("Frappe CRM is not installed on this site."))
 	names = [n for n in dict.fromkeys(names or []) if n]
@@ -1479,19 +1668,421 @@ def import_crm_leads(names):
 	if len(names) > 200:
 		frappe.throw(_("Please send at most 200 CRM leads at a time."))
 	s = sales_ops.get_settings()
-	leads = {r.name: r for r in frappe.get_all(CRM, filters={"name": ("in", names)}, fields=CRM_FIELDS)}
-	on_board = _crm_on_board(names)
+	leads = {r.name: r for r in frappe.get_all(CRM, filters={"name": ("in", names)}, fields=_crm_fields())}
+	on_board = _crm_on_board(names, board)
 	co = _crm_co_owners(names)
 	created, skipped = [], []
 	for n in names:
 		r = leads.get(n)
 		if not r:
 			skipped.append({"lead": n, "reason": _("not found")})
-		elif on_board.get(n):
+			continue
+		if on_board.get(n):
 			skipped.append({"lead": n, "deal": on_board[n], "reason": _("already on the board")})
-		elif not _can_import(r.lead_owner, co_owners=co.get(n)):
+			continue
+		if not _can_import(r.lead_owner, co_owners=co.get(n)):
 			skipped.append({"lead": n, "reason": _("owned by {0} in CRM").format(frappe.utils.get_fullname(r.lead_owner) if r.lead_owner else _("nobody"))})
-		else:
-			created.append({"lead": n, "deal": _deal_from_crm(r, s), "account": _crm_title(r)})
+			continue
+		log = len(frappe.local.message_log or [])
+		frappe.db.savepoint("crm_pull")
+		try:
+			if board == "lead":
+				acc, new = _account_from_crm(r, s, co.get(n))
+				created.append({"lead": n, "account": acc, "title": _crm_title(r), "linked": not new})
+			else:
+				created.append({"lead": n, "deal": _deal_from_crm(r, s, co.get(n)), "account": _crm_title(r)})
+		except Exception as e:
+			frappe.db.rollback(save_point="crm_pull")
+			del frappe.local.message_log[log:]
+			skipped.append({"lead": n, "reason": frappe.utils.strip_html(str(e)) or e.__class__.__name__})
 	return {"created": created, "skipped": skipped}
 
+
+# ---------- merge leads (accounts on the Leads board) ----------
+
+ACC_MERGE_FIELDS = ["account_name", "lead_status", "account_owner", "next_step_due", "lead_source", "customer", "lead",
+	"crm_lead", "contact_name", "phone", "email", "location_address", "license_number"]
+
+
+def _merge_load(names):
+	if isinstance(names, str):
+		names = json.loads(names) if names.strip().startswith("[") else [names]
+	names = [n for n in dict.fromkeys(names or []) if n]
+	if len(names) < 2:
+		frappe.throw(_("Select at least two leads to merge."))
+	if len(names) > 20:
+		frappe.throw(_("Merge at most 20 leads at a time."))
+	frappe.has_permission(ACC, "create", throw=True)
+	manager = sales_ops.is_manager()
+	docs = [frappe.get_doc(ACC, n) for n in names]
+	for d in docs:
+		d.check_permission("read")
+	# pipeline managers merge any leads; others only leads they are the relationship manager of (they may delete them)
+	if not manager:
+		not_mine = [d.account_name for d in docs if not frappe.has_permission(ACC, "delete", doc=d)]
+		if not_mine:
+			frappe.throw(_("You can merge only leads you are the relationship manager of. Not yours: {0}").format(", ".join(not_mine)),
+				frappe.PermissionError)
+	# newest first: its values are the defaults
+	return sorted(docs, key=lambda d: d.modified, reverse=True)
+
+
+def _merge_defaults(docs, s):
+	out = {f: next((d.name for d in docs if d.get(f)), docs[0].name) for f in ACC_MERGE_FIELDS}
+	# the most advanced lead status
+	out["lead_status"] = max(docs, key=lambda d: flt((sales_ops.status_info(s, d.lead_status) or {}).get("probability"))).name
+	return out
+
+
+def _merge_shown(s, f, v):
+	if not v:
+		return ""
+	if f == "account_owner":
+		return sales_ops.owner_label(s, v)
+	if f in ("customer", "lead"):
+		return _party_title("Customer" if f == "customer" else "Lead", v)
+	if f == "next_step_due":
+		return frappe.utils.formatdate(v)
+	return frappe.as_unicode(v)
+
+
+def _merge_people(docs):
+	out = []
+	for d in docs:
+		for u in [d.account_owner] + d.co_owner_list():
+			if u and u not in out:
+				out.append(u)
+	return out
+
+
+@frappe.whitelist()
+def merge_accounts_preview(names):
+	"""What the Merge dialog shows: each field's values (to pick one) and what moves to the new lead."""
+	docs = _merge_load(names)
+	s = sales_ops.get_settings()
+	defaults = _merge_defaults(docs, s)
+	meta = frappe.get_meta(ACC)
+	order = [d.name for d in docs]
+	fields = []
+	for f in ACC_MERGE_FIELDS:
+		raw = [d.get(f) for d in docs]
+		fields.append({
+			"fieldname": f, "label": _(meta.get_label(f)), "values": [_merge_shown(s, f, v) for v in raw],
+			"default": order.index(defaults[f]), "differ": len({frappe.as_unicode(v) for v in raw if v}) > 1,
+		})
+	deals = frappe.get_all(DT, filters={"pipeline_account": ("in", order)}, fields=["pipeline_account"])
+	notes = frappe.get_all("Comment", filters={"reference_doctype": ACC, "reference_name": ("in", order), "comment_type": "Comment"},
+		fields=["reference_name"])
+	count = lambda rows, key, n: sum(1 for r in rows if r.get(key) == n)  # noqa: E731
+	return {
+		"accounts": [{
+			"name": d.name, "title": d.account_name, "status": d.lead_status, "owner_name": sales_ops.owner_label(s, d.account_owner),
+			"deals": count(deals, "pipeline_account", d.name), "notes": count(notes, "reference_name", d.name),
+			"volume": len(d.get("volume") or []), "modified": str(d.modified),
+		} for d in docs],
+		"fields": fields,
+		"people": [{"user": u, "name": sales_ops.owner_label(s, u)} for u in _merge_people(docs)],
+		"relationship_notes": sum(1 for d in docs if (d.relationship_notes or "").strip()),
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def merge_accounts(names, choices=None):
+	"""Merge leads of the Leads board into one NEW lead; the selected leads are deleted (Deleted Documents keeps a
+	copy). Deals, notes, emails, files, activity, volume rows, relationship notes, owners and co-owners all move to
+	the new lead. choices = {fieldname: source account}. One request is one transaction: any error undoes all of it."""
+	from frappe.model.rename_doc import (get_link_fields, rename_dynamic_links, rename_versions, update_attachments,
+		update_link_field_values)
+
+	docs = _merge_load(names)
+	s = sales_ops.get_settings()
+	choices = frappe.parse_json(choices) if isinstance(choices, str) else (choices or {})
+	by_name = {d.name: d for d in docs}
+	defaults = _merge_defaults(docs, s)
+	active = {o.user for o in s.owners if o.active}
+	src = {f: by_name.get(choices.get(f)) or by_name[defaults[f]] for f in ACC_MERGE_FIELDS}
+
+	new = frappe.new_doc(ACC)
+	for f in ACC_MERGE_FIELDS:
+		new.set(f, src[f].get(f))
+	if not new.account_owner:
+		new.account_owner = next((d.account_owner for d in docs if d.account_owner), frappe.session.user)
+	notes = []
+	for d in docs:
+		t = (d.relationship_notes or "").strip()
+		if t and t not in notes:
+			notes.append(t)
+	new.relationship_notes = "\n\n".join(notes) or None
+	# every volume row; a row recorded the same way on two leads counts once
+	seen = set()
+	for d in docs:
+		for r in d.get("volume") or []:
+			key = tuple(frappe.as_unicode(r.get(f) or "") for f in VOL_FIELDS)
+			if key not in seen:
+				seen.add(key)
+				new.append("volume", {f: r.get(f) for f in VOL_FIELDS + ("price_unit",)})
+	# everyone who owned or co-owned one of them shares the new lead
+	for u in _merge_people(docs):
+		if u != new.account_owner and u in active:
+			new.append("co_owners", {"user": u})
+	new.flags.in_merge = True
+	new.insert(ignore_permissions=True)
+	# days in status keep counting from the lead the status came from
+	if src["lead_status"].status_changed_on:
+		frappe.db.set_value(ACC, new.name, "status_changed_on", src["lead_status"].status_changed_on, update_modified=False)
+
+	link_fields = get_link_fields(ACC)
+	for d in docs:
+		n = d.name
+		# deals that carried the old lead's name take the new name
+		frappe.db.sql("update `tab{0}` set account = %s where pipeline_account = %s and account = %s".format(DT),
+			(new.account_name, n, d.account_name))
+		# deals (Lead / Account), notes, emails, ToDos, files, versions and alerts follow the lead
+		update_link_field_values(link_fields, n, new.name, ACC)
+		rename_dynamic_links(ACC, n, new.name)
+		update_attachments(ACC, n, new.name)
+		rename_versions(ACC, n, new.name)
+		frappe.db.sql("update `tabNotification Log` set document_name = %s where document_type = %s and document_name = %s",
+			(new.name, ACC, n))
+		frappe.db.sql("update `tabCommunication Link` set link_name = %s where link_doctype = %s and link_name = %s",
+			(new.name, ACC, n))
+	if new.customer:
+		# a Customer on the new lead reaches its deals that have none yet
+		frappe.db.sql("update `tab{0}` set customer = %s where pipeline_account = %s and ifnull(customer, '') = ''".format(DT),
+			(new.customer, new.name))
+	frappe.get_doc(ACC, new.name).add_comment("Comment", _note_html(_("Merged from {0} by {1}").format(
+		", ".join("{0} ({1})".format(d.account_name, d.name) for d in docs), frappe.utils.get_fullname(frappe.session.user))))
+
+	for d in docs:
+		frappe.delete_doc(ACC, d.name, ignore_permissions=True, force=True, flags=frappe._dict(in_merge=True))
+	if frappe.flags.merge_fail_test:  # acceptance test: force an error after everything ran
+		frappe.throw("Forced merge failure (test)")
+
+	# a CRM lead can be linked to one lead card only: the others are listed so they can be merged in CRM too
+	loose = [c for c in dict.fromkeys(d.crm_lead for d in docs if d.crm_lead and d.crm_lead != new.crm_lead)
+		if not frappe.db.exists(DT, {"crm_lead": c})]
+	warning = _("These CRM leads are no longer linked to a lead on the board: {0}. Merge them in CRM too.").format(", ".join(loose)) \
+		if loose else None
+	sales_ops.publish_board_update(new.name)
+	return {"name": new.name, "warning": warning}
+
+
+# ---------- merge deals (Deals board) ----------
+
+DEAL_MERGE_FIELDS = ["account", "pipeline_account", "stage", "deal_owner", "priority", "customer", "lead", "crm_lead",
+	"contact_name", "phone", "email", "location_address", "license_number", "next_step_due", "sample_date", "expected_close",
+	"delivery_pickup", "timeline", "status_detail", "samples", "copack", "hardware", "form", "size_per_strain",
+	"strain_profiles", "payment_terms", "lead_source", "value_override", "lost_reason"]
+# text a merged deal keeps from every deal, one after the other
+DEAL_JOIN_FIELDS = ["buyer_notes", "deal_notes", "next_steps", "fulfillment_notes", "ops_notes"]
+
+
+def _merge_load_deals(names):
+	if isinstance(names, str):
+		names = json.loads(names) if names.strip().startswith("[") else [names]
+	names = [n for n in dict.fromkeys(names or []) if n]
+	if len(names) < 2:
+		frappe.throw(_("Select at least two deals to merge."))
+	if len(names) > 20:
+		frappe.throw(_("Merge at most 20 deals at a time."))
+	frappe.has_permission(DT, "create", throw=True)
+	docs = [frappe.get_doc(DT, n) for n in names]
+	for d in docs:
+		d.check_permission("read")
+	# pipeline managers merge any deals; others only deals they own (they may delete them)
+	if not sales_ops.is_manager():
+		not_mine = ["{0} ({1})".format(d.account, d.name) for d in docs if not frappe.has_permission(DT, "delete", doc=d)]
+		if not_mine:
+			frappe.throw(_("You can merge only deals you own. Not yours: {0}").format(", ".join(not_mine)), frappe.PermissionError)
+	return sorted(docs, key=lambda d: d.modified, reverse=True)
+
+
+def _merge_deal_defaults(docs, s):
+	out = {f: next((d.name for d in docs if d.get(f)), docs[0].name) for f in DEAL_MERGE_FIELDS}
+	# the furthest stage
+	out["stage"] = max(docs, key=lambda d: flt((sales_ops.stage_info(s, d.stage) or {}).get("probability"))).name
+	return out
+
+
+def _merge_deal_shown(s, f, v):
+	if v in (None, "", 0, 0.0):
+		return ""
+	if f == "deal_owner":
+		return sales_ops.owner_label(s, v)
+	if f == "pipeline_account":
+		return frappe.db.get_value(ACC, v, "account_name") or v
+	if f in ("customer", "lead"):
+		return _party_title("Customer" if f == "customer" else "Lead", v)
+	if f in DATE_FIELDS:
+		return frappe.utils.formatdate(v)
+	if f == "value_override":
+		return frappe.utils.fmt_money(v, currency="USD")
+	return frappe.as_unicode(v)
+
+
+def _deal_people(docs):
+	out = []
+	for d in docs:
+		for u in [d.deal_owner] + d.co_owner_list():
+			if u and u not in out:
+				out.append(u)
+	return out
+
+
+@frappe.whitelist()
+def merge_deals_preview(names):
+	"""What the Merge dialog shows on the Deals board: each field's values (to pick one) and what moves."""
+	docs = _merge_load_deals(names)
+	s = sales_ops.get_settings()
+	defaults = _merge_deal_defaults(docs, s)
+	meta = frappe.get_meta(DT)
+	order = [d.name for d in docs]
+	fields = []
+	for f in DEAL_MERGE_FIELDS:
+		raw = [d.get(f) for d in docs]
+		shown = [_merge_deal_shown(s, f, v) for v in raw]
+		fields.append({"fieldname": f, "label": _(meta.get_label(f)), "values": shown, "default": order.index(defaults[f]),
+			"differ": len({v for v in shown if v}) > 1})
+	notes = frappe.get_all("Comment", filters={"reference_doctype": DT, "reference_name": ("in", order), "comment_type": "Comment"},
+		fields=["reference_name"])
+	return {
+		"accounts": [{
+			"name": d.name, "title": d.account, "status": d.stage, "owner_name": sales_ops.owner_label(s, d.deal_owner) if d.deal_owner else _("Unassigned"),
+			"value": flt(d.deal_value), "products": products_text(d.get("deal_products") or []),
+			"notes": sum(1 for r in notes if r.reference_name == d.name), "deals": 0, "modified": str(d.modified),
+		} for d in docs],
+		"fields": fields,
+		"people": [{"user": u, "name": sales_ops.owner_label(s, u)} for u in _deal_people(docs)],
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def merge_deals(names, choices=None):
+	"""Merge deals into one NEW deal; the selected deals are deleted (Deleted Documents keeps a copy). Products, notes,
+	emails, files, activity, stage history, owners and co-owners all move to the new deal. choices = {fieldname: deal}.
+	One request is one transaction: any error undoes all of it."""
+	from frappe.model.rename_doc import (get_link_fields, rename_dynamic_links, rename_versions, update_attachments,
+		update_link_field_values)
+
+	docs = _merge_load_deals(names)
+	s = sales_ops.get_settings()
+	choices = frappe.parse_json(choices) if isinstance(choices, str) else (choices or {})
+	by_name = {d.name: d for d in docs}
+	defaults = _merge_deal_defaults(docs, s)
+	active = {o.user for o in s.owners if o.active}
+	src = {f: by_name.get(choices.get(f)) or by_name[defaults[f]] for f in DEAL_MERGE_FIELDS}
+	old = [d.name for d in docs]
+	crm_all = [c for c in dict.fromkeys(d.crm_lead for d in docs if d.crm_lead)]
+
+	new = frappe.new_doc(DT)
+	for f in DEAL_MERGE_FIELDS:
+		new.set(f, src[f].get(f))
+	if not new.deal_owner:
+		new.deal_owner = next((d.deal_owner for d in docs if d.deal_owner), None)
+	for f in DEAL_JOIN_FIELDS:
+		parts = []
+		for d in docs:
+			t = (d.get(f) or "").strip()
+			if t and t not in parts:
+				parts.append(t)
+		new.set(f, "\n\n".join(parts) or None)
+	# every product row; a row entered the same way on two deals counts once
+	rows, seen = [], set()
+	for d in docs:
+		for r in d.get("deal_products") or []:
+			key = tuple(frappe.as_unicode(r.get(f) or "") for f in REQ_FIELDS)
+			if key not in seen:
+				seen.add(key)
+				rows.append({f: r.get(f) for f in REQ_FIELDS})
+	if rows:
+		_set_products(new, rows)
+	# everyone who owned or co-owned one of them shares the new deal
+	for u in _deal_people(docs):
+		if u != new.deal_owner and u in active:
+			new.append("co_owners", {"user": u})
+	# a CRM lead may be on the board once: the old deals let go of theirs before the new deal takes one
+	for n in old:
+		frappe.db.set_value(DT, n, "crm_lead", None, update_modified=False)
+	new.flags.in_merge = True
+	if not new.deal_owner:
+		# only Unassigned deals (CRM imports): the merged one stays Unassigned for a pipeline manager to assign
+		new.flags.allow_unassigned = True
+		new.flags.ignore_mandatory = True
+	new.insert(ignore_permissions=True)
+	if src["stage"].stage_changed_on:
+		frappe.db.set_value(DT, new.name, "stage_changed_on", src["stage"].stage_changed_on, update_modified=False)
+
+	link_fields = get_link_fields(DT)
+	for n in old:
+		# stage history of the old deals stays readable on the new one
+		frappe.db.sql("update `tabSales Pipeline Stage Log` set parent = %s where parent = %s and parenttype = %s", (new.name, n, DT))
+		# notes, emails, ToDos, files, versions, alerts and any other link follow the deal
+		update_link_field_values(link_fields, n, new.name, DT)
+		rename_dynamic_links(DT, n, new.name)
+		update_attachments(DT, n, new.name)
+		rename_versions(DT, n, new.name)
+		frappe.db.sql("update `tabNotification Log` set document_name = %s where document_type = %s and document_name = %s",
+			(new.name, DT, n))
+		frappe.db.sql("update `tabCommunication Link` set link_name = %s where link_doctype = %s and link_name = %s",
+			(new.name, DT, n))
+	for i, name in enumerate(frappe.get_all("Sales Pipeline Stage Log", filters={"parent": new.name, "parenttype": DT},
+			order_by="changed_on asc, creation asc", pluck="name"), start=1):
+		frappe.db.set_value("Sales Pipeline Stage Log", name, "idx", i, update_modified=False)
+	frappe.get_doc(DT, new.name).add_comment("Comment", _note_html(_("Merged from {0} by {1}").format(
+		", ".join("{0} ({1})".format(d.account, d.name) for d in docs), frappe.utils.get_fullname(frappe.session.user))))
+
+	for n in old:
+		frappe.delete_doc(DT, n, ignore_permissions=True, force=True, flags=frappe._dict(in_merge=True))
+	if frappe.flags.merge_fail_test:  # acceptance test: force an error after everything ran
+		frappe.throw("Forced merge failure (test)")
+
+	# CRM: the kept CRM lead opens the new deal; the others are no longer on the Deals board
+	loose = [c for c in crm_all if c != new.crm_lead]
+	if _crm_installed() and frappe.get_meta(CRM).has_field("sales_board_deal"):
+		if new.crm_lead:
+			frappe.db.set_value(CRM, new.crm_lead, "sales_board_deal", new.name, update_modified=False)
+		for c in loose:
+			if frappe.db.exists(ACC, {"crm_lead": c}):
+				frappe.db.set_value(CRM, c, "sales_board_deal", None, update_modified=False)
+			else:
+				clear_crm_sent(c)
+	warning = _("These CRM leads are no longer linked to a deal: {0}. Merge them in CRM too, or pull them again.").format(
+		", ".join(loose)) if loose else None
+	sales_ops.publish_board_update(new.name)
+	return {"name": new.name, "warning": warning}
+
+
+# ---------- delete (both boards) ----------
+
+
+def _can_delete(dt, doc):
+	return sales_ops.is_manager() or bool(frappe.has_permission(dt, "delete", doc=doc))
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_record(name, doctype=None, with_deals=0):
+	"""Delete a deal, or a lead (account) of the Leads board. A lead that still has deals is deleted only together
+	with them (with_deals=1). Deleted Documents keeps a copy of everything, so a System Manager can restore it."""
+	dt = _dt(doctype)
+	doc = frappe.get_doc(dt, name)
+	doc.check_permission("read")
+	if not _can_delete(dt, doc):
+		frappe.throw(_("Only the deal owner or a pipeline manager can delete this deal.") if dt == DT
+			else _("Only the relationship manager or a pipeline manager can delete this lead."), frappe.PermissionError)
+	deleted = []
+	if dt == ACC:
+		# every deal on the lead, also those this user cannot see
+		deals = frappe.get_all(DT, filters={"pipeline_account": name}, fields=["name", "account"], order_by="creation asc")
+		if deals and not cint(with_deals):
+			frappe.throw(_("{0} has {1} deal(s): {2}. Delete them too, or move them to another lead first.").format(
+				doc.account_name, len(deals), ", ".join(d.name for d in deals)))
+		not_mine = [d.name for d in deals if not _can_delete(DT, frappe.get_doc(DT, d.name))]
+		if not_mine:
+			frappe.throw(_("You cannot delete these deals of {0}: {1}. Only their owner or a pipeline manager can.").format(
+				doc.account_name, ", ".join(not_mine)), frappe.PermissionError)
+		for d in deals:
+			frappe.delete_doc(DT, d.name, ignore_permissions=True)
+			deleted.append(d.name)
+	frappe.delete_doc(dt, name, ignore_permissions=True)
+	deleted.append(name)
+	return {"deleted": deleted}

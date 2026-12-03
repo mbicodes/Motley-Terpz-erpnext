@@ -998,3 +998,18 @@ input[type="number"].sob-cell-in { min-width: 96px; font-variant-numeric: tabula
 	.sob-crm-table th:nth-child(5), .sob-crm-table td:nth-child(5), .sob-crm-table th:nth-child(6), .sob-crm-table td:nth-child(6) { display: none; }
 	.sob-nd-foot { flex-wrap: wrap; }
 }
+
+/* Owner and co-owners pop-up on a card (Leads and Deals) */
+.sob-pop.lg[data-kind="owners"] { width: 380px; }
+.sob-pop-owner { display: flex; flex-direction: column; gap: 6px; }
+.sob-pop .sob-block { padding: 0; margin: 0; background: none; box-shadow: none; }
+/* Merge leads dialog */
+.sob-merge-sum ul { margin: 4px 0 10px; padding-left: 18px; }
+.sob-merge-sum li { margin-bottom: 2px; }
+/* Rename from the sheet title; Delete in the sheet footer */
+.sob-d-head h2.sob-title-ed { display: inline-flex; align-items: center; gap: 8px; cursor: text; border-radius: 10px; margin-left: -6px; padding: 0 6px; }
+.sob-d-head h2.sob-title-ed:hover, .sob-d-head h2.sob-title-ed:focus-visible { background: var(--sob-hover, rgba(118, 118, 128, .1)); }
+.sob-title-edit { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.sob-title-edit .sob-title-input { font-size: 22px; line-height: 28px; font-weight: 600; height: auto; padding: 4px 8px; }
+.sob-btn.danger { color: var(--sob-bad-fg, #b42318); }
+.sob-btn.danger:hover { background: var(--sob-act-bg, rgba(180, 35, 24, .08)); }

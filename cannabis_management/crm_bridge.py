@@ -212,10 +212,12 @@ def send_to_sales_board(names):
 
 @frappe.whitelist()
 def sales_board_status(name):
-	"""The deal a CRM lead is on, for the Send / Open on Sales Board button."""
+	"""The deal a CRM lead is on (else its lead card on the Leads board), for the Send / Open on Sales Board button."""
 	frappe.has_permission(CRM, "read", name, throw=True)
 	deal = frappe.db.get_value(DEAL, {"crm_lead": name}, "name")
-	return {"deal": deal, "url": _deal_url(deal) if deal else None}
+	account = None if deal else frappe.db.get_value(sales_ops.ACCOUNT, {"crm_lead": name}, "name", order_by="creation asc")
+	url = _deal_url(deal) if deal else ("/app/sales-operation-board?board=lead&account={0}".format(account) if account else None)
+	return {"deal": deal, "account": account, "url": url}
 
 
 # ---------- duplicate hint ----------

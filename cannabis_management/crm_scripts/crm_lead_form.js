@@ -6,11 +6,12 @@ class CRMLead {
   async sobActions() {
     const ctx = { call: this.call, toast: this.toast, createDialog: this.createDialog, router: this.router }
     const st = await this.call(SOB + 'sales_board_status', { name: this.doc.name })
-    const board = st.deal
-      ? { label: __('Open on Sales Board'), icon: 'external-link', onClick: () => window.open(st.url, '_blank') }
-      : { label: __('Send to Sales Board'), icon: 'send', onClick: () => sobSend([this.doc.name], { ...ctx, done: () => this.sobActions() }) }
+    const open = { label: __('Open on Sales Board'), icon: 'external-link', onClick: () => window.open(st.url, '_blank') }
+    const send = { label: __('Send to Sales Board'), icon: 'send', onClick: () => sobSend([this.doc.name], { ...ctx, done: () => this.sobActions() }) }
+    // on the Leads board only (pulled as a lead card): open it there, or send it as a deal
+    const board = st.deal ? [open] : st.account ? [open, send] : [send]
     this.actions = [
-      board,
+      ...board,
       { group: __('Merge'), hideLabel: true, items: [{ label: __('Merge with…'), icon: 'git-merge', onClick: () => this.mergeWith(ctx) }] },
     ]
   }

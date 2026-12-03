@@ -75,6 +75,18 @@ def queue_account(name):
 	)
 
 
+def drop_events(name):
+	"""on_trash of a deal or lead: remove its events (and their Google entries) in the same transaction. An Event that
+	still points at the record blocks its delete (LinkExistsError)."""
+	if not name or not frappe.db.has_column(EVENT, KEY_FIELD):
+		return
+	google = _GoogleAccounts()
+	for ev in frappe.get_all(EVENT, filters={"reference_docname": name, KEY_FIELD: ("is", "set")},
+			fields=["name", "owner", "google_calendar_id", "google_calendar_event_id"]):
+		google.delete(ev)
+		frappe.delete_doc(EVENT, ev.name, ignore_permissions=True, force=True, delete_permanently=True)
+
+
 def queue_all():
 	if frappe.flags.in_install or frappe.flags.in_migrate or frappe.flags.in_test:
 		return
@@ -96,8 +108,16 @@ def _account_rows(accounts=None):
 	filters = {"next_step_due": ("is", "set")}
 	if accounts:
 		filters["name"] = ("in", accounts)
-	return frappe.get_all(sales_ops.ACCOUNT, filters=filters,
+	rows = frappe.get_all(sales_ops.ACCOUNT, filters=filters,
 		fields=["name", "account_name", "lead_status", "account_owner", "next_step_due", "contact_name", "phone", "email"])
+	co = {}
+	if rows:
+		for r in frappe.get_all(sales_ops.CO_OWNER, filters={"parenttype": sales_ops.ACCOUNT, "parent": ("in", [a.name for a in rows])},
+				fields=["parent", "user"], order_by="idx asc"):
+			co.setdefault(r.parent, []).append(r.user)
+	for a in rows:
+		a.co_owners = co.get(a.name, [])
+	return rows
 
 
 def _desired_account(a, s, cfg, enabled_users):
@@ -107,7 +127,8 @@ def _desired_account(a, s, cfg, enabled_users):
 	st = sales_ops.status_info(s, a.lead_status)
 	if st and st.is_closed:
 		return {}  # lost customer: nothing to follow up
-	users = [u for u in dict.fromkeys([a.account_owner] + list(cfg.watchers)) if u not in SKIP_USERS and u in enabled_users]
+	users = [u for u in dict.fromkeys([a.account_owner] + list(a.get("co_owners") or []) + list(cfg.watchers))
+		if u not in SKIP_USERS and u in enabled_users]
 	owner_name = sales_ops.owner_label(s, a.account_owner) if a.account_owner else _("Unassigned")
 	date = getdate(a.next_step_due)
 	link = get_url(f"/app/{sales_ops.BOARD_ROUTE}?account={a.name}")

@@ -288,11 +288,18 @@ def account_query_conditions(user=None):
 	user = user or frappe.session.user
 	if is_manager(user):
 		return ""
-	# the relationship manager, plus anyone working a deal on the account
+	# the relationship manager, the account's co-owners, plus anyone working a deal on the account
+	u = frappe.db.escape(user)
 	return (
-		"(`tab{acc}`.`account_owner` = {u} or exists (select 1 from `tab{dt}` spd"
-		" where spd.pipeline_account = `tab{acc}`.`name` and {deals}))"
-	).format(acc=ACCOUNT, dt=DEAL, u=frappe.db.escape(user), deals=_deal_access_sql(user))
+		"(`tab{acc}`.`account_owner` = {u} or exists (select 1 from `tab{co}` spaco"
+		" where spaco.parent = `tab{acc}`.`name` and spaco.parenttype = '{acc}' and spaco.user = {u})"
+		" or exists (select 1 from `tab{dt}` spd where spd.pipeline_account = `tab{acc}`.`name` and {deals}))"
+	).format(acc=ACCOUNT, co=CO_OWNER, dt=DEAL, u=u, deals=_deal_access_sql(user))
+
+
+def is_account_co_owner(name, user=None):
+	user = user or frappe.session.user
+	return bool(name) and bool(frappe.db.exists(CO_OWNER, {"parent": name, "parenttype": ACCOUNT, "user": user}))
 
 
 def works_account(name, user=None):
@@ -314,7 +321,7 @@ def account_has_permission(doc, ptype=None, user=None, debug=False):
 	owner = (frappe.db.get_value(ACCOUNT, doc.get("name"), "account_owner") if saved else doc.get("account_owner")) or ""
 	if ptype == "delete":
 		return None if owner == user else False
-	if owner == user or (saved and works_account(doc.get("name"), user)):
+	if owner == user or (saved and (is_account_co_owner(doc.get("name"), user) or works_account(doc.get("name"), user))):
 		return None
 	return False
 
@@ -675,9 +682,13 @@ def make_account(values, status=None):
 	doc.account_name = (values.get("account_name") or "").strip() or values.get("customer") or _("New account")
 	doc.lead_status = status or s.first_status
 	doc.account_owner = values.get("account_owner")
-	for f in ("customer", "lead", "contact_name", "phone", "email", "location_address", "license_number", "lead_source", "next_step_due"):
-		if values.get(f):
+	for f in ("customer", "lead", "contact_name", "phone", "email", "location_address", "license_number", "lead_source", "next_step_due",
+			"crm_lead", "relationship_notes"):
+		if values.get(f) and doc.meta.has_field(f):
 			doc.set(f, values[f])
+	for u in values.get("co_owners") or []:
+		if u and u != doc.account_owner and doc.meta.has_field("co_owners"):
+			doc.append("co_owners", {"user": u})
 	doc.flags.ignore_permissions = True
 	doc.insert()
 	return doc

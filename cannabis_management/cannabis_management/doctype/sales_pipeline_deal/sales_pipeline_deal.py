@@ -249,7 +249,7 @@ class SalesPipelineDeal(Document):
 		s = sales_ops.get_settings()
 		before = self.get_doc_before_save()
 		prev_owner = before.deal_owner if before else None
-		if self.deal_owner != prev_owner:
+		if self.deal_owner != prev_owner and not self.flags.in_merge:
 			if before:
 				self.add_comment("Info", _("Owner changed from {0} to {1}").format(
 					sales_ops.owner_label(s, prev_owner) if prev_owner else _("Unassigned"),
@@ -259,7 +259,7 @@ class SalesPipelineDeal(Document):
 					frappe.utils.get_fullname(frappe.session.user), self.account), deal=self.name)
 		prev_co = [r.user for r in (before.get("co_owners") or [])] if before else []
 		added = [u for u in self.co_owner_list() if u not in prev_co]
-		if added:
+		if added and not self.flags.in_merge:
 			sales_ops.notify(added, _("{0} added you as a co-owner on the deal {1}").format(
 				frappe.utils.get_fullname(frappe.session.user), self.account), deal=self.name)
 		if before and before.stage != self.stage and s.notify_managers_on_stage:
@@ -292,5 +292,6 @@ class SalesPipelineDeal(Document):
 		if self.crm_lead:
 			from cannabis_management.cannabis_management.page.sales_operation_board.sales_operation_board import clear_crm_sent
 			clear_crm_sent(self.crm_lead)
+		sales_ops_calendar.drop_events(self.name)
 		sales_ops.publish_board_update(self.name)
 		sales_ops_calendar.queue_deal(self.name)

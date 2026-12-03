@@ -8,12 +8,14 @@
   "account_name",
   "lead_status",
   "account_owner",
+  "co_owners",
   "next_step_due",
   "lead_source",
   "status_changed_on",
   "column_break_account",
   "customer",
   "lead",
+  "crm_lead",
   "contact_name",
   "phone",
   "email",
@@ -67,6 +69,13 @@
    "reqd": 1
   },
   {
+   "description": "Other people who share this account. They see and edit it like the relationship manager.",
+   "fieldname": "co_owners",
+   "fieldtype": "Table MultiSelect",
+   "label": "Co-owners",
+   "options": "Sales Pipeline Co Owner"
+  },
+  {
    "fieldname": "next_step_due",
    "fieldtype": "Date",
    "label": "Next Follow-up"
@@ -102,6 +111,17 @@
    "ignore_user_permissions": 1,
    "label": "Lead",
    "options": "Lead"
+  },
+  {
+   "description": "The Frappe CRM lead this account was pulled from.",
+   "fieldname": "crm_lead",
+   "fieldtype": "Link",
+   "ignore_user_permissions": 1,
+   "label": "CRM Lead",
+   "no_copy": 1,
+   "options": "CRM Lead",
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "fieldname": "contact_name",
@@ -182,7 +202,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-15 18:00:00.000000",
+ "modified": "2026-12-02 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Cannabis Management",
  "name": "Sales Pipeline Account",
