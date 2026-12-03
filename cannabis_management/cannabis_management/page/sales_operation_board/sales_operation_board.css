@@ -292,13 +292,15 @@
 .sob.stuck .sob-edge { opacity: 1; }
 
 /* ---------- Content: frosted panels and white cards ---------- */
-.sob-panel, .sob-col, .sob-table-wrap, .sob-cal, .sob-agenda {
-	-webkit-backdrop-filter: var(--sob-blur); backdrop-filter: var(--sob-blur);
+/* Speed: no backdrop blur on the content panels. They sit over a fixed, smooth gradient, so a 28px blur on every
+   column, KPI and table changed almost nothing on screen but was redrawn on every scroll frame. */
+.sob-panel, .sob-col, .sob-table-wrap, .sob-cal, .sob-agenda, .sob-kpi {
+	-webkit-backdrop-filter: none; backdrop-filter: none;
 }
 /* KPIs: iOS widgets */
 .sob-kpis { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 12px; align-items: stretch; }
 .sob-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.sob-kpi { background: var(--sob-material); -webkit-backdrop-filter: var(--sob-blur); backdrop-filter: var(--sob-blur); border-radius: 20px; padding: 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; box-shadow: var(--sob-shadow-panel), inset 0 0 0 1px rgba(255, 255, 255, .35); }
+.sob-kpi { background: var(--sob-material); border-radius: 20px; padding: 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; box-shadow: var(--sob-shadow-panel), inset 0 0 0 1px rgba(255, 255, 255, .35); }
 [data-theme="dark"] .sob-kpi { box-shadow: var(--sob-shadow-panel), inset 0 0 0 1px rgba(255, 255, 255, .06); }
 .sob-kpi-label { font-size: 13px; font-weight: 600; color: var(--sob-muted); }
 .sob-kpi-value { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; font-size: clamp(20px, 1.6vw, 24px); line-height: 30px; font-weight: 600; letter-spacing: -.01em; color: var(--sob-ink); font-variant-numeric: normal; white-space: normal; overflow-wrap: anywhere; }
@@ -780,7 +782,7 @@ textarea.sob-ed-input { height: auto; padding: 6px 10px; resize: vertical; }
 
 
 /* ---------- KPI strip: hero figure with the pipeline bar, then compact stats ---------- */
-.sob-hero { grid-row: span 1; background: var(--sob-material); -webkit-backdrop-filter: var(--sob-blur); backdrop-filter: var(--sob-blur); border-radius: 20px; padding: 16px 20px; display: flex; flex-direction: column; gap: 4px; min-width: 0; box-shadow: var(--sob-shadow-panel), inset 0 0 0 1px rgba(255, 255, 255, .35); }
+.sob-hero { grid-row: span 1; background: var(--sob-material); border-radius: 20px; padding: 16px 20px; display: flex; flex-direction: column; gap: 4px; min-width: 0; box-shadow: var(--sob-shadow-panel), inset 0 0 0 1px rgba(255, 255, 255, .35); }
 [data-theme="dark"] .sob-hero { box-shadow: var(--sob-shadow-panel), inset 0 0 0 1px rgba(255, 255, 255, .06); }
 .sob-hero-figs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 24px; }
 .sob-hero-fig { display: flex; flex-direction: column; min-width: 0; }

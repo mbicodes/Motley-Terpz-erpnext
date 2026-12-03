@@ -134,9 +134,7 @@ def _buyer_titles(deals):
 	if customers:
 		for r in frappe.get_all("Customer", filters={"name": ("in", customers)}, fields=["name", "customer_name"]):
 			cust_t[r.name] = r.customer_name or r.name
-	emails = {}
-	for c in customers:
-		emails[c] = sales_ops.customer_email(c)
+	emails = sales_ops.customer_emails(customers)
 	for d in deals:
 		d.lead_title = lead_t.get(d.get("lead"), d.get("lead")) if d.get("lead") else None
 		d.customer_title = cust_t.get(d.get("customer"), d.get("customer")) if d.get("customer") else None

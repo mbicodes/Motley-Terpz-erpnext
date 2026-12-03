@@ -475,6 +475,32 @@ def customer_email(customer):
 	return customer_buyer_info(customer).get("email") if customer else None
 
 
+def customer_emails(customers):
+	"""customer_email for many Customers in three queries (the board asks for every linked Customer at once):
+	the primary contact's email (or the newest linked Contact, primary first), else the Customer's own email."""
+	customers = list({c for c in customers or [] if c})
+	if not customers:
+		return {}
+	rows = frappe.get_all("Customer", filters={"name": ("in", customers)},
+		fields=["name", "customer_primary_contact", "email_id"])
+	contact_of = {r.name: r.customer_primary_contact for r in rows if r.customer_primary_contact}
+	missing = [r.name for r in rows if not r.customer_primary_contact]
+	if missing:
+		for link_name, contact in frappe.db.sql(
+			"""select dl.link_name, d.name from `tabContact` d
+			join `tabDynamic Link` dl on dl.parent = d.name and dl.parenttype = 'Contact'
+				and dl.link_doctype = 'Customer' and dl.link_name in %(c)s
+			order by d.is_primary_contact desc, d.modified desc""",
+			{"c": missing},
+		):
+			contact_of.setdefault(link_name, contact)
+	contact_email = {}
+	if contact_of:
+		for r in frappe.get_all("Contact", filters={"name": ("in", list(set(contact_of.values())))}, fields=["name", "email_id"]):
+			contact_email[r.name] = r.email_id
+	return {r.name: contact_email.get(contact_of.get(r.name)) or r.email_id or None for r in rows}
+
+
 # ---------- stock and attention flags ----------
 
 

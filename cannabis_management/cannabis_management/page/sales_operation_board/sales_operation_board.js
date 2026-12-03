@@ -115,10 +115,14 @@
 				if (now !== last) { last = now; build(); }
 			}).observe(el);
 		}
+		// Speed: at most one tone check every 150 ms while scrolling (it hit-tests 7 points per capsule), and none
+		// while the board is not the page on screen.
 		function adapt(els) {
-			let queued = false;
+			let timer = 0, last = 0;
 			const run = () => {
-				queued = false;
+				timer = 0;
+				last = performance.now();
+				if (frappe.get_route_str && frappe.get_route_str() !== ROUTE) return;
 				for (const el of els) {
 					const r = el.getBoundingClientRect();
 					if (!r.width) continue;
@@ -133,7 +137,10 @@
 					if (tones.size) el.dataset.on = tones.size > 1 || tones.has('mixed') ? 'mixed' : [...tones][0];
 				}
 			};
-			const queue = () => { if (!queued) { queued = true; requestAnimationFrame(run); } };
+			const queue = () => {
+				if (timer) return;
+				timer = setTimeout(() => requestAnimationFrame(run), Math.max(0, 150 - (performance.now() - last)));
+			};
 			addEventListener('scroll', queue, { passive: true, capture: true });
 			addEventListener('resize', queue, { passive: true });
 			run();
@@ -349,8 +356,9 @@
 			this.apply_tones();
 			const bar = this.$root.find('.sob-bar').get(0);
 			// refraction needs a settled size, so wait for the brand fonts
+			// Speed: no SVG edge refraction (LG.refract) on the capsules. A displacement-map backdrop filter is redrawn on
+			// every scroll frame and made the whole board lag; the capsules keep the plain CSS blur from .lg.
 			const go = () => {
-				bar.querySelectorAll('[data-lg-refract]').forEach(el => LG.refract(el));
 				this._adapt = LG.adapt([...bar.querySelectorAll('[data-lg-adapt]')]);
 			};
 			(document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()).then(go);
@@ -369,9 +377,10 @@
 			const head = $(this.wrapper).find('.page-head').get(0) || document.querySelector('.navbar');
 			const stick = head ? Math.max(0, Math.round(head.getBoundingClientRect().bottom)) : 0;
 			const r = root.getBoundingClientRect();
-			root.style.setProperty('--sob-stick', stick + 'px');
-			root.style.setProperty('--sob-edge-left', Math.round(r.left) + 'px');
-			root.style.setProperty('--sob-edge-width', Math.round(r.width) + 'px');
+			// set the variables only when they change: writing them on the root restyles every card, on every scroll frame
+			const vars = { '--sob-stick': stick + 'px', '--sob-edge-left': Math.round(r.left) + 'px', '--sob-edge-width': Math.round(r.width) + 'px' };
+			const had = this._bar_vars || (this._bar_vars = {});
+			Object.keys(vars).forEach(k => { if (had[k] !== vars[k]) { root.style.setProperty(k, vars[k]); had[k] = vars[k]; } });
 			const bar = this.$root.find('.sob-bar').get(0);
 			this.$root.toggleClass('stuck', !!bar && r.top < stick - 4 && bar.getBoundingClientRect().top <= stick + 1);
 		}
