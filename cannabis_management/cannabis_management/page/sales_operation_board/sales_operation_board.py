@@ -20,10 +20,11 @@ FIELDS = [
 	"timeline", "status_detail", "samples", "copack", "hardware", "size_per_strain", "strain_profiles",
 	"buyer_notes", "deal_notes", "next_steps", "fulfillment_notes", "ops_notes", "payment_terms",
 	"lead_source", "lost_reason", "creation", "modified", "modified_by",
+	"party_type", "supplier", "request_for_quotation", "purchase_order",
 ]
 
 # Fields the page may change directly (drag and drop, inline edit, panel selectors, requirement prompts).
-BUYER_FIELDS = {"account", "contact_name", "phone", "email", "location_address", "license_number", "customer", "lead", "pipeline_account"}
+BUYER_FIELDS = {"account", "contact_name", "phone", "email", "location_address", "license_number", "customer", "lead", "pipeline_account", "supplier"}
 PRODUCT_FIELDS = {"product_line", "tier", "total_grams", "price_per_gram", "deal_products", "value_override"}
 NOTE_FIELDS = {"buyer_notes", "deal_notes", "next_steps", "fulfillment_notes", "ops_notes"}
 # deal details filled in from the List view
@@ -37,7 +38,7 @@ EDITABLE = {
 # New Deal dialog
 CREATE_FIELDS = {
 	"account", "pipeline_account", "customer", "stage", "deal_owner", "co_owners", "priority", "next_step_due",
-	"product_line", "tier", "total_grams", "price_per_gram", "value_override", "deal_products",
+	"product_line", "tier", "total_grams", "price_per_gram", "value_override", "deal_products", "party_type", "supplier",
 }
 REQ_FIELDS = ("product_line", "tier", "total_grams", "price_per_gram", "details")
 
@@ -46,12 +47,14 @@ ACC_FIELDS = [
 	"name", "account_name", "lead_status", "account_owner", "next_step_due", "lead_source", "status_changed_on",
 	"customer", "lead", "crm_lead", "contact_name", "phone", "email", "location_address", "license_number",
 	"weekly_volume", "monthly_demand", "monthly_potential", "relationship_notes", "creation", "modified", "modified_by",
+	"party_type", "supplier", "vendor_type",
 ]
 ACC_EDITABLE = {
 	"account_name", "lead_status", "account_owner", "co_owners", "next_step_due", "lead_source", "customer", "lead",
 	"contact_name", "phone", "email", "location_address", "license_number", "relationship_notes", "volume",
+	"supplier", "vendor_type",
 }
-ACC_CREATE = ACC_EDITABLE - {"lead"}
+ACC_CREATE = (ACC_EDITABLE - {"lead"}) | {"party_type"}
 VOL_FIELDS = ("product_line", "tier", "activity", "weekly_volume", "wants_qty", "wants_per", "uom", "price", "notes")
 VOL_NUM = ("weekly_volume", "wants_qty", "price")
 VOL_LABELS = {
@@ -112,6 +115,7 @@ def _settings_payload(s):
 		"line_units": s.line_units,
 		"line_groups": s.line_groups,
 		"lists": s.lists,
+		"side": s.side,
 		"hide_closed_after_days": s.hide_closed_after_days,
 		# CC pre-filled in the deal Email button (Settings "CC on Pipeline Emails", minus No Email owners)
 		"email_cc": sales_ops.email_cc_for(None, s),
@@ -251,29 +255,51 @@ def _check_product(values, doc):
 
 
 @frappe.whitelist()
-def get_form_settings():
+def get_form_settings(side=None):
 	frappe.has_permission(DT, "read", throw=True)
-	s = sales_ops.get_settings()
-	return {"stages": s.stages, "first_stage": s.first_stage}
+	s = sales_ops.get_settings(side)
+	return {"stages": s.stages, "first_stage": s.first_stage, "lead_statuses": s.lead_statuses}
+
+
+def _side_for(side):
+	"""The side asked for if the user may see it, else the other one they may see."""
+	side = sales_ops.side_of(side)
+	if sales_ops.can_see_side(side):
+		return side
+	other = "Customer" if side == "Vendor" else "Vendor"
+	if sales_ops.can_see_side(other):
+		return other
+	frappe.throw(_("You do not have access to the Sales Operation Board."), frappe.PermissionError)
 
 
 @frappe.whitelist()
-def get_board():
+def get_board(side=None):
 	frappe.has_permission(DT, "read", throw=True)
-	s = sales_ops.get_settings()
+	side = _side_for(side)
+	vendor = side == "Vendor"
+	s = sales_ops.get_settings(side)
 	if not s.stages:
-		frappe.throw(_("Set up stages in Sales Pipeline Settings first."))
+		frappe.throw(_("Set up stages in Sales Pipeline Settings first.") if not vendor else
+			_("Set up the Vendor stages and statuses in Sales Pipeline Settings (Side = Vendor) first."))
 	today = getdate(nowdate())
 	stock = sales_ops.stock_map(s)
-	deals = frappe.get_list(DT, fields=FIELDS, order_by="creation asc", limit_page_length=0)
+	deals = frappe.get_list(DT, fields=FIELDS, filters={"party_type": side}, order_by="creation asc", limit_page_length=0)
 	_products(deals)
 	for d in deals:
 		sales_ops.enrich(d, s, today, stock)
+		if vendor:
+			for r in d.deal_products or []:
+				r.stock_status = sales_ops.stock_label(s, r.product_line, sales_ops.stock_for(stock, r.product_line, r.tier)) \
+					if sales_ops.stock_for(stock, r.product_line, r.tier) else ""
 	_buyer_titles(deals)
 	_co_owners(deals)
-	accounts = _accounts(s, today, deals)
+	accounts = _accounts(s, today, deals, side)
 	user = frappe.session.user
 	return {
+		"side": side,
+		"can_customer": sales_ops.can_see_side("Customer"),
+		"can_vendor": sales_ops.can_see_side("Vendor"),
+		"vendor": _vendor_extras(accounts, today) if vendor else None,
 		"today": str(today),
 		"user": user,
 		"is_manager": sales_ops.is_manager(user),
@@ -291,8 +317,14 @@ def get_board():
 		"can_settings": sales_ops.is_manager(user) and bool(frappe.has_permission(sales_ops.SETTINGS, "write")),
 		# sellable grams per "Product Line|Tier", for the stock check while typing in the New Deal dialog
 		"stock": {k: v.grams for k, v in stock.items()},
-		"can_import_crm": bool(frappe.has_permission(DT, "create")) and _crm_installed(),
-		"can_import_crm_lead": bool(frappe.has_permission(ACC, "create")) and _crm_installed(),
+		# Vendors side stock badge: on hand and the reorder level ("Low" below it)
+		"stock_on_hand": {k: {"on_hand": v.on_hand, "reorder_level": v.reorder_level} for k, v in stock.items()} if vendor else None,
+		# Frappe CRM holds customers only
+		"can_import_crm": not vendor and bool(frappe.has_permission(DT, "create")) and _crm_installed(),
+		"can_import_crm_lead": not vendor and bool(frappe.has_permission(ACC, "create")) and _crm_installed(),
+		"can_create_supplier": bool(frappe.has_permission("Supplier", "create")),
+		"can_rfq": bool(frappe.has_permission("Request for Quotation", "create")),
+		"can_po": bool(frappe.has_permission("Purchase Order", "create")),
 		# Merge on the Leads board: pipeline managers merge any accounts, relationship managers their own
 		"can_merge_accounts": bool(frappe.has_permission(ACC, "create")) and (sales_ops.is_manager(user) or bool(frappe.has_permission(ACC, "delete"))),
 		"can_merge_deals": bool(frappe.has_permission(DT, "create")) and (sales_ops.is_manager(user) or bool(frappe.has_permission(DT, "delete"))),
@@ -366,19 +398,21 @@ def _account_name_for(values):
 		return frappe.db.get_value(ACC, values["pipeline_account"], "account_name") or ""
 	if values.get("customer"):
 		return frappe.db.get_value("Customer", values["customer"], "customer_name") or values["customer"]
+	if values.get("supplier"):
+		return frappe.db.get_value("Supplier", values["supplier"], "supplier_name") or values["supplier"]
 	return ""
 
 
-def open_deal_for(account):
-	"""An open deal with the same Account (case- and space-insensitive), any owner."""
+def open_deal_for(account, side=None):
+	"""An open deal with the same Account (case- and space-insensitive), any owner, on the same side of the board."""
 	key = _norm(account)
 	if not key:
 		return None
-	s = sales_ops.get_settings()
+	s = sales_ops.get_settings(side)
 	open_stages = [x.name for x in s.stages if x.board == "Deal" and not x.is_closed]
 	if not open_stages:
 		return None
-	rows = frappe.get_all(DT, filters={"stage": ("in", open_stages)}, fields=["name", "account", "stage", "deal_owner"],
+	rows = frappe.get_all(DT, filters={"stage": ("in", open_stages), "party_type": s.side}, fields=["name", "account", "stage", "deal_owner"],
 		order_by="creation asc", limit_page_length=0)
 	hit = next((r for r in rows if _norm(r.account) == key), None)
 	if not hit:
@@ -411,14 +445,23 @@ def create_deal(values):
 	co = values.pop("co_owners", None)
 	reqs = values.pop("deal_products", None)
 	values = _clean(values)
-	if not values.get("account") and not values.get("customer") and not values.get("pipeline_account"):
+	values["party_type"] = side = sales_ops.side_of(values.get("party_type"))
+	if not sales_ops.can_see_side(side):
+		frappe.throw(_("You do not have access to the {0} side of the board.").format(_(side)), frappe.PermissionError)
+	if side == "Vendor":
+		values.pop("customer", None)
+	else:
+		values.pop("supplier", None)
+	if not values.get("account") and not values.get("customer") and not values.get("supplier") and not values.get("pipeline_account"):
 		frappe.throw(_("Please choose the account, or enter a new account name."))
 	if values.get("pipeline_account"):
 		frappe.has_permission(ACC, "read", doc=values["pipeline_account"], throw=True)
 	if values.get("customer"):
 		frappe.has_permission("Customer", "read", doc=values["customer"], throw=True)
+	if values.get("supplier"):
+		frappe.has_permission("Supplier", "read", doc=values["supplier"], throw=True)
 	if not allow_duplicate:
-		dup = open_deal_for(_account_name_for(values))
+		dup = open_deal_for(_account_name_for(values), side)
 		if dup:
 			return {"duplicate": dup}
 	doc = frappe.new_doc(DT)
@@ -865,6 +908,8 @@ def get_buyer_history(name, doctype=None):
 	Anyone who can open the record sees its buyer's history; invoice links show only to users who can read invoices."""
 	doc = frappe.get_doc(_dt(doctype), name)
 	doc.check_permission("read")
+	if doc.get("party_type") == "Vendor":
+		return _supply_history(doc)
 	customer = _history_customer(doc)
 	out = {
 		"name": name, "customer": customer, "customer_title": None, "via_lead": bool(customer and not doc.customer),
@@ -927,12 +972,228 @@ def get_buyer_history(name, doctype=None):
 	return out
 
 
+def _supply_history(doc):
+	"""Vendor tab: the Supplier's submitted Purchase Invoices and Purchase Receipts, newest first, with their items."""
+	supplier = doc.get("supplier")
+	out = {
+		"name": doc.name, "vendor": True, "supplier": supplier, "supplier_title": None, "customer": None,
+		"can_open": bool(frappe.has_permission("Purchase Invoice", "read")),
+		"can_open_receipt": bool(frappe.has_permission("Purchase Receipt", "read")),
+		"invoices": [], "receipts": [], "by_line": [], "totals": {},
+	}
+	if not supplier:
+		return out
+	out["supplier_title"] = frappe.db.get_value("Supplier", supplier, "supplier_name") or supplier
+	# the drawer's history renderer reads customer / customer_title as "the party"
+	out["customer"], out["customer_title"] = supplier, out["supplier_title"]
+	s = sales_ops.get_settings("Vendor")
+	line_of = {}
+	for r in s.product_lines:
+		for g in r.item_groups:
+			line_of.setdefault(g, r.product_line)
+	by_line = {}
+
+	def load(dt, item_dt, extra):
+		docs = frappe.get_all(dt, filters={"supplier": supplier, "docstatus": 1},
+			fields=["name", "posting_date", "company", "base_grand_total", "status", "is_return"] + extra,
+			order_by="posting_date desc, creation desc", limit_page_length=0)
+		if not docs:
+			return []
+		items = frappe.get_all(item_dt, filters={"parenttype": dt, "parent": ("in", [d.name for d in docs])},
+			fields=["parent", "item_code", "item_name", "item_group", "qty", "uom", "stock_qty", "stock_uom", "rate", "base_net_amount"],
+			order_by="idx asc", limit_page_length=0)
+		by_doc = {}
+		for it in items:
+			by_doc.setdefault(it.parent, []).append({"item_name": it.item_name or it.item_code, "qty": flt(it.qty), "uom": it.uom,
+				"rate": flt(it.rate), "amount": flt(it.base_net_amount)})
+			if dt == "Purchase Invoice":
+				label = line_of.get(it.item_group) or it.item_group or _("Other")
+				row = by_line.setdefault(label, {"label": label, "grams": 0.0, "units": 0.0, "amount": 0.0})
+				per = GRAMS_PER.get(it.stock_uom)
+				if per:
+					row["grams"] += flt(it.stock_qty) * per
+				else:
+					row["units"] += flt(it.stock_qty)
+				row["amount"] += flt(it.base_net_amount)
+		return [{
+			"name": d.name, "date": str(d.posting_date), "company": d.company, "amount": flt(d.base_grand_total),
+			"outstanding": flt(d.get("outstanding_amount")), "status": d.status, "is_return": cint(d.is_return),
+			"due": str(d.due_date) if d.get("due_date") else None, "items": by_doc.get(d.name, []),
+		} for d in docs]
+
+	out["invoices"] = load("Purchase Invoice", "Purchase Invoice Item", ["due_date", "outstanding_amount"])
+	out["receipts"] = load("Purchase Receipt", "Purchase Receipt Item", [])
+	buys = [i for i in out["invoices"] if not i["is_return"]]
+	out["by_line"] = sorted(by_line.values(), key=lambda r: -r["amount"])
+	out["totals"] = {
+		"billed": sum(i["amount"] for i in out["invoices"]),
+		"outstanding": sum(i["outstanding"] for i in out["invoices"]),
+		"count": len(buys),
+		"returns": len(out["invoices"]) - len(buys),
+		"receipts": len(out["receipts"]),
+		"first": buys[-1]["date"] if buys else None,
+		"last": buys[0]["date"] if buys else None,
+		"companies": len({i["company"] for i in out["invoices"]}),
+	}
+	return out
+
+
+def _vendor_deal(name):
+	doc = frappe.get_doc(DT, name)
+	doc.check_permission("write")
+	if doc.party_type != "Vendor":
+		frappe.throw(_("{0} is not a purchase deal.").format(name))
+	return doc
+
+
+def _purchase_lines(doc, s):
+	"""(item, qty, rate) per supply row: item from Product Line + Tier (Settings Quotation Item), lb lines in lb."""
+	rows, missing = [], []
+	for line in sales_ops.deal_lines(frappe._dict(doc.as_dict())):
+		row = sales_ops.product_row(s, line.product_line, line.tier)
+		label = " ".join(x for x in (line.product_line, line.tier) if x)
+		if not (row and row.quotation_item):
+			missing.append(label)
+			continue
+		if not flt(line.total_grams):
+			continue
+		per = sales_ops.UNIT_GRAMS["lb"] if sales_ops.line_unit(s, line.product_line) == "lb" else 1.0
+		rows.append(frappe._dict(item_code=row.quotation_item, qty=flt(line.total_grams) / per, rate=flt(line.price_per_gram) * per,
+			warehouse=_warehouse(s, row)))
+	if missing:
+		frappe.throw(_("Set an item (Quotation Item) for {0} in Sales Pipeline Settings > Product Lines first.").format(", ".join(missing)))
+	if not rows:
+		frappe.throw(_("Add the supply rows (product line, quantity and price) to this deal first."))
+	return rows
+
+
+def _warehouse(s, row):
+	"""Where the goods arrive: the product line's first warehouse in Settings, else Stock Settings' default warehouse,
+	else the item's default warehouse for the company."""
+	company = _company(s)
+	for wh in row.warehouses or []:
+		if frappe.db.get_value("Warehouse", wh, "company") == company:
+			return wh
+	wh = frappe.db.get_single_value("Stock Settings", "default_warehouse")
+	if wh and frappe.db.get_value("Warehouse", wh, "company") == company:
+		return wh
+	return frappe.db.get_value("Item Default", {"parent": row.quotation_item, "company": company}, "default_warehouse") or \
+		frappe.db.get_value("Warehouse", {"company": company, "is_group": 0, "disabled": 0}, "name", order_by="creation asc")
+
+
+def _company(s):
+	return s.stock_company or frappe.defaults.get_user_default("Company") or frappe.db.get_single_value("Global Defaults", "default_company")
+
+
+@frappe.whitelist(methods=["POST"])
+def create_supplier(name):
+	"""Vendor card without a Supplier: make one from the card (name, contact, email, phone, address, vendor type as
+	Supplier Group) and link it to the card and its purchase deals."""
+	acc = frappe.get_doc(ACC, name)
+	acc.check_permission("write")
+	if acc.party_type != "Vendor":
+		frappe.throw(_("{0} is not a vendor.").format(acc.account_name))
+	if acc.supplier:
+		return acc.supplier
+	frappe.has_permission("Supplier", "create", throw=True)
+	group = acc.vendor_type if acc.vendor_type and frappe.db.exists("Supplier Group", acc.vendor_type) else None
+	if acc.vendor_type and not group and frappe.has_permission("Supplier Group", "create"):
+		parent = frappe.db.get_value("Supplier Group", {"is_group": 1, "parent_supplier_group": ("in", ["", None])}, "name")
+		g = frappe.get_doc({"doctype": "Supplier Group", "supplier_group_name": acc.vendor_type, "parent_supplier_group": parent})
+		g.insert()
+		group = g.name
+	sup = frappe.new_doc("Supplier")
+	sup.supplier_name = acc.account_name
+	sup.supplier_type = "Company"
+	if group:
+		sup.supplier_group = group
+	sup.insert()
+	if acc.contact_name or acc.email or acc.phone:
+		first, _sp, last = (acc.contact_name or acc.account_name).partition(" ")
+		c = frappe.get_doc({"doctype": "Contact", "first_name": first, "last_name": last or None,
+			"links": [{"link_doctype": "Supplier", "link_name": sup.name}]})
+		if acc.email:
+			c.append("email_ids", {"email_id": acc.email, "is_primary": 1})
+		if acc.phone:
+			c.append("phone_nos", {"phone": acc.phone, "is_primary_mobile_no": 1})
+		c.insert(ignore_permissions=True)
+		frappe.db.set_value("Supplier", sup.name, "supplier_primary_contact", c.name)
+	if (acc.location_address or "").strip():
+		lines = [x.strip() for x in acc.location_address.splitlines() if x.strip()]
+		a = frappe.get_doc({"doctype": "Address", "address_title": acc.account_name, "address_type": "Billing",
+			"address_line1": lines[0][:140], "address_line2": ", ".join(lines[1:])[:140] or None, "city": "-",
+			"links": [{"link_doctype": "Supplier", "link_name": sup.name}]})
+		a.insert(ignore_permissions=True)
+		frappe.db.set_value("Supplier", sup.name, "supplier_primary_address", a.name)
+	acc.supplier = sup.name
+	acc.save()
+	return sup.name
+
+
+@frappe.whitelist(methods=["POST"])
+def request_quotation(name):
+	"""Draft Request for Quotation for the deal's supply rows and Supplier; linked to the deal."""
+	doc = _vendor_deal(name)
+	frappe.has_permission("Request for Quotation", "create", throw=True)
+	if not doc.supplier:
+		frappe.throw(_("Link a Supplier first (Create Supplier on the vendor card)."))
+	s = sales_ops.get_settings("Vendor")
+	rfq = frappe.new_doc("Request for Quotation")
+	rfq.company = _company(s)
+	rfq.transaction_date = nowdate()
+	rfq.message_for_supplier = _("Please send your quotation for the items below.")
+	rfq.append("suppliers", {"supplier": doc.supplier})
+	for r in _purchase_lines(doc, s):
+		uom = frappe.db.get_value("Item", r.item_code, "stock_uom")
+		rfq.append("items", {"item_code": r.item_code, "qty": r.qty, "schedule_date": nowdate(), "uom": uom,
+			"stock_uom": uom, "conversion_factor": 1, "warehouse": r.warehouse})
+	rfq.flags.ignore_mandatory = True
+	rfq.insert()
+	doc.db_set("request_for_quotation", rfq.name)
+	doc.add_comment("Info", _("Request for Quotation {0} created").format(rfq.name))
+	sales_ops.publish_board_update(doc.name)
+	return rfq.name
+
+
+@frappe.whitelist(methods=["POST"])
+def create_purchase_order(name):
+	"""Draft Purchase Order from a PO Ready deal (item from product line + tier mapping, qty, rate); linked to the deal."""
+	doc = _vendor_deal(name)
+	frappe.has_permission("Purchase Order", "create", throw=True)
+	if doc.purchase_order and frappe.db.exists("Purchase Order", {"name": doc.purchase_order, "docstatus": ("<", 2)}):
+		return doc.purchase_order
+	if not doc.supplier:
+		frappe.throw(_("Link a Supplier first (Create Supplier on the vendor card)."))
+	s = sales_ops.get_settings("Vendor")
+	st = sales_ops.stage_info(s, doc.stage)
+	# PO Ready = the last open purchase stage in Settings
+	ready = next((x for x in reversed(s.stages) if not x.is_closed), None)
+	if ready and st and not st.is_closed and st.sort_order < ready.sort_order:
+		frappe.throw(_("Move the deal to {0} before creating the Purchase Order.").format(ready.name))
+	po = frappe.new_doc("Purchase Order")
+	po.supplier = doc.supplier
+	po.company = _company(s)
+	po.transaction_date = nowdate()
+	po.schedule_date = doc.expected_close or doc.delivery_pickup or nowdate()
+	for r in _purchase_lines(doc, s):
+		po.append("items", {"item_code": r.item_code, "qty": r.qty, "rate": r.rate, "schedule_date": po.schedule_date,
+			"warehouse": r.warehouse})
+	po.run_method("set_missing_values")
+	po.insert()
+	doc.db_set("purchase_order", po.name)
+	doc.add_comment("Info", _("Purchase Order {0} created").format(po.name))
+	sales_ops.publish_board_update(doc.name)
+	return po.name
+
+
 @frappe.whitelist()
 def make_quotation(name):
 	"""Unsaved Quotation for the deal's Customer: item from Product Line + Tier, qty = grams, rate = price per gram."""
 	doc = frappe.get_doc(DT, name)
 	doc.check_permission("read")
 	frappe.has_permission("Quotation", "create", throw=True)
+	if doc.party_type == "Vendor":
+		frappe.throw(_("A purchase deal uses Request Quotation and Create Purchase Order instead."))
 	if not doc.customer:
 		frappe.throw(_("Link a Customer to this deal before creating a Quotation."))
 	s = sales_ops.get_settings()
@@ -1022,18 +1283,62 @@ def _volumes(accounts):
 		a.volume = by.get(a.name, [])
 
 
-def _accounts(s, today, deals):
+def _accounts(s, today, deals, side="Customer"):
 	"""Accounts the user may see, with lead status, volume rows, totals of their deals and attention flags."""
 	if not frappe.has_permission(ACC, "read"):
 		return []
-	rows = frappe.get_list(ACC, fields=ACC_FIELDS, order_by="creation asc", limit_page_length=0)
+	rows = frappe.get_list(ACC, fields=ACC_FIELDS, filters={"party_type": side}, order_by="creation asc", limit_page_length=0)
 	_volumes(rows)
 	_co_owners(rows, ACC)
 	stats = sales_ops.deal_stats(deals)
 	for a in rows:
 		sales_ops.enrich_account(a, s, today, stats)
 	_buyer_titles(rows)
+	if side == "Vendor":
+		_vendor_accounts(rows, today)
 	return rows
+
+
+DOC_EXPIRY_DAYS = 30
+
+
+def _vendor_accounts(rows, today):
+	"""Compliance docs (a red Doc expiring flag within 30 days, counted in Needs attention) and the last purchase date."""
+	names = [a.name for a in rows]
+	docs = {}
+	if names:
+		for r in frappe.get_all("Sales Pipeline Compliance Doc", filters={"parenttype": ACC, "parent": ("in", names)},
+				fields=["name", "parent", "document_type", "file", "expiry_date", "notes"], order_by="idx asc"):
+			docs.setdefault(r.parent, []).append(r)
+	suppliers = list({a.supplier for a in rows if a.supplier})
+	last = {}
+	if suppliers:
+		for r in frappe.db.sql("""select supplier, max(posting_date) d from `tabPurchase Invoice`
+				where docstatus = 1 and supplier in %(s)s group by supplier""", {"s": tuple(suppliers)}, as_dict=True):
+			last[r.supplier] = r.d
+		for r in frappe.db.sql("""select supplier, max(posting_date) d from `tabPurchase Receipt`
+				where docstatus = 1 and supplier in %(s)s group by supplier""", {"s": tuple(suppliers)}, as_dict=True):
+			if not last.get(r.supplier) or r.d > last[r.supplier]:
+				last[r.supplier] = r.d
+	for a in rows:
+		a.compliance_docs = docs.get(a.name, [])
+		expiring = [d for d in a.compliance_docs if d.expiry_date and (getdate(d.expiry_date) - today).days <= DOC_EXPIRY_DAYS]
+		a.doc_expiring = [{"document_type": d.document_type, "expiry_date": str(d.expiry_date)} for d in expiring]
+		a.last_purchase = str(last[a.supplier]) if a.supplier and last.get(a.supplier) else None
+		if expiring:
+			first = min(getdate(d.expiry_date) for d in expiring)
+			label = _("Doc expired") if first < today else _("Doc expiring")
+			a.flags = (a.flags or []) + [{"key": "doc_expiring", "label": label, "kind": "action"}]
+			a.attention = True
+
+
+def _vendor_extras(accounts, today):
+	"""Vendors side KPI: spend this month = submitted Purchase Invoices of this month (net of returns)."""
+	start = today.replace(day=1)
+	spend = frappe.db.sql("""select ifnull(sum(base_grand_total), 0) from `tabPurchase Invoice`
+		where docstatus = 1 and posting_date between %s and %s""", (start, today))[0][0] \
+		if frappe.has_permission("Purchase Invoice", "read") else None
+	return {"spend_month": flt(spend) if spend is not None else None, "month_start": str(start)}
 
 
 def _set_volume(doc, rows):
@@ -1110,6 +1415,24 @@ def create_account(values):
 	co = values.pop("co_owners", None)
 	values = {k: (v.strip() if isinstance(v, str) else v) for k, v in values.items()}
 	values = {k: v for k, v in values.items() if v not in ("", None)}
+	values["party_type"] = side = sales_ops.side_of(values.get("party_type"))
+	if not sales_ops.can_see_side(side):
+		frappe.throw(_("You do not have access to the {0} side of the board.").format(_(side)), frappe.PermissionError)
+	if side == "Vendor":
+		values.pop("customer", None)
+		if not values.get("account_name") and not values.get("supplier"):
+			frappe.throw(_("Please enter the vendor name or choose a Supplier."))
+		if values.get("supplier"):
+			frappe.has_permission("Supplier", "read", doc=values["supplier"], throw=True)
+			hit = sales_ops.find_account(side="Vendor", supplier=values["supplier"])
+			if hit:
+				frappe.throw(_("{0} already has a vendor card on the board: {1}").format(
+					values["supplier"], frappe.db.get_value(ACC, hit, "account_name")))
+			if not values.get("account_name"):
+				values["account_name"] = frappe.db.get_value("Supplier", values["supplier"], "supplier_name") or values["supplier"]
+	else:
+		values.pop("supplier", None)
+		values.pop("vendor_type", None)
 	if not values.get("account_name") and not values.get("customer"):
 		frappe.throw(_("Please enter the account name or choose a Customer."))
 	if values.get("customer"):
@@ -1364,25 +1687,51 @@ def _can_import(lead_owner, user=None, co_owners=None):
 
 
 @frappe.whitelist()
-def search_accounts(txt=None):
-	"""New Deal > Account, from the second character: deals on this board, CRM leads and Customers, up to 5 each."""
-	frappe.has_permission(DT, "read", throw=True)
+def search_accounts(txt=None, board=None, side=None):
+	"""New Deal > Account (New Lead > Account with board="lead"), from the second character: deals on this board
+	(board="lead": lead accounts), CRM leads and Customers, up to 5 each."""
+	lead = board == "lead"
+	frappe.has_permission(ACC if lead else DT, "read", throw=True)
+	side = sales_ops.side_of(side)
+	vendor = side == "Vendor"
 	txt = " ".join((txt or "").split())
 	if len(txt) < 2:
-		return {"deals": [], "crm_leads": [], "customers": []}
+		return {"deals": [], "accounts": [], "crm_leads": [], "customers": [], "suppliers": []}
 	like = "%{0}%".format(txt.replace("%", "").replace("_", "\\_"))
-	s = sales_ops.get_settings()
-	closed = {x.name for x in s.stages if x.is_closed}
-	# every owner's deals, so nobody starts a second deal for an account another rep already works
-	deals = frappe.get_all(DT, filters={"account": ("like", like)}, fields=["name", "account", "stage", "deal_owner", "modified"],
-		order_by="modified desc", limit_page_length=50)
-	deals.sort(key=lambda r: (r.stage in closed, not _norm(r.account).startswith(_norm(txt))))
-	out_deals = [dict(_deal_hit(r, s), is_closed=r.stage in closed) for r in deals[:5]]
+	s = sales_ops.get_settings(side)
+	out_deals, out_accs = [], []
+	if lead:
+		# every owner's accounts, so nobody adds a second lead for an account another rep already has
+		accs = frappe.get_all(ACC, filters={"account_name": ("like", like), "party_type": side}, fields=["name", "account_name", "lead_status", "account_owner"],
+			order_by="modified desc", limit_page_length=50)
+		accs.sort(key=lambda r: not _norm(r.account_name).startswith(_norm(txt)))
+		out_accs = [{
+			"name": r.name, "account": r.account_name, "status": r.lead_status,
+			"owner_name": sales_ops.owner_label(s, r.account_owner) if r.account_owner else _("Unassigned"),
+			"can_open": bool(frappe.has_permission(ACC, "read", doc=r.name)),
+		} for r in accs[:5]]
+	else:
+		closed = {x.name for x in s.stages if x.is_closed}
+		# every owner's deals, so nobody starts a second deal for an account another rep already works
+		deals = frappe.get_all(DT, filters={"account": ("like", like), "party_type": side}, fields=["name", "account", "stage", "deal_owner", "modified"],
+			order_by="modified desc", limit_page_length=50)
+		deals.sort(key=lambda r: (r.stage in closed, not _norm(r.account).startswith(_norm(txt))))
+		out_deals = [dict(_deal_hit(r, s), is_closed=r.stage in closed) for r in deals[:5]]
+	if vendor:
+		# Vendors side: vendor accounts / purchase deals and Suppliers, never customers or CRM leads
+		out_sup = []
+		if frappe.has_permission("Supplier", "read"):
+			for r in frappe.get_list("Supplier", filters={"disabled": 0},
+					or_filters={"name": ("like", like), "supplier_name": ("like", like)},
+					fields=["name", "supplier_name", "supplier_group"], order_by="modified desc", limit_page_length=5):
+				out_sup.append({"name": r.name, "title": r.supplier_name or r.name, "group": r.supplier_group,
+					"on_board": sales_ops.find_account(side="Vendor", supplier=r.name)})
+		return {"deals": out_deals, "accounts": out_accs, "crm_leads": [], "customers": [], "suppliers": out_sup}
 	out_leads = []
 	if _crm_installed():
 		leads = frappe.get_all(CRM, or_filters={"organization": ("like", like), "lead_name": ("like", like),
 			"first_name": ("like", like), "last_name": ("like", like)}, fields=CRM_FIELDS, order_by="modified desc", limit_page_length=5)
-		on_board = _crm_on_board([r.name for r in leads])
+		on_board = _crm_on_board([r.name for r in leads], "lead" if lead else "deal")
 		co = _crm_co_owners([r.name for r in leads])
 		for r in leads:
 			out_leads.append({
@@ -1396,7 +1745,7 @@ def search_accounts(txt=None):
 				or_filters={"name": ("like", like), "customer_name": ("like", like)},
 				fields=["name", "customer_name", "customer_group"], order_by="modified desc", limit_page_length=5):
 			out_cust.append({"name": r.name, "title": r.customer_name or r.name, "group": r.customer_group})
-	return {"deals": out_deals, "crm_leads": out_leads, "customers": out_cust}
+	return {"deals": out_deals, "accounts": out_accs, "crm_leads": out_leads, "customers": out_cust, "suppliers": []}
 
 
 @frappe.whitelist()
@@ -1702,6 +2051,13 @@ def import_crm_leads(names, board=None):
 
 ACC_MERGE_FIELDS = ["account_name", "lead_status", "account_owner", "next_step_due", "lead_source", "customer", "lead",
 	"crm_lead", "contact_name", "phone", "email", "location_address", "license_number"]
+# vendor cards merge these instead of customer / lead / crm_lead
+ACC_MERGE_VENDOR = ["account_name", "lead_status", "account_owner", "next_step_due", "lead_source", "supplier", "vendor_type",
+	"contact_name", "phone", "email", "location_address", "license_number"]
+
+
+def _acc_merge_fields(docs):
+	return ACC_MERGE_VENDOR if docs and docs[0].party_type == "Vendor" else ACC_MERGE_FIELDS
 
 
 def _merge_load(names):
@@ -1717,6 +2073,8 @@ def _merge_load(names):
 	docs = [frappe.get_doc(ACC, n) for n in names]
 	for d in docs:
 		d.check_permission("read")
+	if len({sales_ops.side_of(d.party_type) for d in docs}) > 1:
+		frappe.throw(_("A customer and a vendor cannot be merged."))
 	# pipeline managers merge any leads; others only leads they are the relationship manager of (they may delete them)
 	if not manager:
 		not_mine = [d.account_name for d in docs if not frappe.has_permission(ACC, "delete", doc=d)]
@@ -1728,7 +2086,7 @@ def _merge_load(names):
 
 
 def _merge_defaults(docs, s):
-	out = {f: next((d.name for d in docs if d.get(f)), docs[0].name) for f in ACC_MERGE_FIELDS}
+	out = {f: next((d.name for d in docs if d.get(f)), docs[0].name) for f in _acc_merge_fields(docs)}
 	# the most advanced lead status
 	out["lead_status"] = max(docs, key=lambda d: flt((sales_ops.status_info(s, d.lead_status) or {}).get("probability"))).name
 	return out
@@ -1739,8 +2097,8 @@ def _merge_shown(s, f, v):
 		return ""
 	if f == "account_owner":
 		return sales_ops.owner_label(s, v)
-	if f in ("customer", "lead"):
-		return _party_title("Customer" if f == "customer" else "Lead", v)
+	if f in ("customer", "lead", "supplier"):
+		return _party_title({"customer": "Customer", "lead": "Lead", "supplier": "Supplier"}[f], v)
 	if f == "next_step_due":
 		return frappe.utils.formatdate(v)
 	return frappe.as_unicode(v)
@@ -1759,12 +2117,12 @@ def _merge_people(docs):
 def merge_accounts_preview(names):
 	"""What the Merge dialog shows: each field's values (to pick one) and what moves to the new lead."""
 	docs = _merge_load(names)
-	s = sales_ops.get_settings()
+	s = sales_ops.get_settings(docs[0].party_type)
 	defaults = _merge_defaults(docs, s)
 	meta = frappe.get_meta(ACC)
 	order = [d.name for d in docs]
 	fields = []
-	for f in ACC_MERGE_FIELDS:
+	for f in _acc_merge_fields(docs):
 		raw = [d.get(f) for d in docs]
 		fields.append({
 			"fieldname": f, "label": _(meta.get_label(f)), "values": [_merge_shown(s, f, v) for v in raw],
@@ -1795,16 +2153,22 @@ def merge_accounts(names, choices=None):
 		update_link_field_values)
 
 	docs = _merge_load(names)
-	s = sales_ops.get_settings()
+	s = sales_ops.get_settings(docs[0].party_type)
 	choices = frappe.parse_json(choices) if isinstance(choices, str) else (choices or {})
 	by_name = {d.name: d for d in docs}
 	defaults = _merge_defaults(docs, s)
 	active = {o.user for o in s.owners if o.active}
-	src = {f: by_name.get(choices.get(f)) or by_name[defaults[f]] for f in ACC_MERGE_FIELDS}
+	merge_fields = _acc_merge_fields(docs)
+	src = {f: by_name.get(choices.get(f)) or by_name[defaults[f]] for f in merge_fields}
 
 	new = frappe.new_doc(ACC)
-	for f in ACC_MERGE_FIELDS:
+	new.party_type = s.side
+	for f in merge_fields:
 		new.set(f, src[f].get(f))
+	# every compliance doc (vendor cards) moves to the new card
+	for d in docs:
+		for r in d.get("compliance_docs") or []:
+			new.append("compliance_docs", {f: r.get(f) for f in ("document_type", "file", "expiry_date", "notes")})
 	if not new.account_owner:
 		new.account_owner = next((d.account_owner for d in docs if d.account_owner), frappe.session.user)
 	notes = []
@@ -1889,6 +2253,8 @@ def _merge_load_deals(names):
 	docs = [frappe.get_doc(DT, n) for n in names]
 	for d in docs:
 		d.check_permission("read")
+	if len({sales_ops.side_of(d.party_type) for d in docs}) > 1:
+		frappe.throw(_("A sales deal and a purchase deal cannot be merged."))
 	# pipeline managers merge any deals; others only deals they own (they may delete them)
 	if not sales_ops.is_manager():
 		not_mine = ["{0} ({1})".format(d.account, d.name) for d in docs if not frappe.has_permission(DT, "delete", doc=d)]
@@ -1911,8 +2277,8 @@ def _merge_deal_shown(s, f, v):
 		return sales_ops.owner_label(s, v)
 	if f == "pipeline_account":
 		return frappe.db.get_value(ACC, v, "account_name") or v
-	if f in ("customer", "lead"):
-		return _party_title("Customer" if f == "customer" else "Lead", v)
+	if f in ("customer", "lead", "supplier"):
+		return _party_title({"customer": "Customer", "lead": "Lead", "supplier": "Supplier"}[f], v)
 	if f in DATE_FIELDS:
 		return frappe.utils.formatdate(v)
 	if f == "value_override":
@@ -1933,7 +2299,7 @@ def _deal_people(docs):
 def merge_deals_preview(names):
 	"""What the Merge dialog shows on the Deals board: each field's values (to pick one) and what moves."""
 	docs = _merge_load_deals(names)
-	s = sales_ops.get_settings()
+	s = sales_ops.get_settings(docs[0].party_type)
 	defaults = _merge_deal_defaults(docs, s)
 	meta = frappe.get_meta(DT)
 	order = [d.name for d in docs]
@@ -1965,7 +2331,7 @@ def merge_deals(names, choices=None):
 		update_link_field_values)
 
 	docs = _merge_load_deals(names)
-	s = sales_ops.get_settings()
+	s = sales_ops.get_settings(docs[0].party_type)
 	choices = frappe.parse_json(choices) if isinstance(choices, str) else (choices or {})
 	by_name = {d.name: d for d in docs}
 	defaults = _merge_deal_defaults(docs, s)
@@ -1975,8 +2341,11 @@ def merge_deals(names, choices=None):
 	crm_all = [c for c in dict.fromkeys(d.crm_lead for d in docs if d.crm_lead)]
 
 	new = frappe.new_doc(DT)
+	new.party_type = s.side
 	for f in DEAL_MERGE_FIELDS:
 		new.set(f, src[f].get(f))
+	for f in ("supplier", "request_for_quotation", "purchase_order"):
+		new.set(f, next((d.get(f) for d in docs if d.get(f)), None))
 	if not new.deal_owner:
 		new.deal_owner = next((d.deal_owner for d in docs if d.deal_owner), None)
 	for f in DEAL_JOIN_FIELDS:

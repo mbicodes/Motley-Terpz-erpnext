@@ -85,6 +85,9 @@ def execute():
 			   "sales_pipeline_stage_log", "sales_pipeline_settings", "sales_pipeline_deal"):
 		frappe.reload_doc("cannabis_management", "doctype", dt)
 	seed_settings()
+	# on a site that never ran v2, deals saved below already need v3's lead statuses (v3 skips once they exist)
+	from cannabis_management.patches.sales_ops_accounts_v3 import restructure_stages
+	restructure_stages()
 	sales_ops.clear_settings_memo()
 	s = sales_ops.get_settings()
 	map_select_values(s)
@@ -119,6 +122,8 @@ def seed_settings():
 	doc.hide_closed_after_days = 30
 	doc.unassigned_alert_days = 2
 	doc.flags.ignore_permissions = True
+	# lead statuses are added by sales_ops_accounts_v3; the settings validator now requires them
+	doc.flags.ignore_validate = True
 	doc.save()
 
 

@@ -34,3 +34,4 @@ cannabis_management.patches.sales_ops_groups_v5
 cannabis_management.patches.install_reimbursement_approval
 cannabis_management.patches.reimbursement_cr1_perms
 cannabis_management.patches.sales_ops_deal_products_v6
+cannabis_management.patches.sales_ops_vendors_v7

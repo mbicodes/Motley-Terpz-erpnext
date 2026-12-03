@@ -22,6 +22,7 @@
   "lead_source_options",
   "quick_note_options",
   "lost_reason_options",
+  "vendor_type_options",
   "alerts_section",
   "alert_followup_overdue",
   "alert_followup_today",
@@ -267,7 +268,7 @@
    "label": "Alert Managers When Unassigned Longer Than (days)"
   },
   {
-   "description": "Deal dates become all-day calendar entries for the deal owner and co-owners (and the people below). Anyone who connects Google (Sales Operation Board → ⋯ → Google Calendar) gets them in Google Calendar too; the ERP calendar (Event) always has them.",
+   "description": "Deal dates become all-day calendar entries for the deal owner and co-owners (and the people below). Anyone who connects Google (Sales Operation Board \u2192 \u22ef \u2192 Google Calendar) gets them in Google Calendar too; the ERP calendar (Event) always has them.",
    "fieldname": "calendar_section",
    "fieldtype": "Section Break",
    "label": "Calendar"
@@ -317,12 +318,19 @@
    "fieldtype": "Table MultiSelect",
    "label": "Also Show Every Deal Date To",
    "options": "Sales Pipeline Co Owner"
+  },
+  {
+   "default": "Grower / Farm\nExtractor / Tolling\nHardware\nPackaging\nLab / Testing\nOther",
+   "description": "One per line. Vendor Type on vendor accounts",
+   "fieldname": "vendor_type_options",
+   "fieldtype": "Small Text",
+   "label": "Vendor Types"
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-11-20 05:30:00.000000",
+ "modified": "2026-12-04 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Cannabis Management",
  "name": "Sales Pipeline Settings",

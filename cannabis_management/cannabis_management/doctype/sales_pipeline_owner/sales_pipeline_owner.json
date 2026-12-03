@@ -7,6 +7,7 @@
  "field_order": [
   "user",
   "display_name",
+  "side",
   "colour",
   "active",
   "is_manager",
@@ -60,12 +61,22 @@
    "fieldtype": "Check",
    "in_list_view": 1,
    "label": "No Email"
+  },
+  {
+   "columns": 1,
+   "default": "Customer",
+   "description": "Which side of the board this person owns records on",
+   "fieldname": "side",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Side",
+   "options": "Customer\nVendor\nBoth"
   }
  ],
  "index_web_pages_for_search": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-11-20 04:30:00.000000",
+ "modified": "2026-12-04 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Cannabis Management",
  "name": "Sales Pipeline Owner",

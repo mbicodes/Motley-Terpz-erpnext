@@ -248,7 +248,7 @@
 			this.busy = {};
 			this.drag = null;
 			this.state = {
-				view: 'board', board: 'deal', measure: 'money', kgroup: '', need: false, owners: null, prods: [], priority: '', q: '', attn: false, closed: false,
+				side: 'customer', view: 'board', board: 'deal', measure: 'money', kgroup: '', need: false, owners: null, prods: [], priority: '', q: '', attn: false, closed: false,
 				cal_mode: 'month', cal_date: null, cal_type: 'all', sort: { key: '', dir: 1 }, sel: null, tab: 'overview',
 			};
 			this.cols = this.read_cols(LS_COLS, LIST_COLS, DEFAULT_COLS);
@@ -278,10 +278,14 @@
 					<div class="sob-bg" aria-hidden="true"><i class="sob-bg-lead"></i><i class="sob-bg-deal"></i></div>
 					<div class="lg-edge sob-edge" aria-hidden="true"></div>
 					<div class="sob-bar">
+						<div class="lg lg-group sob-sides" role="group" aria-label="${__('Customers or vendors')}" data-seg="sides" data-lg-adapt data-lg-refract hidden>
+							<button type="button" class="lg-item" data-pside="customer" aria-pressed="true" data-tip="${esc(__('People who buy from us: leads and sales deals'))}">${__('Customers')}</button>
+							<button type="button" class="lg-item" data-pside="vendor" aria-pressed="false" data-tip="${esc(__('Growers and suppliers we buy from: vendors and purchase deals'))}">${__('Vendors')}</button>
+						</div>
 						<div class="lg lg-group sob-boards" role="group" aria-label="${__('Board')}" data-seg="boards" data-lg-adapt data-lg-refract>
 							${BOARDS.map(b => `<button type="button" class="lg-item sob-board-btn" data-board="${b[0]}" aria-pressed="false" data-tip="${esc(b[0] === 'lead'
 								? __('One card per account and where the relationship stands. An account can have several deals')
-								: __('Every sale being worked, by stage. Each deal belongs to an account on Leads'))}">${__(b[1])}<span class="sob-board-n"></span></button>`).join('')}
+								: __('Every sale being worked, by stage. Each deal belongs to an account on Leads'))}"><span class="sob-board-l">${__(b[1])}</span><span class="sob-board-n"></span></button>`).join('')}
 						</div>
 						<div class="lg lg-group sob-tabs" role="tablist" aria-label="${__('Views')}" data-seg="views" data-lg-adapt data-lg-refract></div>
 						<div class="lg lg-group sob-measure" role="group" aria-label="${__('Show amounts in')}" data-seg="measure" data-lg-adapt data-lg-refract>
@@ -387,6 +391,7 @@
 			const ro = frappe.route_options || {};
 			frappe.route_options = null;
 			const s = this.state;
+			if (p.has('side')) s.side = p.get('side') === 'vendor' ? 'vendor' : 'customer';
 			if (BOARDS.some(b => b[0] === p.get('board'))) s.board = p.get('board');
 			if (p.get('view') && ALL_VIEWS.includes(p.get('view'))) s.view = p.get('view');
 			if (p.has('owner')) s.owners = p.get('owner') ? p.get('owner').split(',') : [];
@@ -409,6 +414,7 @@
 		write_url() {
 			const s = this.state;
 			const p = new URLSearchParams();
+			if (s.side === 'vendor') p.set('side', 'vendor');
 			p.set('board', s.board);
 			p.set('view', s.view);
 			if (s.owners !== null && this.data && this.data.is_manager) p.set('owner', s.owners.join(','));
@@ -447,8 +453,15 @@
 		}
 
 		load() {
-			return frappe.xcall(M + 'get_board').then(r => {
+			return frappe.xcall(M + 'get_board', { side: this.state.side === 'vendor' ? 'Vendor' : 'Customer' }).then(r => {
 				r.accounts = r.accounts || [];
+				// the server answers with the side the user may see
+				const side = r.side === 'Vendor' ? 'vendor' : 'customer';
+				if (side !== this.state.side) { this.state.side = side; this.state.sel = null; }
+				this.$root.attr('data-side', side);
+				this.$root.find('.sob-sides').prop('hidden', !(r.can_customer && r.can_vendor));
+				this.page.set_title(side === 'vendor' ? __('Sales Operation Board · Vendors') : __('Sales Operation Board'));
+				this._tabs_sig = null;
 				r.accounts.forEach(a => { a._acc = true; a.account = a.account_name; });
 				this.data = r;
 				this.s = r.settings;
@@ -545,6 +558,31 @@
 				return (w || d.lines || []).filter(l => !l.draft || w);
 			}
 			calc_value(d) { return this.lines_of(d).filter(l => l.product_line).reduce((a, l) => a + (+l.total_grams || 0) * (+l.price_per_gram || 0), 0); }
+		// Customers | Vendors: the same boards; labels follow the side
+		vend() { return this.state.side === 'vendor'; }
+		L(customer, vendor) { return this.vend() ? vendor : customer; }
+		set_side(side) {
+			if (side === this.state.side) return;
+			this.state.side = side;
+			this.state.sel = null;
+			this.state.owners = null;
+			this.state.prods = [];
+			this.hist = null;
+			this._prim = null;
+			this.data = null;
+			this.$root.find('.sob-view').html(`<div class="sob-loading">${__('Loading…')}</div>`);
+			this.$root.find('.sob-kpis').empty();
+			this.close_drawer(true);
+			this.write_url_side();
+			this.load();
+		}
+		write_url_side() {
+			const p = new URLSearchParams(window.location.search);
+			if (this.state.side === 'vendor') p.set('side', 'vendor'); else p.delete('side');
+			p.delete('deal'); p.delete('account');
+			window.history.replaceState(window.history.state, '', window.location.pathname + '?' + p.toString().replace(/%2C/gi, ','));
+		}
+
 		won_stage() { return (this.s.stages || []).find(x => x.is_closed && x.is_won); }
 		lost_stage() { return (this.s.stages || []).find(x => x.is_closed && !x.is_won); }
 		owner(user) { return (this.s.all_owners || []).find(o => o.user === user) || null; }
@@ -611,15 +649,16 @@
 			const tips = {
 				board: s.board === 'lead' ? __('Columns by lead status. Drag an account to change its status') : __('Columns by stage. Drag a deal to move it on'),
 				owner: s.board === 'lead' ? __('One column per relationship manager. Drag to reassign') : __('One column per owner. Drag to reassign; the new owner is notified'),
-				projection: __('What accounts want each month, added up by product line and lead status'),
+				projection: this.L(__('What accounts want each month, added up by product line and lead status'), __('What vendors can supply each month, by product line and status')),
 				calendar: __('Follow-ups, samples, closes and deliveries by date. Drag to reschedule'),
 				list: __('Every card as a sheet: sort, choose columns, edit in place'),
 			};
 			// the views differ per board (Projection on Leads, Calendar on Deals); rebuilt only when the board changes
 			const $tabs = this.$root.find('.sob-tabs');
-			if ($tabs.attr('data-board') !== s.board) {
-				$tabs.attr('data-board', s.board).html(views.map(v => `<button type="button" class="lg-item sob-tab" role="tab" data-view="${v[0]}" aria-selected="false" data-tip="${esc(tips[v[0]])}">${__(v[1])}</button>`).join(''));
+			if ($tabs.attr('data-board') !== s.board + s.side) {
+				$tabs.attr('data-board', s.board + s.side).html(views.map(v => `<button type="button" class="lg-item sob-tab" role="tab" data-view="${v[0]}" aria-selected="false" data-tip="${esc(tips[v[0]])}">${v[0] === 'projection' && this.vend() ? __('Supply Projection') : __(v[1])}</button>`).join(''));
 			}
+			this.$root.find('[data-pside]').each((_, el) => el.setAttribute('aria-pressed', String(el.getAttribute('data-pside') === s.side)));
 			$tabs.find('.sob-tab').each((_, el) => {
 				const on = $(el).attr('data-view') === s.view;
 				$(el).toggleClass('on', on).attr('aria-selected', on);
@@ -630,6 +669,7 @@
 				const b = $(el).attr('data-board');
 				const on = b === s.board;
 				$(el).toggleClass('on', on).attr('aria-pressed', on).find('.sob-board-n').text(counts[b]);
+				$(el).find('.sob-board-l').text(b === 'lead' ? this.L(__('Leads'), __('Vendors')) : this.L(__('Deals'), __('Purchase Deals')));
 			});
 			this.render_filters();
 			const $v = this.$root.find('.sob-view');
@@ -695,6 +735,24 @@
 					[__('Short in stock'), wt(sum(open, d => this.deal_short(d, g))), __('Needed beyond what is available'), '', __('Grams the open deals need beyond the stock on hand (sellable warehouses)')],
 					attention,
 				];
+			} else if (this.vend()) {
+				const value = sum(open, val);
+				const spend = (this.data.vendor || {}).spend_month;
+				const tot = { lb: fam_sum(open, 'lb'), g: fam_sum(open, 'g') };
+				hero = {
+					label: __('Open purchase value'), tip: __('Value of every open purchase deal: quantity × price, or the manual value'),
+					figures: [[usd(value), '']],
+					sub: `${pl(open.length, __('open purchase deal'), __('open purchase deals'))} · ${__('{0} weighted by stage', [usd(weighted)])}`,
+					bars: [{ caption: '', parts: stages.map(st => ({ name: st.name, colour: st.colour, value: sum(open.filter(d => d.stage === st.name), val), text: usd })) }],
+					empty: __('No open purchase deal has a value yet'),
+				};
+				stats = [
+					[__('Weighted purchase value'), usd(weighted), __('Value × stage probability'), '', __('Each purchase deal\'s value times its stage probability')],
+					[__('Being sourced'), qty_pair(tot) || '—', __('lb and g shown separately'), '', __('Quantity on the open purchase deals: lb for fresh frozen and trim, g for extracts')],
+					[__('Spend in {0}', [month]), spend == null ? '—' : usd(spend), __('Submitted Purchase Invoices'), '', __('Purchase Invoices submitted this month')],
+					[__('Needs attention'), n0(attn.length), `${count('overdue')} ${__('overdue')} · ${count('stalled')} ${__('stalled')} · ${count('no_owner')} ${__('no owner')}`,
+						attn.length ? 'attn' : '', __('Open purchase deals with an overdue follow-up, too long in one stage or no owner')],
+				];
 			} else {
 				const value = sum(open, val);
 				const won_value = sum(won, val);
@@ -732,8 +790,11 @@
 			const deals = accs.flatMap(a => this.deals_of(a)).filter(d => this.in_group(d, g));
 			const open_deals = deals.filter(d => !d.is_closed);
 			const won_deals = deals.filter(d => d.is_won);
-			const attention = [__('Needs attention'), n0(attn.length), `${count('overdue')} ${__('overdue')} · ${count('stalled')} ${__('stalled')} · ${count('no_owner')} ${__('no owner')}`,
-				attn.length ? 'attn' : '', __('Accounts with an overdue follow-up, too long in one status, or no relationship manager')];
+			const attention = this.vend()
+				? [__('Vendors needing attention'), n0(attn.length), `${count('overdue')} ${__('overdue')} · ${count('stalled')} ${__('stalled')} · ${count('doc_expiring')} ${__('doc expiring')}`,
+					attn.length ? 'attn' : '', __('Vendors with an overdue follow-up, too long in one status, or a compliance doc expiring within 30 days')]
+				: [__('Needs attention'), n0(attn.length), `${count('overdue')} ${__('overdue')} · ${count('stalled')} ${__('stalled')} · ${count('no_owner')} ${__('no owner')}`,
+					attn.length ? 'attn' : '', __('Accounts with an overdue follow-up, too long in one status, or no relationship manager')];
 			let hero, stats;
 			if (this.state.measure === 'volume') {
 				const q = accs.map(a => [a, this.acc_qty(a, g)]);
@@ -741,7 +802,7 @@
 				const month = tot('month'), week = tot('week');
 				const fams = FAMS.filter(f => month[f]);
 				hero = {
-					label: __('Wanted each month'), tip: __('What accounts told us they want from us, per month. Per-week amounts count 52 / 12 weeks a month'),
+					label: this.L(__('Wanted each month'), __('Can supply each month')), tip: this.L(__('What accounts told us they want from us, per month. Per-week amounts count 52 / 12 weeks a month'), __('What vendors told us they can supply us, per month. Per-week amounts count 52 / 12 weeks a month')),
 					figures: fams.map(f => [qty(month[f], f), g ? '' : this.fam_name(f)]),
 					sub: __('From {0} of {1} accounts with volume recorded', [with_vol.length, accs.length]),
 					bars: fams.map(f => ({ caption: g || fams.length < 2 ? '' : this.fam_name(f), parts: statuses.map(st => ({ name: st.name, colour: st.colour,
@@ -769,7 +830,8 @@
 				stats = [
 					[__('Potential / month'), usd(pot), usd(pot * 12) + ' ' + __('a year'), '', __('What the accounts want each month × their price: the business they could bring every month')],
 					[__('Won'), usd(sum(won_deals, d => this.deal_val(d, g))), pl(won_deals.length, __('deal won'), __('deals won')), '', __('Value of every Closed Won deal with these accounts')],
-					[__('Accounts'), n0(accs.length), __('{0} customers · {1} leads', [customers, accs.length - customers]), '', g ? __('Accounts with volume or deals in {0}', [g]) : __('Customers are accounts in Active or Recurring Customer')],
+					this.vend() ? [__('Vendors'), n0(accs.length), __('{0} active · {1} prospects', [customers, accs.length - customers]), '', __('Active vendors are in Active Vendor')]
+						: [__('Accounts'), n0(accs.length), __('{0} customers · {1} leads', [customers, accs.length - customers]), '', g ? __('Accounts with volume or deals in {0}', [g]) : __('Customers are accounts in Active or Recurring Customer')],
 					attention,
 				];
 			}
@@ -852,11 +914,12 @@
 			if (this.$merge_btn) this.$merge_btn.toggle(lead ? !!this.data.can_merge_accounts : !!this.data.can_merge_deals);
 			if (this.$menu_deals && this.$menu_deals.closest) this.$menu_deals.closest('li').toggle(!lead);
 			if (this.$menu_leads && this.$menu_leads.closest) this.$menu_leads.closest('li').toggle(lead);
-			const key = lead ? 'lead' : 'deal';
+			const key = (lead ? 'lead' : 'deal') + this.state.side;
 			if (this._prim === key) return;
 			this._prim = key;
 			if (lead ? this.data.can_create_account : this.data.can_create) {
-				this.page.set_primary_action(lead ? __('New Lead') : __('New Deal'), () => (this.state.board === 'lead' ? this.new_account() : this.new_deal()), 'add');
+				const label = lead ? this.L(__('New Lead'), __('New Vendor')) : this.L(__('New Deal'), __('New Purchase Deal'));
+				this.page.set_primary_action(label, () => (this.state.board === 'lead' ? this.new_account() : this.new_deal()), 'add');
 			} else this.page.clear_primary_action();
 		}
 
@@ -867,7 +930,8 @@
 			// priority and closed deals mean nothing on accounts
 			this.$root.find('.sob-mrow').toggle(!lead);
 			this.$root.find('[data-toggle="closed"]').toggle(!lead);
-			this.$root.find('.sob-q').attr('placeholder', lead ? __('Search leads') : __('Search deals')).attr('aria-label', lead ? __('Search leads') : __('Search deals'));
+			const qph = lead ? this.L(__('Search leads'), __('Search vendors')) : this.L(__('Search deals'), __('Search purchase deals'));
+			this.$root.find('.sob-q').attr('placeholder', qph).attr('aria-label', qph);
 			const tick = `<span class="sob-tick">${svg(ICON.check, 14)}</span>`;
 			const value = (key, text, on) => this.$root.find(`[data-menu-value="${key}"]`).text(text)
 				.closest('.sob-mbtn').toggleClass('on', !!on).attr('title', text);
@@ -1100,8 +1164,10 @@
 						<span class="sob-card-side">${this.avatar(a)}</span>
 					</div>
 					${opts.stage_chip ? this.stage_chip(a.lead_status, true) : ''}
+					${a.vendor_type ? `<div class="sob-prods"><span class="sob-prod sob-vtype">${esc(a.vendor_type)}</span></div>` : ''}
 					${body}
 					${deals.length ? `<div class="sob-card-deals">${deals.join('')}</div>` : ''}
+					${this.vend() ? `<div class="sob-card-meta">${a.last_purchase ? esc(__('Last purchase {0}', [fdate(a.last_purchase)])) : esc(__('No purchases yet'))}</div>` : ''}
 					${this.next_date_line(a)}
 					${flags ? `<div class="sob-badges">${flags}</div>` : ''}
 					${this.acc_acts(a)}
@@ -1121,11 +1187,11 @@
 				acts.push(b(`data-pop="stage" data-deal="${n}" aria-haspopup="dialog"`, ICON.move, __('Change the lead status')));
 				acts.push(b(`data-pop="owners" data-deal="${n}" aria-haspopup="dialog"`, ICON.users, __('Relationship manager and co-owners')));
 			}
-			if (this.data.can_create) acts.push(b(`data-new-deal="${n}"`, ICON.plus, __('Start a new deal with this account')));
+			if (this.data.can_create) acts.push(b(`data-new-deal="${n}"`, ICON.plus, this.L(__('Start a new deal with this account'), __('Start a new purchase deal with this vendor'))));
 			const side = [];
 			if (a.phone) side.push(`<a class="sob-ca" data-card-call href="tel:${esc(String(a.phone).replace(/[^0-9+]/g, ''))}" draggable="false" data-tip="${esc(__('Call {0}', [a.phone]))}" aria-label="${esc(__('Call {0}', [a.phone]))}">${svg(ICON.phone, 16)}</a>`);
 			if (this.email_to(a)) side.push(b(`data-card-email="${n}"`, ICON.mail, __('Email {0}', [this.email_to(a)])));
-			if (this.has_buyer(a)) side.push(b(`data-card-hist="${n}"`, ICON.receipt, __('What this buyer has bought from us')));
+			if (this.has_buyer(a)) side.push(b(`data-card-hist="${n}"`, ICON.receipt, this.L(__('What this buyer has bought from us'), __('What we have bought from this vendor'))));
 			return `<div class="sob-card-acts" role="toolbar" aria-label="${esc(__('Shortcuts'))}">${acts.join('')}${side.length ? `<span class="sob-ca-gap"></span>${side.join('')}` : ''}</div>`;
 		}
 
@@ -1806,8 +1872,8 @@
 			const lines = this.lines_of(d).filter(l => l.product_line);
 			const shown = (value ? usd(value) : '—') + (manual ? ` <span class="sob-badge manual">${__('Manual')}</span>` : '');
 			const tile = this.can_edit(d)
-				? this.ed(d, 'value_override', __('Deal value'), { tile: true, type: 'number', html: shown, value: value || '' })
-				: `<div class="sob-tile"><span>${__('Deal value')}</span><b>${shown}</b></div>`;
+				? this.ed(d, 'value_override', this.L(__('Deal value'), __('Purchase value')), { tile: true, type: 'number', html: shown, value: value || '' })
+				: `<div class="sob-tile"><span>${this.L(__('Deal value'), __('Purchase value'))}</span><b>${shown}</b></div>`;
 			return `<div class="sob-tiles">
 				${tile}
 				<div class="sob-tile" data-tip="${esc(__('Deal value × {0}% for {1}', [+st.probability || 0, __(d.stage)]))}"><span>${__('Weighted')}</span><b>${value ? usd(value * (+st.probability || 0) / 100) : '—'}</b></div>
@@ -1942,12 +2008,12 @@
 
 		// ---------- buyer purchase history (Sales Invoices of the linked Customer, or of the Customer made from the Lead) ----------
 
-		has_buyer(d) { return !!(d && (d.customer || d.lead)); }
+		has_buyer(d) { return !!(d && (d.party_type === 'Vendor' ? d.supplier : (d.customer || d.lead))); }
 
 		// Fetched once per deal and buyer; the drawer renders again when it lands.
 		hist_of(d) {
 			if (!this.has_buyer(d)) return null;
-			const key = (d.customer || '') + '|' + (d.lead || '');
+			const key = (d.customer || '') + '|' + (d.lead || '') + '|' + (d.supplier || '');
 			const h = this.hist;
 			if (h && h.name === d.name && h.key === key) return h;
 			const mine = { name: d.name, key, data: null };
@@ -1981,7 +2047,8 @@
 		inv_rows(r, limit) {
 			const list = limit ? r.invoices.slice(0, limit) : r.invoices;
 			const multi = (r.totals || {}).companies > 1;
-			const no = i => (r.can_open ? `<a href="/app/sales-invoice/${encodeURIComponent(i.name)}">${esc(i.name)}</a>` : esc(i.name));
+			const route = r.vendor ? (r._receipts ? 'purchase-receipt' : 'purchase-invoice') : 'sales-invoice';
+			const no = i => ((r._receipts ? r.can_open_receipt : r.can_open) ? `<a href="/app/${route}/${encodeURIComponent(i.name)}">${esc(i.name)}</a>` : esc(i.name));
 			return `<div class="sob-inv">${list.map(i => {
 				const meta = [multi ? i.company : '', i.due && !i.is_return ? __('Due {0}', [fdate(i.due)]) : '', i.outstanding >= 1 ? __('{0} outstanding', [usd(i.outstanding)]) : '']
 					.filter(Boolean).map(esc).join(' · ');
@@ -2007,7 +2074,7 @@
 			const h = this.hist_of(d);
 			if (!h) return '';
 			const r = h.data;
-			const head = extra => `<header><span class="sob-hist-t">${svg(ICON.receipt, 16)}${__('Purchase history')}</span>${extra || ''}</header>`;
+			const head = extra => `<header><span class="sob-hist-t">${svg(ICON.receipt, 16)}${this.L(__('Purchase history'), __('Supply history'))}</span>${extra || ''}</header>`;
 			let body;
 			if (!r) body = `<div class="sob-hist-note sob-muted">${__('Loading invoices…')}</div>`;
 			else if (r.error) body = `<div class="sob-hist-note sob-muted">${__('The purchase history could not be loaded')}</div>`;
@@ -2022,7 +2089,7 @@
 
 		purchases_tab(d) {
 			const h = this.hist_of(d);
-			if (!h) return `<div class="sob-empty">${__('Link a buyer on the Buyer tab to see what they bought')}</div>`;
+			if (!h) return `<div class="sob-empty">${this.L(__('Link a buyer on the Buyer tab to see what they bought'), __('Link a Supplier on the Vendor tab to see what we bought'))}</div>`;
 			const r = h.data;
 			if (!r) return `<div class="sob-muted">${__('Loading invoices…')}</div>`;
 			if (r.error) return `<div class="sob-empty">${__('The purchase history could not be loaded')}</div>`;
@@ -2039,15 +2106,19 @@
 					${this.hist_tiles(r)}
 				</div>
 				<div class="sob-block">
-					<div class="sob-cap">${__('What they buy')}</div>
+					<div class="sob-cap">${this.L(__('What they buy'), __('What we buy from them'))}</div>
 					<table class="sob-mini"><thead><tr><th>${__('Product')}</th><th class="r">${__('Quantity')}</th><th class="r money">${__('Amount')}</th></tr></thead>
 						<tbody>${r.by_line.map(x => `<tr><td>${esc(x.label)}</td><td class="r">${qty(x)}</td><td class="r money">${usd(x.amount)}</td></tr>`).join('')}</tbody></table>
 				</div>
 				<div class="sob-block">
-					<div class="sob-cap">${__('Invoices')}</div>
+					<div class="sob-cap">${this.L(__('Invoices'), __('Purchase Invoices'))}</div>
 					<div class="sob-muted">${__('Newest first. Open a row for its items.')}</div>
 					${this.inv_rows(r)}
-				</div>`;
+				</div>
+				${r.vendor ? `<div class="sob-block">
+					<div class="sob-cap">${__('Purchase Receipts')}</div>
+					${(r.receipts || []).length ? this.inv_rows(Object.assign({}, r, { invoices: r.receipts, _receipts: true })) : `<div class="sob-muted">${__('No receipts yet')}</div>`}
+				</div>` : ''}`;
 		}
 
 		// The sheet for a deal or an account: header, segmented tabs, body, footer. Typed text, focus and scroll
@@ -2136,9 +2207,10 @@
 			const n_notes = feed && feed.notes ? feed.notes.length : 0;
 			const hist = this.hist_of(d);
 			const n_inv = hist && hist.data && hist.data.invoices ? hist.data.invoices.length : 0;
-			return [['overview', __('Overview')], ['buyer', __('Buyer')]]
-				.concat(hist ? [['purchases', n_inv ? __('Purchases') + ` (${n_inv})` : __('Purchases')]] : [])
-				.concat([['requirements', __('Requirements')], ['notes', n_notes ? __('Notes') + ` (${n_notes})` : __('Notes')], ['activity', __('Activity')]]);
+			const ph = this.L(__('Purchases'), __('Supply history'));
+			return [['overview', __('Overview')], ['buyer', this.L(__('Buyer'), __('Vendor'))]]
+				.concat(hist ? [['purchases', n_inv ? ph + ` (${n_inv})` : ph]] : [])
+				.concat([['requirements', this.L(__('Requirements'), __('Supply'))], ['notes', n_notes ? __('Notes') + ` (${n_notes})` : __('Notes')], ['activity', __('Activity')]]);
 		}
 
 		// The account a deal belongs to, as a link back to the Leads card
@@ -2189,7 +2261,7 @@
 			} else if (tab === 'purchases') {
 				body = this.purchases_tab(d);
 			} else if (tab === 'buyer') {
-				body = this.deal_account_block(d) + this.buyer_tab(d);
+				body = this.deal_account_block(d) + (this.vend() ? this.vendor_tab(d) : this.buyer_tab(d));
 			} else if (tab === 'requirements') {
 				body = `${this.req_editor(d)}
 					${this.value_tiles(d)}
@@ -2213,7 +2285,8 @@
 				<div class="sob-muted">${esc((d.lines || []).length ? d.lines.map(l => [l.product_line, l.tier].filter(Boolean).join(' · ')).join(', ') : ([d.product_line, d.tier].filter(Boolean).join(' · ') || __('Product not set yet')))} · ${esc(d.deal_owner ? this.owner_name(d.deal_owner) : __('Unassigned'))}${this.co_list(d).length ? esc(' + ' + this.co_list(d).map(u => this.owner_name(u)).join(', ')) : ''}</div>`;
 			const foot = `
 				<button type="button" class="sob-btn" data-act="form">${__('Open full form')}</button>
-				${this.data.can_quote ? `<button type="button" class="sob-btn" data-act="quote">${__('Create Quotation')}</button>` : ''}
+				${this.data.can_quote && !this.vend() ? `<button type="button" class="sob-btn" data-act="quote">${__('Create Quotation')}</button>` : ''}
+				${this.vend() ? this.purchase_buttons(d) : ''}
 				${this.data.can_merge_deals ? `<button type="button" class="sob-btn" data-act="merge-deal">${svg(ICON.merge, 14)}${__('Merge with…')}</button>` : ''}
 				${this.can_delete(d) ? `<button type="button" class="sob-btn danger" data-act="delete">${svg(ICON.trash, 14)}${__('Delete')}</button>` : ''}
 				${tab === 'overview' ? this.email_button(d) : ''}
@@ -2221,6 +2294,79 @@
 				${can && lost && d.stage !== lost.name ? `<button type="button" class="sob-btn lost" data-act="lost">${__('Mark Lost')}</button>` : ''}
 				${can && d.is_lost ? `<button type="button" class="sob-btn primary" data-reopen="${esc(d.name)}">${svg(ICON.undo, 14)}${__('Reopen in {0}', [esc(first)])}</button>` : ''}`;
 			return { head, body, foot };
+		}
+
+		// Vendors side, deal footer: Request Quotation, Create Purchase Order (from PO Ready), and the linked documents
+		purchase_buttons(d) {
+			if (!this.can_edit(d)) return '';
+			const out = [];
+			const open = this.stages_of('deal').filter(x => !x.is_closed);
+			const ready = open[open.length - 1];
+			const st = this.stage(d.stage) || {};
+			const at_ready = !!(ready && (d.stage === ready.name || st.is_closed));
+			if (this.data.can_rfq && !d.request_for_quotation) out.push(`<button type="button" class="sob-btn" data-act="rfq">${__('Request Quotation')}</button>`);
+			if (this.data.can_po && !d.purchase_order) out.push(`<button type="button" class="sob-btn${at_ready ? ' primary' : ''}" data-act="po"${at_ready ? '' : ` data-tip="${esc(__('Move the deal to {0} first', [ready ? __(ready.name) : '']))}"`}>${__('Create Purchase Order')}</button>`);
+			return out.join('');
+		}
+
+		// Vendor tab (Vendors side): the Supplier, vendor type, compliance docs and the linked RFQ / Purchase Order
+		vendor_tab(d) {
+			const editable = this.can_edit(d);
+			const acc = !!d._acc;
+			const link = (route, name) => `<a href="/app/${route}/${encodeURIComponent(name)}">${esc(name)}</a>`;
+			const head = d.supplier
+				? `<div class="sob-buyer-cur"><span class="sob-badge cust">${__('Supplier')}</span><span class="sob-buyer-name">${link('supplier', d.supplier)}</span>
+					${editable ? `<button type="button" class="sob-btn sm" data-act="supplier-pick">${__('Change')}</button>` : ''}</div>`
+				: `<div class="sob-buyer-empty"><div><b>${__('No Supplier linked yet')}</b>
+						<div class="sob-muted">${editable ? __('Choose an existing Supplier, or create one from this vendor.') : __('The owner or a pipeline manager can add the Supplier.')}</div></div>
+					${editable ? `<button type="button" class="sob-btn sm" data-act="supplier-pick">${__('Choose Supplier')}</button>` : ''}
+					${editable && acc && this.data.can_create_supplier ? `<button type="button" class="sob-btn primary sm" data-act="supplier-create">${__('Create Supplier')}</button>` : ''}</div>`;
+			const types = [''].concat(this.s.lists.vendor_type || []);
+			const vtype = acc ? `<label class="sob-cap">${__('Vendor Type')}
+					<select data-panel-field="vendor_type"${editable ? '' : ' disabled'}>${types.map(t => `<option value="${esc(t)}"${(d.vendor_type || '') === t ? ' selected' : ''}>${esc(t || __('Not set'))}</option>`).join('')}</select></label>` : '';
+			const today = this.data.today;
+			const docs = acc ? `<div class="sob-block"><div class="sob-cap">${__('Compliance Docs')}</div>
+					${(d.compliance_docs || []).length ? `<table class="sob-mini"><thead><tr><th>${__('Document')}</th><th>${__('Expiry')}</th><th>${__('File')}</th></tr></thead><tbody>
+						${d.compliance_docs.map(x => {
+							const days = x.expiry_date ? Math.round((pd(x.expiry_date) - pd(today)) / 864e5) : null;
+							const badge = days == null ? '' : days < 0 ? `<span class="sob-badge act">${__('Expired')}</span>` : days <= 30 ? `<span class="sob-badge act">${__('Doc expiring')}</span>` : '';
+							return `<tr><td>${esc(x.document_type)}${x.notes ? `<div class="sob-muted">${esc(x.notes)}</div>` : ''}</td><td>${x.expiry_date ? esc(fdate(x.expiry_date)) : '—'} ${badge}</td>
+								<td>${x.file ? `<a href="${esc(x.file)}" target="_blank" rel="noopener">${__('Open')}</a>` : '—'}</td></tr>`;
+						}).join('')}</tbody></table>` : `<div class="sob-muted">${__('No compliance docs yet (license, COA, W-9, agreements).')}</div>`}
+					<button type="button" class="sob-btn sm" data-act="form">${__('Add or edit in the full form')}</button></div>` : '';
+			const po = !acc ? `<div class="sob-fields">
+					<div class="sob-f"><span>${__('Request for Quotation')}</span><span>${d.request_for_quotation ? link('request-for-quotation', d.request_for_quotation) : '—'}</span></div>
+					<div class="sob-f"><span>${__('Purchase Order')}</span><span>${d.purchase_order ? link('purchase-order', d.purchase_order) : '—'}</span></div>
+				</div>` : '';
+			const tel = d.phone ? `<a href="tel:${esc(String(d.phone).replace(/[^0-9+]/g, ''))}">${esc(d.phone)}</a>` : '';
+			const mail = d.email ? `<a href="mailto:${esc(d.email)}">${esc(d.email)}</a>` : '';
+			return `<div class="sob-block"><div class="sob-cap">${__('Supplier')}</div>${head}${vtype}</div>${po}
+				<div class="sob-fields">
+					${this.ed(d, 'contact_name', __('Contact name'), { placeholder: __('Add contact name') })}
+					${this.ed(d, 'phone', __('Phone'), { type: 'tel', html: tel, placeholder: __('Add phone') })}
+					${this.ed(d, 'email', __('Email'), { type: 'email', html: mail, placeholder: __('Add email') })}
+					${this.ed(d, 'location_address', __('Location / Address'), { type: 'textarea', placeholder: __('Add location') })}
+					${this.ed(d, 'license_number', __('License # (METRC)'), { placeholder: __('Add license number') })}
+				</div>${docs}`;
+		}
+
+		pick_supplier(name) {
+			const d = this.find(name);
+			if (!d) return;
+			const dlg = new frappe.ui.Dialog({
+				title: __('Supplier for {0}', [d.account]),
+				fields: [{ fieldname: 'supplier', fieldtype: 'Link', options: 'Supplier', label: __('Supplier'), reqd: 1, default: d.supplier || '' }],
+				primary_action_label: __('Link'),
+				primary_action: v => { dlg.hide(); this.apply(name, { supplier: v.supplier }, __('Supplier linked')); },
+			});
+			dlg.show();
+		}
+
+		purchase_action(method, name, done) {
+			frappe.xcall(M + method, { name }).then(r => {
+				frappe.show_alert({ message: done(r), indicator: 'green' }, 7);
+				this.load();
+			});
 		}
 
 		// Buyer tab of a deal: which account (Leads card) it belongs to, and moving it to another one
@@ -2243,8 +2389,8 @@
 			const n_inv = hist && hist.data && hist.data.invoices ? hist.data.invoices.length : 0;
 			const n_deals = this.deals_of(a).length;
 			return [['overview', __('Overview')], ['volume', (a.volume || []).length ? __('Volume') + ` (${a.volume.length})` : __('Volume')],
-				['deals', n_deals ? __('Deals') + ` (${n_deals})` : __('Deals')], ['buyer', __('Buyer')]]
-				.concat(hist ? [['purchases', n_inv ? __('Purchases') + ` (${n_inv})` : __('Purchases')]] : [])
+				['deals', n_deals ? this.L(__('Deals'), __('Purchase Deals')) + ` (${n_deals})` : this.L(__('Deals'), __('Purchase Deals'))], ['buyer', this.L(__('Buyer'), __('Vendor'))]]
+				.concat(hist ? [['purchases', n_inv ? this.L(__('Purchases'), __('Supply history')) + ` (${n_inv})` : this.L(__('Purchases'), __('Supply history'))]] : [])
 				.concat([['notes', n_notes ? __('Notes') + ` (${n_notes})` : __('Notes')], ['activity', __('Activity')]]);
 		}
 
@@ -2324,7 +2470,7 @@
 						<div class="sob-tile"><span>${__('Won')}</span><b>${+a.won_value ? usd(a.won_value) : '—'}</b></div>
 					</div>`;
 			} else if (tab === 'buyer') {
-				body = this.buyer_tab(a);
+				body = this.vend() ? this.vendor_tab(a) : this.buyer_tab(a);
 			} else if (tab === 'purchases') {
 				body = this.purchases_tab(a);
 			} else if (tab === 'notes') {
@@ -2360,9 +2506,9 @@
 		// line's SKUs: lb for fresh frozen, g or kg for extracts; the price is per lb or per gram to match.
 		vol_editor(a, opts) {
 			opts = opts || {};
-			const editable = this.can_edit(a);
+			const editable = opts.rows ? true : this.can_edit(a);
 			const w = this.work && this.work[a.name];
-			const rows = w || (a.volume || []).map((v, i) => Object.assign({}, v, { key: v.name || 'v' + i }));
+			const rows = opts.rows || w || (a.volume || []).map((v, i) => Object.assign({}, v, { key: v.name || 'v' + i }));
 			const all_lines = this.s.product_lines || [];
 			const o = (v, t, cur) => `<option value="${esc(v)}"${(cur || '') === v ? ' selected' : ''}>${esc(t)}</option>`;
 			const busy = this.busy[a.name] ? ' busy' : '';
@@ -2390,9 +2536,9 @@
 						${pick('activity', __('They'), [['Procure', __('Procure (buy)')], ['Produce', __('Produce (make)')]], v.activity, __('Procure: they buy it from suppliers. Produce: they make it themselves'))}
 						${num('weekly_volume', __('Volume / week'), 'w', __('How much they buy or make in a normal week, in the unit on the right'))}
 						${pick('uom', __('Unit'), units, units.some(u => u[0] === v.uom) ? v.uom : units[0][0], f === 'lb' ? __('Fresh frozen is always counted in lb') : __('Extracts are counted in g or kg'), units.length < 2)}
-						${num('wants_qty', __('Wants from us'), 'q', __('How much of it they would take from us'))}
+						${num('wants_qty', this.L(__('Wants from us'), __('Can supply us')), 'q', this.L(__('How much of it they would take from us'), __('How much of it they can sell to us')))}
 						${pick('wants_per', __('Per'), [['Month', __('Month')], ['Week', __('Week')]], v.wants_per, __('Whether that amount is each week or each month'))}
-						${num('price', f === 'lb' ? __('Price / lb') : __('Price / g'), 'p', __('What they would pay. Empty uses the default price of the product line'))}
+						${num('price', f === 'lb' ? __('Price / lb') : __('Price / g'), 'p', this.L(__('What they would pay. Empty uses the default price of the product line'), __('What they would charge us. Empty uses the default price of the product line')))}
 					</div>
 					<div class="sob-vol-sum">${c.monthly_grams ? `<span>${esc(__('{0} a month', [qty(c.monthly_grams, f)]))}</span><b>${c.monthly_value ? usd(c.monthly_value) + '/' + __('mo') : esc(__('Add a price'))}</b>` : `<span class="sob-muted">${__('Enter what they want from us to see the monthly potential')}</span>`}</div>
 				</div>`;
@@ -2601,7 +2747,8 @@
 			if (!next.deal_owner) need.push('deal_owner');
 			if (st.name && !st.is_closed && st.name !== this.s.first_stage && !next.next_step_due) need.push('next_step_due');
 			if (st.is_closed && !st.is_won && !(next.lost_reason || '').trim()) need.push('lost_reason');
-			if (st.is_closed && st.is_won && !next.customer) need.push('customer');
+			if (st.is_closed && st.is_won && !this.vend() && !next.customer) need.push('customer');
+			if (st.is_closed && st.is_won && this.vend() && !next.supplier) need.push('supplier');
 			return need;
 		}
 
@@ -2624,6 +2771,13 @@
 				this.render();
 				return;
 			}
+			const won_st = this.won_stage();
+			if (this.vend() && won_st && patch.stage === won_st.name && !d.purchase_order) {
+				frappe.msgprint({ title: __('Purchase Order needed'), indicator: 'orange',
+					message: __('A purchase deal moves to {0} only with a linked Purchase Order. Use Create Purchase Order on the deal first.', [__(won_st.name)]) });
+				this.render();
+				return;
+			}
 			const need = this.missing(d, patch);
 			if (!need.length) return this.send(name, patch, done_msg);
 			const st = this.stage(patch.stage || d.stage) || {};
@@ -2637,6 +2791,7 @@
 			if (need.includes('next_step_due')) fields.push({ fieldname: 'next_step_due', fieldtype: 'Date', label: __('Next Follow-up'), reqd: 1, description: __('Pick the date you will follow up. It shows on the calendar.') });
 			if (need.includes('lost_reason')) fields.push({ fieldname: 'lost_reason', fieldtype: 'Small Text', label: __('Lost Reason'), reqd: 1 });
 			if (need.includes('customer')) fields.push({ fieldname: 'customer', fieldtype: 'Link', options: 'Customer', label: __('Customer'), reqd: 1 });
+			if (need.includes('supplier')) fields.push({ fieldname: 'supplier', fieldtype: 'Link', options: 'Supplier', label: __('Supplier'), reqd: 1 });
 			const dlg = new frappe.ui.Dialog({
 				title: patch.stage ? __('Move {0} to {1}', [d.account, __(st.name)]) : __('Complete {0}', [d.account]),
 				fields: [{ fieldtype: 'HTML', options: `<p class="text-muted">${__('This change needs a few more details.')}</p>` }].concat(fields),
@@ -3054,7 +3209,7 @@
 				${this.req_editor(d, { bare: true })}
 				${locked}
 				<div class="sob-pop-foot">
-					<span class="sob-pop-val"><span>${__('Deal value')}</span><b>${value ? usd(value) : '—'}</b>${+d.value_override > 0 ? `<span class="sob-badge manual">${__('Manual')}</span>` : ''}</span>
+					<span class="sob-pop-val"><span>${this.L(__('Deal value'), __('Purchase value'))}</span><b>${value ? usd(value) : '—'}</b>${+d.value_override > 0 ? `<span class="sob-badge manual">${__('Manual')}</span>` : ''}</span>
 					<button type="button" class="sob-btn sm" data-pop-open="requirements">${__('Open deal')}</button>
 				</div>`;
 		}
@@ -3210,7 +3365,7 @@
 				inner.className = 'sob-lens-in';
 				items(g).forEach(it => {
 					const c = it.cloneNode(true);
-					['data-tip', 'id', 'aria-describedby', 'data-board', 'data-view', 'data-measure', 'data-tab'].forEach(a => c.removeAttribute(a));
+					['data-tip', 'id', 'aria-describedby', 'data-board', 'data-view', 'data-measure', 'data-tab', 'data-pside'].forEach(a => c.removeAttribute(a));
 					c.setAttribute('tabindex', '-1');
 					Object.assign(c.style, { left: it.offsetLeft + 'px', top: it.offsetTop + 'px', width: it.offsetWidth + 'px', height: it.offsetHeight + 'px' });
 					inner.appendChild(c);
@@ -3368,6 +3523,14 @@
 			const g = Object.prototype.hasOwnProperty.call(st, k1) ? st[k1] : (Object.prototype.hasOwnProperty.call(st, k2) ? st[k2] : null);
 			if (g == null) return '';
 			const f = this.fam_of(l.product_line);
+			if (this.vend()) {
+				// Vendors side: what we hold now; Low below the reorder level (Item > Auto Re-order)
+				const lv = (this.data.stock_on_hand || {});
+				const k = Object.prototype.hasOwnProperty.call(lv, k1) ? k1 : k2;
+				const x = lv[k] || { on_hand: g, reorder_level: 0 };
+				const low = +x.reorder_level && +x.on_hand < +x.reorder_level;
+				return `<span class="sob-badge ${low ? 'act' : 'info'}" title="${esc(__('Current stock of this product'))}">${low ? esc(__('Low')) + ' · ' : ''}${esc(qty(+x.on_hand || 0, f))}</span>`;
+			}
 			const tip = esc(__('{0} available in the sellable warehouses', [qty(g, f)]));
 			const short = Math.max(0, (+l.total_grams || 0) - (+g || 0));
 			return short > 0 ? `<span class="sob-badge act" title="${tip}">${__('Short')} ${esc(qty(short, f))}</span>`
@@ -3409,7 +3572,7 @@
 
 		nd_total_text(rows) {
 			const total = rows.reduce((a, l) => a + (+l.total_grams || 0) * (+l.price_per_gram || 0), 0);
-			return total ? __('Deal value {0}', [usd(total)]) : '';
+			return total ? (this.vend() ? __('Purchase value {0}', [usd(total)]) : __('Deal value {0}', [usd(total)])) : '';
 		}
 
 		new_deal(opts) {
@@ -3440,15 +3603,29 @@
 				if (focus != null) { const el = $w.find(`[data-nd-row="${focus}"] [data-nd-field="product_line"]`).get(0); if (el) el.focus(); }
 			};
 			const follow_needed = st => { const x = this.stage(st) || {}; return !!x.name && !x.is_closed && x.name !== this.s.first_stage; };
+			const vend = this.vend();
+			const party = vend ? 'Vendor' : 'Customer';
+			const supplier_field = { fieldname: 'supplier', fieldtype: 'Link', options: 'Supplier', label: __('Supplier'), depends_on: 'eval:!doc.pipeline_account',
+				description: __('Optional. Choose an existing Supplier to fill in the vendor and contact details.'),
+				onchange: () => {
+					const v = dlg.get_value('supplier');
+					if (!v || dlg.get_value('account')) return;
+					frappe.db.get_value('Supplier', v, 'supplier_name').then(r => {
+						const n = r && r.message && r.message.supplier_name;
+						if (n && !dlg.get_value('account') && dlg.get_value('supplier') === v) dlg.set_value('account', n);
+					});
+				} };
 			const dlg = new frappe.ui.Dialog({
-				title: preset ? __('New deal for {0}', [preset.account]) : __('New Deal'),
+				title: preset ? this.L(__('New deal for {0}', [preset.account]), __('New purchase deal for {0}', [preset.account])) : this.L(__('New Deal'), __('New Purchase Deal')),
 				size: 'large',
 				fields: [
-					{ fieldname: 'pipeline_account', fieldtype: 'Link', options: ACC_DT, label: __('Lead / Account'), default: preset ? preset.name : '',
-						description: __('The account on the Leads board. Leave empty to start a new account.') },
-					{ fieldname: 'account', fieldtype: 'Data', label: __('Account'), depends_on: 'eval:!doc.pipeline_account',
-						description: __('Type two letters to find existing deals, CRM leads and customers. No match: a new account is made with this name.') },
-					{ fieldname: 'customer', fieldtype: 'Link', options: 'Customer', label: __('Buyer'), depends_on: 'eval:!doc.pipeline_account',
+					{ fieldname: 'pipeline_account', fieldtype: 'Link', options: ACC_DT, label: this.L(__('Lead / Account'), __('Vendor')), default: preset ? preset.name : '',
+						get_query: () => ({ filters: { party_type: party } }),
+						description: this.L(__('The account on the Leads board. Leave empty to start a new account.'), __('The vendor on the Vendors board. Leave empty to start a new vendor.')) },
+					{ fieldname: 'account', fieldtype: 'Data', label: this.L(__('Account'), __('Vendor name')), depends_on: 'eval:!doc.pipeline_account',
+						description: this.L(__('Type two letters to find existing deals, CRM leads and customers. No match: a new account is made with this name.'),
+							__('Type two letters to find existing purchase deals and Suppliers. No match: a new vendor is made with this name.')) },
+					vend ? supplier_field : { fieldname: 'customer', fieldtype: 'Link', options: 'Customer', label: __('Buyer'), depends_on: 'eval:!doc.pipeline_account',
 						description: __('Optional. Choose an existing Customer to fill in the account and contact details.'),
 						onchange: () => {
 							const v = dlg.get_value('customer');
@@ -3469,7 +3646,7 @@
 					{ fieldname: 'co_html', fieldtype: 'HTML' },
 					{ fieldtype: 'Section Break', label: __('Products') },
 					{ fieldname: 'products_html', fieldtype: 'HTML' },
-					{ fieldname: 'value_override', fieldtype: 'Currency', label: __('Deal Value (manual)'), description: __('Optional. Leave empty to use the sum of the line values.') },
+					{ fieldname: 'value_override', fieldtype: 'Currency', label: this.L(__('Deal Value (manual)'), __('Purchase Value (manual)')), description: __('Optional. Leave empty to use the sum of the line values.') },
 				],
 				primary_action_label: __('Create deal'),
 				primary_action: v => submit(v, false),
@@ -3478,22 +3655,24 @@
 					const v = dlg.get_values(true) || {};
 					dlg.hide();
 					const o2 = {};
-					['pipeline_account', 'account', 'customer', 'stage', 'deal_owner', 'priority', 'next_step_due'].forEach(k => { if (v[k]) o2[k] = v[k]; });
+					['pipeline_account', 'account', 'customer', 'supplier', 'stage', 'deal_owner', 'priority', 'next_step_due'].forEach(k => { if (v[k]) o2[k] = v[k]; });
+					o2.party_type = party;
 					frappe.new_doc(DT, o2);
 				},
 			});
 			const submit = (v, allow_duplicate) => {
 				v = v || dlg.get_values(true) || {};
-				if (!v.pipeline_account && !(v.account || '').trim() && !v.customer) { frappe.msgprint(__('Please choose the account, or enter a new account name.')); return; }
+				if (!v.pipeline_account && !(v.account || '').trim() && !v.customer && !v.supplier) { frappe.msgprint(__('Please choose the account, or enter a new account name.')); return; }
 				if (follow_needed(v.stage) && !v.next_step_due) { frappe.msgprint(__('Please set a Next Follow-up date. It is required for deals in {0}.', [__(v.stage)])); return; }
 				const used = rows.filter(r => r.product_line || +r.total_grams || +r.price_per_gram);
 				const bad = used.findIndex(r => !r.product_line);
 				if (bad >= 0) { frappe.msgprint(__('Product {0}: please choose a product line, or remove the row.', [rows.indexOf(used[bad]) + 1])); return; }
 				const values = {};
-				const keys = v.pipeline_account ? ['pipeline_account'] : ['account', 'customer'];
+				const keys = v.pipeline_account ? ['pipeline_account'] : ['account', vend ? 'supplier' : 'customer'];
 				keys.concat(['stage', 'deal_owner', 'priority', 'next_step_due', 'value_override'])
 					.forEach(k => { if (v[k] !== undefined && v[k] !== null && v[k] !== '' && !(NUM_FIELDS.includes(k) && !+v[k])) values[k] = v[k]; });
 				if (co.length) values.co_owners = co.slice();
+				values.party_type = party;
 				values.deal_products = used.map(r => ({ product_line: r.product_line, tier: r.tier || '', total_grams: +r.total_grams || 0, price_per_gram: +r.price_per_gram || 0 }));
 				if (allow_duplicate) values.allow_duplicate = 1;
 				const acc = v.pipeline_account ? this.find(v.pipeline_account) : null;
@@ -3502,7 +3681,7 @@
 					dlg.enable_primary_action();
 					if (r && r.duplicate) { this.duplicate_prompt(r.duplicate, dlg, () => submit(v, true)); return; }
 					dlg.hide();
-					frappe.show_alert({ message: __('Deal created for {0}', [acc ? acc.account : (values.account || values.customer)]), indicator: 'green' });
+					frappe.show_alert({ message: this.L(__('Deal created for {0}', [acc ? acc.account : (values.account || values.customer)]), __('Purchase deal created for {0}', [acc ? acc.account : (values.account || values.supplier)])), indicator: 'green' });
 					this.load().then(() => this.open(r));
 				}).catch(() => dlg.enable_primary_action());
 			};
@@ -3539,7 +3718,7 @@
 			});
 			render_co();
 			render_rows();
-			this.account_search(dlg);
+			this.account_search(dlg, 'deal');
 			dlg.show();
 			this._new_dlg = dlg;
 		}
@@ -3571,8 +3750,12 @@
 		}
 
 		// New Deal > Account: search-as-you-type over deals on this board, CRM leads and Customers (5 each).
-		account_search(dlg) {
-			const ctl = dlg.fields_dict.account;
+		// board "lead" (New Lead > Account): lead accounts instead of deals, and a CRM lead comes over as a lead card.
+		account_search(dlg, board) {
+			const lead = board === 'lead';
+			const vend = this.vend();
+			const fld = lead ? 'account_name' : 'account';
+			const ctl = dlg.fields_dict[fld];
 			if (!ctl || !ctl.$input) return;
 			const $in = ctl.$input.attr({ autocomplete: 'off', role: 'combobox', 'aria-autocomplete': 'list', 'aria-expanded': 'false', 'aria-controls': 'sob-acc-list' });
 			const $list = $(`<div class="sob-acc-list" id="sob-acc-list" role="listbox" hidden></div>`).insertAfter($in);
@@ -3591,9 +3774,19 @@
 				const cust = Object.assign((r, i) => `<div class="sob-acc-item" role="option" id="sob-acc-${i}" data-acc-i="${i}">
 						<span class="sob-acc-main"><b>${esc(r.title)}</b><span class="sob-muted">${esc([__('Customer'), r.group].filter(Boolean).join(' · '))}</span></span>
 						${open_icon('/app/customer/' + encodeURIComponent(r.name))}</div>`, { kind: 'customer' });
-				const html = sec(__('Deals on this board'), res.deals || [], deal) + sec(__('CRM leads'), res.crm_leads || [], lead) + sec(__('Customers'), res.customers || [], cust);
+				const acc = Object.assign((r, i) => `<div class="sob-acc-item" role="option" id="sob-acc-${i}" data-acc-i="${i}">
+						<span class="sob-acc-main"><b>${esc(r.account)}</b><span class="sob-muted">${esc([__(r.status), r.owner_name].filter(Boolean).join(' · '))}</span></span>
+						${r.can_open ? open_icon('/app/' + ROUTE + '?account=' + encodeURIComponent(r.name)) : ''}</div>`, { kind: 'account' });
+				const sup = Object.assign((r, i) => `<div class="sob-acc-item" role="option" id="sob-acc-${i}" data-acc-i="${i}">
+						<span class="sob-acc-main"><b>${esc(r.title)}</b><span class="sob-muted">${esc([__('Supplier'), r.group].filter(Boolean).join(' · '))}${r.on_board ? ' · ' + esc(__('On board')) : ''}</span></span>
+						${open_icon('/app/supplier/' + encodeURIComponent(r.name))}</div>`, { kind: 'supplier' });
+				const html = vend
+					? (lead ? sec(__('Vendors on this board'), res.accounts || [], acc) : sec(__('Purchase deals on this board'), res.deals || [], deal)) + sec(__('Suppliers'), res.suppliers || [], sup)
+					: (lead ? sec(__('Leads on this board'), res.accounts || [], acc) : sec(__('Deals on this board'), res.deals || [], deal)) + sec(__('CRM leads'), res.crm_leads || [], lead) + sec(__('Customers'), res.customers || [], cust);
 				idx = -1;
-				$list.html(html || `<div class="sob-acc-none">${esc(__('No match. Save creates a new deal for "{0}".', [$in.val().trim()]))}</div>`).prop('hidden', false);
+				const none = vend ? (lead ? __('No match. Save creates a new vendor for "{0}".', [$in.val().trim()]) : __('No match. Save creates a new purchase deal for "{0}".', [$in.val().trim()]))
+					: lead ? __('No match. Save creates a new lead for "{0}".', [$in.val().trim()]) : __('No match. Save creates a new deal for "{0}".', [$in.val().trim()]);
+				$list.html(html || `<div class="sob-acc-none">${esc(none)}</div>`).prop('hidden', false);
 				$in.attr('aria-expanded', 'true');
 			};
 			const hide = () => { $list.prop('hidden', true); $in.attr('aria-expanded', 'false').removeAttr('aria-activedescendant'); };
@@ -3601,7 +3794,7 @@
 				const txt = ($in.val() || '').trim();
 				const mine = ++seq;
 				if (txt.length < 2) { hide(); return; }
-				frappe.xcall(M + 'search_accounts', { txt }).then(res => { if (mine === seq && document.activeElement === $in.get(0)) show(res || {}); });
+				frappe.xcall(M + 'search_accounts', { txt, board: lead ? 'lead' : '', side: vend ? 'Vendor' : 'Customer' }).then(res => { if (mine === seq && document.activeElement === $in.get(0)) show(res || {}); });
 			};
 			const mark = () => {
 				$list.find('.sob-acc-item').removeClass('on');
@@ -3611,23 +3804,32 @@
 				const r = items[i];
 				if (!r) return;
 				hide();
-				if (r.kind === 'deal') {
+				if (r.kind === 'account') {
+					if (!r.can_open) { frappe.msgprint(__('{0} is already on the Leads board ({1}, {2}). Ask {2} or a pipeline manager to add you as a co-owner.', [r.account, __(r.status), r.owner_name])); return; }
+					dlg.hide();
+					this.open_deal(r.name);
+				} else if (r.kind === 'deal') {
 					if (!r.can_open) { frappe.msgprint(__('{0} is already on the board ({1}, {2}). Ask {2} or a pipeline manager to add you as a co-owner.', [r.account, __(r.stage), r.owner_name])); return; }
 					dlg.hide();
 					this.open_deal(r.name);
 				} else if (r.kind === 'crm') {
 					if (r.on_board) { dlg.hide(); this.open_deal(r.on_board); return; }
 					if (!r.can_import) { frappe.msgprint(__('{0} is owned by {1} in CRM. Only its owner, a co-owner or a pipeline manager can send it to the board.', [r.title, r.owner_name])); return; }
-					frappe.xcall(M + 'import_crm_leads', { names: [r.name] }).then(res => {
+					frappe.xcall(M + 'import_crm_leads', { names: [r.name], board: lead ? 'lead' : '' }).then(res => {
 						const c = (res.created || [])[0];
 						if (!c) { frappe.msgprint(((res.skipped || [])[0] || {}).reason || __('The CRM lead could not be sent to the board.')); return; }
 						dlg.hide();
-						frappe.show_alert({ message: __('Deal created from CRM lead {0}', [r.title]), indicator: 'green' });
-						this.load().then(() => this.open(c.deal));
+						frappe.show_alert({ message: lead ? __('Lead created from CRM lead {0}', [r.title]) : __('Deal created from CRM lead {0}', [r.title]), indicator: 'green' });
+						this.load().then(() => this.open(lead ? c.account : c.deal));
 					});
 				} else if (r.kind === 'customer') {
-					dlg.set_value('account', r.title);
+					dlg.set_value(fld, r.title);
 					dlg.set_value('customer', r.name);
+				} else if (r.kind === 'supplier') {
+					if (r.on_board && lead) { dlg.hide(); this.open_deal(r.on_board); return; }
+					if (r.on_board && dlg.fields_dict.pipeline_account) { dlg.set_value('pipeline_account', r.on_board); return; }
+					dlg.set_value(fld, r.title);
+					dlg.set_value('supplier', r.name);
 				}
 			};
 			$in.on('input', frappe.utils.debounce(search, 250));
@@ -3890,13 +4092,27 @@
 			const me = this.data.user;
 			const choices = this.owner_choices(null);
 			const statuses = this.stages_of('lead');
-			const lines = this.s.product_lines || [];
-			const tier_opts = line => [''].concat(this.tiers_for(line));
+			const vend = this.vend();
+			const vendor_fields = [
+				{ fieldname: 'supplier', fieldtype: 'Link', options: 'Supplier', label: __('Supplier'),
+					description: __('Optional. For an existing Supplier: fills the name and contact details.'),
+					onchange: () => {
+						const c = dlg.get_value('supplier');
+						if (!c || dlg.get_value('account_name')) return;
+						frappe.db.get_value('Supplier', c, 'supplier_name').then(r => {
+							const n = r && r.message && r.message.supplier_name;
+							if (n && !dlg.get_value('account_name') && dlg.get_value('supplier') === c) dlg.set_value('account_name', n);
+						});
+					} },
+				{ fieldname: 'vendor_type', fieldtype: 'Select', label: __('Vendor Type'), options: [''].concat(this.s.lists.vendor_type || []) },
+			];
 			const dlg = new frappe.ui.Dialog({
-				title: __('New Lead'),
+				title: this.L(__('New Lead'), __('New Vendor')),
+				size: 'large',
 				fields: [
-					{ fieldname: 'account_name', fieldtype: 'Data', label: __('Account'), description: __('Required unless you choose a Customer.') },
-					{ fieldname: 'customer', fieldtype: 'Link', options: 'Customer', label: __('Customer'),
+					{ fieldname: 'account_name', fieldtype: 'Data', label: this.L(__('Account'), __('Vendor')), description: this.L(__('Type two letters to find existing leads, CRM leads and customers. No match: a new lead is made with this name.'),
+						__('Type two letters to find existing vendors and Suppliers. No match: a new vendor is made with this name.')) },
+				].concat(vend ? vendor_fields : [{ fieldname: 'customer', fieldtype: 'Link', options: 'Customer', label: __('Customer'),
 						description: __('Optional. For an existing customer: fills the name and contact details.'),
 						onchange: () => {
 							const c = dlg.get_value('customer');
@@ -3905,8 +4121,8 @@
 								const n = r && r.message && r.message.customer_name;
 								if (n && !dlg.get_value('account_name') && dlg.get_value('customer') === c) dlg.set_value('account_name', n);
 							});
-						} },
-					{ fieldname: 'lead_status', fieldtype: 'Select', label: __('Lead status'), reqd: 1, options: statuses.map(x => ({ value: x.name, label: __(x.name) })), default: this.s.first_status || (statuses[0] || {}).name },
+						} }]).concat([
+					{ fieldname: 'lead_status', fieldtype: 'Select', label: this.L(__('Lead status'), __('Vendor status')), reqd: 1, options: statuses.map(x => ({ value: x.name, label: __(x.name) })), default: this.s.first_status || (statuses[0] || {}).name },
 					{ fieldname: 'account_owner', fieldtype: 'Select', label: __('Relationship manager'), reqd: 1, options: choices.map(o => ({ value: o.user, label: o.name })),
 						default: choices.some(o => o.user === me) ? me : (choices[0] || {}).user },
 					{ fieldname: 'next_step_due', fieldtype: 'Date', label: __('Next Follow-up') },
@@ -3918,51 +4134,66 @@
 					{ fieldname: 'phone', fieldtype: 'Data', label: __('Phone') },
 					{ fieldname: 'email', fieldtype: 'Data', options: 'Email', label: __('Email') },
 					{ fieldname: 'lead_source', fieldtype: 'Select', label: __('Lead Source'), options: [''].concat(this.s.lists.lead_source || []) },
-					{ fieldtype: 'Section Break', label: __('Volume and demand'), description: __('Optional. More product lines can be added on the account.') },
-					{ fieldname: 'product_line', fieldtype: 'Select', label: __('Product Line'), options: [''].concat(lines),
-						onchange: () => {
-							const line = dlg.get_value('product_line');
-							const t = tier_opts(line);
-							dlg.set_df_property('tier', 'options', t);
-							dlg.set_df_property('tier', 'read_only', t.length > 1 ? 0 : 1);
-							if (!t.includes(dlg.get_value('tier'))) dlg.set_value('tier', '');
-							// the unit comes from the line's SKUs: lb for fresh frozen, g or kg for extracts
-							const lb = this.fam_of(line) === 'lb';
-							const units = lb ? ['lb'] : ['g', 'kg'];
-							dlg.set_df_property('uom', 'options', units);
-							dlg.set_value('uom', units.includes(this.unit_of(line)) ? this.unit_of(line) : units[0]);
-							dlg.set_df_property('uom', 'read_only', lb ? 1 : 0);
-							dlg.set_df_property('price', 'label', lb ? __('Price per lb') : __('Price per Gram'));
-						} },
-					{ fieldname: 'tier', fieldtype: 'Select', label: __('Tier'), options: [''], read_only: 1 },
-					{ fieldname: 'activity', fieldtype: 'Select', label: __('They'), options: [{ value: 'Procure', label: __('Procure (buy)') }, { value: 'Produce', label: __('Produce (make)') }], default: 'Procure' },
-					{ fieldname: 'weekly_volume', fieldtype: 'Float', label: __('Volume / week') },
-					{ fieldtype: 'Column Break' },
-					{ fieldname: 'wants_qty', fieldtype: 'Float', label: __('Wants from us') },
-					{ fieldname: 'wants_per', fieldtype: 'Select', label: __('Per'), options: [{ value: 'Month', label: __('Month') }, { value: 'Week', label: __('Week') }], default: 'Month' },
-					{ fieldname: 'uom', fieldtype: 'Select', label: __('Unit'), options: ['g', 'kg'], default: 'g', description: __('Set by the product line: lb for fresh frozen, g or kg for extracts') },
-					{ fieldname: 'price', fieldtype: 'Currency', label: __('Price per Gram'), description: __('Empty uses the product line\'s default price') },
-				],
+					{ fieldtype: 'Section Break', label: this.L(__('Volume and demand'), __('Supply')), description: this.L(__('Optional. Per product line: what they procure or produce each week, and what they want from us.'),
+						__('Optional. Per product line: what they produce each week, and what they can supply us.')) },
+					{ fieldname: 'volume_html', fieldtype: 'HTML' },
+				]),
 				primary_action_label: __('Create lead'),
 				primary_action: v => {
-					if (!(v.account_name || '').trim() && !v.customer) { frappe.msgprint(__('Please enter the account name or choose a Customer.')); return; }
-					const values = {};
-					['account_name', 'customer', 'lead_status', 'account_owner', 'next_step_due', 'contact_name', 'phone', 'email', 'lead_source']
+					if (!(v.account_name || '').trim() && !v.customer && !v.supplier) { frappe.msgprint(this.L(__('Please enter the account name or choose a Customer.'), __('Please enter the vendor name or choose a Supplier.'))); return; }
+					const values = { party_type: vend ? 'Vendor' : 'Customer' };
+					['account_name', 'customer', 'supplier', 'vendor_type', 'lead_status', 'account_owner', 'next_step_due', 'contact_name', 'phone', 'email', 'lead_source']
 						.forEach(k => { if (v[k]) values[k] = v[k]; });
 					const co = (v.co_owners || []).filter(u => u && u !== v.account_owner);
 					if (co.length) values.co_owners = co;
-					if (v.product_line) {
-						values.volume = [{ product_line: v.product_line, tier: v.tier || '', activity: v.activity || 'Procure', weekly_volume: +v.weekly_volume || 0,
-							wants_qty: +v.wants_qty || 0, wants_per: v.wants_per || 'Month', uom: v.uom || 'g', price: +v.price || 0 }];
+					const used = rows.filter(r => r.product_line || +r.weekly_volume || +r.wants_qty);
+					const bad = used.findIndex(r => !r.product_line);
+					if (bad >= 0) { frappe.msgprint(__('Product line {0}: please choose a product line, or remove the row.', [rows.indexOf(used[bad]) + 1])); return; }
+					if (used.length) {
+						values.volume = used.map(r => ({ product_line: r.product_line, tier: r.tier || '', activity: r.activity || 'Procure', weekly_volume: +r.weekly_volume || 0,
+							wants_qty: +r.wants_qty || 0, wants_per: r.wants_per || 'Month', uom: r.uom || 'g', price: +r.price || 0 }));
 					}
 					dlg.disable_primary_action();
 					frappe.xcall(M + 'create_account', { values }).then(name => {
 						dlg.hide();
-						frappe.show_alert({ message: __('{0} added to the Leads board', [values.account_name || values.customer]), indicator: 'green' });
+						frappe.show_alert({ message: this.L(__('{0} added to the Leads board', [values.account_name || values.customer]), __('{0} added to the Vendors board', [values.account_name || values.supplier])), indicator: 'green' });
 						this.load().then(() => this.open(name, values.volume ? 'overview' : 'volume'));
 					}).catch(() => dlg.enable_primary_action());
 				},
 			});
+			// Volume rows: the account drawer's editor, kept in the dialog until Create lead
+			this._k = this._k || 0;
+			const blank = () => ({ key: 'n' + (++this._k), product_line: this.state.prods.length === 1 ? this.state.prods[0] : '', tier: '', activity: vend ? 'Produce' : 'Procure',
+				weekly_volume: '', wants_qty: '', wants_per: 'Month', uom: 'g', price: '' });
+			const rows = [blank()];
+			const fix_unit = r => { const units = this.fam_of(r.product_line) === 'lb' ? ['lb'] : ['g', 'kg']; r.uom = units.includes(this.unit_of(r.product_line)) ? this.unit_of(r.product_line) : units[0]; };
+			if (rows[0].product_line) fix_unit(rows[0]);
+			const render_rows = focus => {
+				const $w = dlg.fields_dict.volume_html.$wrapper;
+				$w.html(this.vol_editor({ name: '__new_lead' }, { rows, bare: true }));
+				if (focus) { const el = $w.find(`[data-vol="${focus}"] [data-vol-field="product_line"]`).get(0); if (el) el.focus(); }
+			};
+			dlg.$wrapper.addClass('sob-new-deal');
+			dlg.$wrapper.on('click', '[data-act="vol-add"]', () => { const r = blank(); rows.push(r); render_rows(r.key); });
+			dlg.$wrapper.on('click', '[data-vol-remove]', e => { const k = $(e.currentTarget).attr('data-vol-remove'); const i = rows.findIndex(r => r.key === k); if (i >= 0) rows.splice(i, 1); render_rows(); });
+			dlg.$wrapper.on('change', '[data-vol-field]', e => {
+				const el = e.currentTarget, f = el.getAttribute('data-vol-field');
+				const r = rows.find(x => x.key === $(el).closest('[data-vol]').attr('data-vol'));
+				if (!r) return;
+				let v = el.value;
+				if (['weekly_volume', 'wants_qty', 'price'].includes(f)) {
+					v = v === '' ? 0 : Number(v);
+					if (!isFinite(v) || v < 0) { frappe.show_alert({ message: __('Please enter a number of 0 or more.'), indicator: 'red' }); el.value = r[f] || ''; return; }
+				}
+				r[f] = v;
+				if (f === 'product_line') {
+					if (r.tier && !this.tiers_for(v).includes(r.tier)) r.tier = '';
+					fix_unit(r);
+				}
+				render_rows();
+			});
+			render_rows();
+			this.account_search(dlg, 'lead');
 			dlg.show();
 		}
 
@@ -4089,6 +4320,7 @@
 			const $r = this.$root, $d = this.$drawer;
 			$r.on('click', '[data-view]', e => this.set({ view: $(e.currentTarget).attr('data-view') }));
 			$r.on('click', '[data-board]', e => this.set({ board: $(e.currentTarget).attr('data-board') }));
+			$r.on('click', '[data-pside]', e => this.set_side($(e.currentTarget).attr('data-pside')));
 			$r.on('click', '[data-measure]', e => this.set({ measure: $(e.currentTarget).attr('data-measure') }));
 			// totals for All products, Extracts, Fresh Frozen, Tolling: arrows, dots, arrow keys and a swipe on touch
 			$r.on('click', '[data-kpage]', e => this.set_kgroup(+$(e.currentTarget).attr('data-kpage')));
@@ -4352,6 +4584,10 @@
 			$d.on('click', '[data-act="delete"]', () => this.delete_record(this.state.sel));
 			$d.on('click', '[data-act="merge-deal"]', () => this.merge_records('deal', [this.state.sel]));
 			$d.on('click', '[data-act="quote"]', () => this.create_quotation(this.state.sel));
+			$d.on('click', '[data-act="supplier-pick"]', () => this.pick_supplier(this.state.sel));
+			$d.on('click', '[data-act="supplier-create"]', () => this.purchase_action('create_supplier', this.state.sel, r => __('Supplier {0} created and linked', [r])));
+			$d.on('click', '[data-act="rfq"]', () => this.purchase_action('request_quotation', this.state.sel, r => __('Draft Request for Quotation {0} created', [r])));
+			$d.on('click', '[data-act="po"]', () => this.purchase_action('create_purchase_order', this.state.sel, r => __('Draft Purchase Order {0} created', [r])));
 			$d.on('click', '[data-act="won"]', () => this.apply(this.state.sel, { stage: this.won_stage().name }, __('Marked as won')));
 			$d.on('click', '[data-act="lost"]', () => this.apply(this.state.sel, { stage: this.lost_stage().name }, __('Marked as lost')));
 

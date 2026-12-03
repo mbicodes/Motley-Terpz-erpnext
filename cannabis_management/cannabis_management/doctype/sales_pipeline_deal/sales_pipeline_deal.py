@@ -11,14 +11,19 @@ from cannabis_management import sales_ops, sales_ops_calendar
 
 
 class SalesPipelineDeal(Document):
+	def is_vendor(self):
+		return self.party_type == "Vendor"
+
 	def validate(self):
-		s = sales_ops.get_settings()
+		self.party_type = sales_ops.side_of(self.party_type)
+		s = sales_ops.get_settings(self.party_type)
 		self.account = (self.account or "").strip()
 		if not self.priority:
 			self.priority = sales_ops.default_priority(s)
 		st = sales_ops.stage_info(s, self.stage)
 		if not st:
-			frappe.throw(_("Stage {0} is not set up in Sales Pipeline Settings.").format(self.stage))
+			frappe.throw(_("Stage {0} is not set up in Sales Pipeline Settings{1}.").format(
+				self.stage, " (" + _("Vendor") + ")" if self.is_vendor() else ""))
 		self._clean_co_owners()
 		self._check_owner(s)
 		self._prefill_from_customer()
@@ -67,10 +72,14 @@ class SalesPipelineDeal(Document):
 		self.price_per_gram = amount / grams if grams else 0
 
 	def _set_stock_status(self, s, rows):
-		"""In stock / Short X (g, or lb for lb lines) against the sellable stock right now."""
+		"""In stock / Short X (g, or lb for lb lines) against the sellable stock right now. Vendors side: the stock on
+		hand of that product, Low below its reorder level."""
 		stock = sales_ops.stock_map(s)
 		for r in rows:
 			stk = sales_ops.stock_for(stock, r.product_line, r.tier)
+			if self.is_vendor():
+				r.stock_status = sales_ops.stock_label(s, r.product_line, stk) if stk else ""
+				continue
 			if not stk or not flt(r.total_grams):
 				r.stock_status = ""
 				continue
@@ -152,13 +161,17 @@ class SalesPipelineDeal(Document):
 				frappe.throw(_("Only the deal owner or a pipeline manager can change the co-owners."))
 
 	def _prefill_from_customer(self):
-		"""Buyer picked (new deal or a new Customer): fill the empty account and contact fields from the Customer."""
-		if not self.customer:
+		"""Buyer picked (new deal or a new Customer): fill the empty account and contact fields from the Customer
+		(the Supplier on the Vendors side)."""
+		field, doctype = ("supplier", "Supplier") if self.is_vendor() else ("customer", "Customer")
+		if self.is_vendor():
+			self.customer = self.lead = self.crm_lead = None
+		if not self.get(field):
 			return
 		before = self._before()
-		if before and before.customer == self.customer:
+		if before and before.get(field) == self.get(field):
 			return
-		info = sales_ops.customer_buyer_info(self.customer)
+		info = sales_ops.customer_buyer_info(self.get(field), doctype)
 		for field in ("account", "contact_name", "phone", "email", "location_address"):
 			if info.get(field) and not (self.get(field) or "").strip():
 				self.set(field, info[field])
@@ -168,10 +181,11 @@ class SalesPipelineDeal(Document):
 		A deal without a buyer takes the account's Customer / Lead and contact details."""
 		before = self._before()
 		if not self.pipeline_account:
-			self.pipeline_account = sales_ops.find_account(self.customer, self.lead, self.account)
-			if not self.pipeline_account and (self.account or self.customer):
+			self.pipeline_account = sales_ops.find_account(self.customer, self.lead, self.account, side=self.party_type, supplier=self.supplier)
+			if not self.pipeline_account and (self.account or self.customer or self.supplier):
 				acc = sales_ops.make_account({
-					"account_name": self.account, "account_owner": self.deal_owner, "customer": self.customer, "lead": self.lead,
+					"party_type": self.party_type, "account_name": self.account, "account_owner": self.deal_owner,
+					"customer": self.customer, "supplier": self.supplier, "lead": self.lead,
 					"contact_name": self.contact_name, "phone": self.phone, "email": self.email,
 					"location_address": self.location_address, "license_number": self.license_number, "lead_source": self.lead_source,
 				})
@@ -179,11 +193,22 @@ class SalesPipelineDeal(Document):
 		if not self.pipeline_account or (before and before.pipeline_account == self.pipeline_account and self.account):
 			return
 		acc = frappe.db.get_value(sales_ops.ACCOUNT, self.pipeline_account,
-			["account_name", "customer", "lead", "contact_name", "phone", "email", "location_address", "license_number"], as_dict=True)
+			["account_name", "party_type", "customer", "supplier", "lead", "contact_name", "phone", "email", "location_address", "license_number"],
+			as_dict=True)
 		if not acc:
 			return
+		if sales_ops.side_of(acc.party_type) != self.party_type:
+			frappe.throw(_("{0} is a {1} account; this deal is on the {2} side.").format(
+				acc.account_name, _(sales_ops.side_of(acc.party_type)), _(self.party_type)))
 		if not (self.account or "").strip():
 			self.account = acc.account_name
+		if self.is_vendor():
+			if not self.supplier and acc.supplier:
+				self.supplier = acc.supplier
+			for f in ("contact_name", "phone", "email", "location_address", "license_number"):
+				if acc.get(f) and not (self.get(f) or "").strip():
+					self.set(f, acc[f])
+			return
 		if not self.customer and not self.lead:
 			self.customer, self.lead = acc.customer, acc.lead
 		elif not self.customer and acc.customer:
@@ -202,7 +227,12 @@ class SalesPipelineDeal(Document):
 			frappe.throw(_("Please set a Next Follow-up date. It is required for deals in {0}.").format(st.name))
 		if st.is_closed and not st.is_won and not (self.lost_reason or "").strip():
 			frappe.throw(_("Please enter a Lost Reason before moving this deal to {0}.").format(st.name))
-		if st.is_closed and st.is_won and not self.customer:
+		if st.is_closed and st.is_won and self.is_vendor():
+			if not self.supplier:
+				frappe.throw(_("Please link a Supplier before moving this deal to {0}.").format(st.name))
+			if not self.purchase_order:
+				frappe.throw(_("Please create the Purchase Order (Create Purchase Order) before moving this deal to {0}.").format(st.name))
+		elif st.is_closed and st.is_won and not self.customer:
 			frappe.throw(_("Please link a Customer before moving this deal to {0}.").format(st.name))
 
 	def _log_stage(self):
@@ -227,7 +257,7 @@ class SalesPipelineDeal(Document):
 
 	def _link_party(self):
 		"""No Customer and no Lead yet: reuse a Lead with the same company name, else create one."""
-		if self.customer or self.lead or not self.account or self.flags.skip_lead:
+		if self.is_vendor() or self.customer or self.lead or not self.account or self.flags.skip_lead:
 			return
 		existing = frappe.db.sql(
 			"select name from `tabLead` where lower(trim(company_name)) = lower(%s) order by creation limit 1",
@@ -246,7 +276,7 @@ class SalesPipelineDeal(Document):
 		self.lead = lead.name
 
 	def on_update(self):
-		s = sales_ops.get_settings()
+		s = sales_ops.get_settings(self.party_type)
 		before = self.get_doc_before_save()
 		prev_owner = before.deal_owner if before else None
 		if self.deal_owner != prev_owner and not self.flags.in_merge:
@@ -283,8 +313,10 @@ class SalesPipelineDeal(Document):
 			return
 		acc = frappe.get_doc(sales_ops.ACCOUNT, self.pipeline_account)
 		acc.lead_status = target.name
-		if self.customer and not acc.customer:
+		if self.customer and not acc.customer and not self.is_vendor():
 			acc.customer = self.customer
+		if self.supplier and not acc.supplier and self.is_vendor():
+			acc.supplier = self.supplier
 		acc.flags.ignore_permissions = True
 		acc.save()
 

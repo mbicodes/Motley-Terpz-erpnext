@@ -17,9 +17,13 @@ CO_OWNER = "Sales Pipeline Co Owner"
 REQUIREMENT = "Sales Pipeline Requirement"
 # Stage rows with Board = Deal are deal stages; Board = Lead rows are the lead statuses of an account.
 BOARDS = ("Lead", "Deal")
+# Customers | Vendors switch: every account and deal has a party_type; stages, statuses and owners have a side.
+SIDES = ("Customer", "Vendor")
+PURCHASE_ROLES = ("Purchase Manager", "Purchase User")
 BOARD_ROUTE = "sales-operation-board"
 UNIT_GRAMS = {"g": 1.0, "kg": 1000.0, "lb": 453.59237}
 WEEKS_PER_MONTH = 52.0 / 12.0
+DEFAULT_VENDOR_TYPES = ["Grower / Farm", "Extractor / Tolling", "Hardware", "Packaging", "Lab / Testing", "Other"]
 DEFAULT_LOST_REASONS = [
 	"Price too high", "Failed testing / QC", "Went with another supplier", "No response from the buyer",
 	"Not the right product", "Timing / no budget", "Other",
@@ -55,10 +59,22 @@ def _plain_lines(text):
 	return out
 
 
-def get_settings():
-	"""Settings as a plain dict, memoised for the request."""
-	if getattr(frappe.local, "sales_ops_settings", None) is not None:
-		return frappe.local.sales_ops_settings
+def side_of(value):
+	"""Customer or Vendor: from a party type, a side, or a document / dict that has party_type."""
+	if value is not None and not isinstance(value, str):
+		value = value.get("party_type")
+	return "Vendor" if value == "Vendor" else "Customer"
+
+
+def get_settings(side=None):
+	"""Settings for one side of the board (Customer when not given) as a plain dict, memoised for the request.
+	Stages, lead statuses and owners are that side's rows; product lines and lists are shared."""
+	side = side_of(side)
+	memo = getattr(frappe.local, "sales_ops_settings", None)
+	if not isinstance(memo, dict):
+		memo = frappe.local.sales_ops_settings = {}
+	if memo.get(side) is not None:
+		return memo[side]
 	doc = frappe.get_cached_doc(SETTINGS)
 	stages = sorted(doc.get("stages") or [], key=lambda r: (cint(r.sort_order), r.idx))
 	all_rows = [
@@ -73,9 +89,10 @@ def get_settings():
 			is_won=cint(r.is_won),
 			notify_managers=cint(r.notify_managers),
 			is_active_customer=cint(r.get("is_active_customer")),
+			side=side_of(r.get("side")),
 		)
 		for r in stages
-		if (r.stage or "").strip()
+		if (r.stage or "").strip() and side_of(r.get("side")) == side
 	]
 	stage_list = [x for x in all_rows if x.board == "Deal"]
 	lead_statuses = [x for x in all_rows if x.board == "Lead"]
@@ -107,23 +124,28 @@ def get_settings():
 			line_units[r.product_line] = r.unit
 		if r.group and r.product_line not in line_groups:
 			line_groups[r.product_line] = r.group
+	all_owners = [
+		frappe._dict(
+			user=r.user,
+			name=(r.display_name or "").strip() or r.user,
+			colour=r.colour or "",
+			active=cint(r.active),
+			is_manager=cint(r.is_manager),
+			no_email=cint(r.get("no_email")),
+			side=r.get("side") if r.get("side") in ("Vendor", "Both") else "Customer",
+		)
+		for r in (doc.get("owners") or [])
+		if r.user
+	]
 	s = frappe._dict(
+		side=side,
 		stages=stage_list,
 		first_stage=open_stages[0].name if open_stages else (stage_list[0].name if stage_list else None),
 		lead_statuses=lead_statuses,
 		first_status=open_statuses[0].name if open_statuses else (lead_statuses[0].name if lead_statuses else None),
-		owners=[
-			frappe._dict(
-				user=r.user,
-				name=(r.display_name or "").strip() or r.user,
-				colour=r.colour or "",
-				active=cint(r.active),
-				is_manager=cint(r.is_manager),
-				no_email=cint(r.get("no_email")),
-			)
-			for r in (doc.get("owners") or [])
-			if r.user
-		],
+		# this side's owners (a pipeline manager owns on both sides); all_owners for names and manager checks
+		owners=[o for o in all_owners if o.side in (side, "Both") or o.is_manager],
+		all_owners=all_owners,
 		product_lines=product_lines,
 		product_line_names=line_names,
 		# {"Fresh Frozen": "lb", "VRR": "g"}: how the team counts each line
@@ -141,6 +163,7 @@ def get_settings():
 			lead_source=_plain_lines(doc.lead_source_options),
 			quick_notes=_plain_lines(doc.get("quick_note_options")),
 			lost_reasons=_plain_lines(doc.get("lost_reason_options")) or list(DEFAULT_LOST_REASONS),
+			vendor_type=_plain_lines(doc.get("vendor_type_options")) or list(DEFAULT_VENDOR_TYPES),
 		),
 		alerts=frappe._dict(
 			followup_overdue=cint(doc.alert_followup_overdue),
@@ -159,12 +182,26 @@ def get_settings():
 		unassigned_alert_days=cint(doc.unassigned_alert_days),
 		email_cc=_email_list(doc.get("email_cc")),
 	)
-	frappe.local.sales_ops_settings = s
+	memo[side] = s
 	return s
 
 
 def clear_settings_memo():
 	frappe.local.sales_ops_settings = None
+
+
+def can_see_side(side, user=None):
+	"""Vendors: Purchase Manager / Purchase User and pipeline managers. Customers: everyone else with access to the
+	board (a purchase-only user sees just the Vendors side); pipeline managers see both."""
+	user = user or frappe.session.user
+	if is_manager(user):
+		return True
+	roles = set(frappe.get_roles(user))
+	purchase = bool(roles & set(PURCHASE_ROLES))
+	if side_of(side) == "Vendor":
+		return purchase or any(o.user == user and o.active and o.side in ("Vendor", "Both") for o in get_settings("Vendor").all_owners)
+	sales = bool(roles & {"Sales User", "Sales Manager"})
+	return sales or not purchase
 
 
 def stage_info(s, stage):
@@ -203,7 +240,7 @@ def default_priority(s):
 
 
 def owner_label(s, user):
-	o = next((x for x in s.owners if x.user == user), None)
+	o = next((x for x in s.all_owners if x.user == user), None)
 	if o:
 		return o.name
 	return frappe.db.get_value("User", user, "full_name") or user if user else _("Unassigned")
@@ -225,7 +262,24 @@ def is_manager(user=None):
 		s = get_settings()
 	except Exception:
 		return False
-	return any(o.user == user and o.is_manager for o in s.owners)
+	return any(o.user == user and o.is_manager for o in s.all_owners)
+
+
+def side_condition(table, user=None):
+	"""SQL limiting records to the sides of the board the user may see ("" for both), or "1=0" for neither."""
+	cust, vend = can_see_side("Customer", user), can_see_side("Vendor", user)
+	if cust and vend:
+		return ""
+	if vend:
+		return "`tab{0}`.`party_type` = 'Vendor'".format(table)
+	if cust:
+		return "ifnull(`tab{0}`.`party_type`, '') != 'Vendor'".format(table)
+	return "1=0"
+
+
+def _and(*conds):
+	conds = [c for c in conds if c]
+	return " and ".join("({0})".format(c) for c in conds)
 
 
 def deal_query_conditions(user=None):
@@ -234,10 +288,10 @@ def deal_query_conditions(user=None):
 		return ""
 	# sales people see only the deals they are assigned to: owner or co-owner (not unassigned deals)
 	u = frappe.db.escape(user)
-	return (
+	return _and(side_condition(DEAL, user), (
 		"(`tab{dt}`.`deal_owner` = {u} or exists (select 1 from `tab{co}` spco"
 		" where spco.parent = `tab{dt}`.`name` and spco.parenttype = '{dt}' and spco.user = {u}))"
-	).format(dt=DEAL, co=CO_OWNER, u=u)
+	).format(dt=DEAL, co=CO_OWNER, u=u))
 
 
 def co_owner_users(name):
@@ -258,6 +312,8 @@ def deal_has_permission(doc, ptype=None, user=None, debug=False):
 	user = user or frappe.session.user
 	if is_manager(user):
 		return None
+	if not can_see_side(doc.get("party_type"), user):
+		return False
 	owner = doc.get("deal_owner") or ""
 	saved_owner = owner
 	saved = doc.get("name") and not doc.get("__islocal")
@@ -290,11 +346,11 @@ def account_query_conditions(user=None):
 		return ""
 	# the relationship manager, the account's co-owners, plus anyone working a deal on the account
 	u = frappe.db.escape(user)
-	return (
+	return _and(side_condition(ACCOUNT, user), (
 		"(`tab{acc}`.`account_owner` = {u} or exists (select 1 from `tab{co}` spaco"
 		" where spaco.parent = `tab{acc}`.`name` and spaco.parenttype = '{acc}' and spaco.user = {u})"
 		" or exists (select 1 from `tab{dt}` spd where spd.pipeline_account = `tab{acc}`.`name` and {deals}))"
-	).format(acc=ACCOUNT, co=CO_OWNER, dt=DEAL, u=u, deals=_deal_access_sql(user))
+	).format(acc=ACCOUNT, co=CO_OWNER, dt=DEAL, u=u, deals=_deal_access_sql(user)))
 
 
 def is_account_co_owner(name, user=None):
@@ -315,7 +371,11 @@ def works_account(name, user=None):
 
 def account_has_permission(doc, ptype=None, user=None, debug=False):
 	user = user or frappe.session.user
-	if is_manager(user) or ptype == "create":
+	if is_manager(user):
+		return None
+	if not can_see_side(doc.get("party_type"), user):
+		return False
+	if ptype == "create":
 		return None
 	saved = doc.get("name") and not doc.get("__islocal")
 	owner = (frappe.db.get_value(ACCOUNT, doc.get("name"), "account_owner") if saved else doc.get("account_owner")) or ""
@@ -349,25 +409,30 @@ def active_owner_query(doctype, txt, searchfield, start, page_len, filters):
 # ---------- buyer details from a Customer ----------
 
 
-def customer_buyer_info(customer):
-	"""Name, primary contact (name, phone, email) and primary address of a Customer, for prefilling a deal."""
+def customer_buyer_info(customer, doctype="Customer"):
+	"""Name, primary contact (name, phone, email) and primary address of a Customer (or a Supplier, doctype="Supplier"),
+	for prefilling a deal or account."""
 	if not customer:
 		return {}
+	key = "supplier" if doctype == "Supplier" else "customer"
 	c = frappe.db.get_value(
-		"Customer", customer,
-		["customer_name", "customer_primary_contact", "customer_primary_address", "email_id", "mobile_no"],
+		doctype, customer,
+		[key + "_name", key + "_primary_contact", key + "_primary_address", "email_id", "mobile_no"],
 		as_dict=True,
 	)
 	if not c:
 		return {}
+	c.customer_name = c.get(key + "_name")
+	c.customer_primary_contact = c.get(key + "_primary_contact")
+	c.customer_primary_address = c.get(key + "_primary_address")
 
-	def linked(doctype, primary_flag):
+	def linked(link_dt, primary_flag):
 		rows = frappe.db.sql(
 			"""select d.name from `tab{dt}` d
 			join `tabDynamic Link` dl on dl.parent = d.name and dl.parenttype = %(dt)s
-				and dl.link_doctype = 'Customer' and dl.link_name = %(c)s
-			order by d.{flag} desc, d.modified desc limit 1""".format(dt=doctype, flag=primary_flag),
-			{"dt": doctype, "c": customer},
+				and dl.link_doctype = %(party)s and dl.link_name = %(c)s
+			order by d.{flag} desc, d.modified desc limit 1""".format(dt=link_dt, flag=primary_flag),
+			{"dt": link_dt, "c": customer, "party": doctype},
 		)
 		return rows[0][0] if rows else None
 
@@ -424,11 +489,28 @@ def stock_map(s):
 		{"groups": tuple(groups)},
 		as_dict=True,
 	)
+	# reorder levels (Item > Auto Re-order) per item group and warehouse: the Vendors side marks a line Low below them
+	reorder = frappe.db.sql(
+		"""
+		SELECT i.item_group, ir.warehouse, w.company, SUM(ir.warehouse_reorder_level) AS level
+		FROM `tabItem Reorder` ir
+		JOIN `tabItem` i ON i.name = ir.parent
+		JOIN `tabWarehouse` w ON w.name = ir.warehouse
+		WHERE i.item_group IN %(groups)s AND i.stock_uom = 'Gram'
+		GROUP BY i.item_group, ir.warehouse, w.company
+		""",
+		{"groups": tuple(groups)},
+		as_dict=True,
+	)
 	out = {}
 	for r in s.product_lines:
 		if not r.item_groups:
 			continue
-		actual = on_orders = 0.0
+		actual = on_orders = level = 0.0
+		for x in reorder:
+			if x.item_group in r.item_groups and (x.warehouse in r.warehouses if r.warehouses else
+					(not s.stock_company or x.company == s.stock_company)):
+				level += flt(x.level)
 		for x in rows:
 			if x.item_group not in r.item_groups:
 				continue
@@ -443,6 +525,7 @@ def stock_map(s):
 			grams=max(0.0, actual - on_orders),
 			on_hand=actual,
 			on_orders=on_orders,
+			reorder_level=level,
 			groups=r.item_groups,
 			warehouses=r.warehouses or ([s.stock_company] if s.stock_company else []),
 		)
@@ -481,6 +564,18 @@ def short_label(s, product_line, grams):
 	if line_unit(s, product_line) == "lb":
 		return _("Short {0} lb").format(frappe.utils.fmt_money(flt(grams) / UNIT_GRAMS["lb"], precision=1))
 	return _("Short {0} g").format(frappe.utils.fmt_money(flt(grams), precision=0))
+
+
+def stock_label(s, product_line, stk):
+	"""Vendors side: '1,200 g in stock' (lb for lb lines), 'Low: ...' below the reorder level."""
+	grams = flt(stk.on_hand) if stk else 0.0
+	if line_unit(s, product_line) == "lb":
+		qty = _("{0} lb").format(frappe.utils.fmt_money(grams / UNIT_GRAMS["lb"], precision=1))
+	else:
+		qty = _("{0} g").format(frappe.utils.fmt_money(grams, precision=0))
+	if stk and flt(stk.reorder_level) and grams < flt(stk.reorder_level):
+		return _("Low: {0} in stock").format(qty)
+	return _("{0} in stock").format(qty)
 
 
 def lines_short(lines, stock):
@@ -648,8 +743,23 @@ def enrich_account(a, s, today, stats):
 	return a
 
 
-def find_account(customer=None, lead=None, name=None):
-	"""An existing account for this buyer: by Customer, then Lead, then the same account name."""
+def find_account(customer=None, lead=None, name=None, side=None, supplier=None):
+	"""An existing account for this buyer: by Customer, then Lead, then the same account name. Vendors side: by
+	Supplier, then the same name among vendor accounts (a customer and a vendor of the same name stay apart)."""
+	if side_of(side) == "Vendor":
+		if supplier:
+			hit = frappe.db.get_value(ACCOUNT, {"supplier": supplier, "party_type": "Vendor"}, "name", order_by="creation asc")
+			if hit:
+				return hit
+		name = (name or "").strip()
+		if name:
+			rows = frappe.db.sql(
+				"select name from `tab{0}` where party_type = 'Vendor' and lower(trim(account_name)) = lower(%s) order by creation limit 1".format(ACCOUNT),
+				name,
+			)
+			if rows:
+				return rows[0][0]
+		return None
 	if customer:
 		hit = frappe.db.get_value(ACCOUNT, {"customer": customer}, "name", order_by="creation asc")
 		if hit:
@@ -668,7 +778,8 @@ def find_account(customer=None, lead=None, name=None):
 	name = (name or "").strip()
 	if name:
 		rows = frappe.db.sql(
-			"select name from `tab{0}` where lower(trim(account_name)) = lower(%s) order by creation limit 1".format(ACCOUNT), name
+			"select name from `tab{0}` where ifnull(party_type, '') != 'Vendor' and lower(trim(account_name)) = lower(%s) order by creation limit 1".format(ACCOUNT),
+			name,
 		)
 		if rows:
 			return rows[0][0]
@@ -677,12 +788,13 @@ def find_account(customer=None, lead=None, name=None):
 
 def make_account(values, status=None):
 	"""New account from a deal (or the migration). values: account_name, owner, customer, lead, contact fields."""
-	s = get_settings()
+	s = get_settings(values.get("party_type"))
 	doc = frappe.new_doc(ACCOUNT)
-	doc.account_name = (values.get("account_name") or "").strip() or values.get("customer") or _("New account")
+	doc.party_type = s.side
+	doc.account_name = (values.get("account_name") or "").strip() or values.get("customer") or values.get("supplier") or _("New account")
 	doc.lead_status = status or s.first_status
 	doc.account_owner = values.get("account_owner")
-	for f in ("customer", "lead", "contact_name", "phone", "email", "location_address", "license_number", "lead_source", "next_step_due",
+	for f in ("customer", "supplier", "vendor_type", "lead", "contact_name", "phone", "email", "location_address", "license_number", "lead_source", "next_step_due",
 			"crm_lead", "relationship_notes"):
 		if values.get(f) and doc.meta.has_field(f):
 			doc.set(f, values[f])
@@ -698,7 +810,10 @@ def make_account(values, status=None):
 
 
 def deal_link(name):
-	return get_url("/app/{0}?deal={1}".format(BOARD_ROUTE, name))
+	"""Board link that opens the deal (or account), on the Vendors side for purchase records."""
+	dt = ACCOUNT if str(name or "").startswith("SPA-") else DEAL
+	side = "&side=vendor" if name and frappe.db.get_value(dt, name, "party_type") == "Vendor" else ""
+	return get_url("/app/{0}?{1}={2}{3}".format(BOARD_ROUTE, "account" if dt == ACCOUNT else "deal", name, side))
 
 
 def notify(users, subject, deal=None, html=None):
@@ -761,9 +876,10 @@ def send_daily_digest():
 		fields=[
 			"name", "account", "stage", "deal_owner", "next_step_due", "sample_date", "samples",
 			"stage_changed_on", "creation", "deal_value", "product_line", "tier", "total_grams",
-			"expected_close", "delivery_pickup",
+			"expected_close", "delivery_pickup", "party_type",
 		],
 	)
+	sv = get_settings("Vendor")
 	co_map = {}
 	for r in frappe.get_all(CO_OWNER, filters={"parenttype": DEAL}, fields=["parent", "user"], order_by="idx asc"):
 		co_map.setdefault(r.parent, []).append(r.user)
@@ -771,7 +887,8 @@ def send_daily_digest():
 	shared = {}
 	new_bucket = lambda: {"overdue": [], "followup_today": [], "stalled": [], "sample_due": []}  # noqa: E731
 	for d in rows:
-		enrich(d, s, today, {})
+		d.vendor = d.party_type == "Vendor"
+		enrich(d, sv if d.vendor else s, today, {})
 		if d.is_closed:
 			continue
 		# co-owners get every open shared deal under "Shared with you"
@@ -802,18 +919,23 @@ def send_daily_digest():
 			html = [
 				"<p>{0}</p>".format(_("Your Sales Operation Board for {0}:").format(formatdate(today))),
 			]
-			for key, title, date_field in sections:
-				if not bucket[key]:
-					continue
-				html.append("<h4 style='margin:14px 0 6px'>{0} ({1})</h4><ul>".format(title, len(bucket[key])))
-				for d in bucket[key]:
-					extra = formatdate(d[date_field]) if date_field and d.get(date_field) else _("{0} days in {1}").format(d.days_in_stage, d.stage)
-					html.append(
-						"<li><a href='{0}'>{1}</a> · {2} · {3}</li>".format(
-							deal_link(d.name), frappe.utils.escape_html(d.account), frappe.utils.escape_html(d.stage), extra
+			# customer items first; purchase deals under their own "Vendors" heading
+			for vendor in (False, True):
+				items = {key: [d for d in bucket[key] if d.vendor == vendor] for key, _t, _f in sections}
+				if vendor and any(items.values()):
+					html.append("<h3 style='margin:18px 0 6px'>{0}</h3>".format(_("Vendors")))
+				for key, title, date_field in sections:
+					if not items[key]:
+						continue
+					html.append("<h4 style='margin:14px 0 6px'>{0} ({1})</h4><ul>".format(title, len(items[key])))
+					for d in items[key]:
+						extra = formatdate(d[date_field]) if date_field and d.get(date_field) else _("{0} days in {1}").format(d.days_in_stage, d.stage)
+						html.append(
+							"<li><a href='{0}'>{1}</a> · {2} · {3}</li>".format(
+								deal_link(d.name), frappe.utils.escape_html(d.account), frappe.utils.escape_html(d.stage), extra
+							)
 						)
-					)
-				html.append("</ul>")
+					html.append("</ul>")
 			if mine:
 				html.append("<h4 style='margin:14px 0 6px'>{0} ({1})</h4><ul>".format(_("Shared with you"), len(mine)))
 				for d in mine:
@@ -880,7 +1002,8 @@ def _set_options(doctype, field, options):
 
 def sync_account_options(s):
 	"""Lead statuses, lead sources and product lines into the account and volume Select fields."""
-	_set_options(ACCOUNT, "lead_status", "\n".join(x.name for x in s.lead_statuses))
+	_set_options(ACCOUNT, "lead_status", "\n".join(_both(lambda x: x.lead_statuses)))
+	_set_options(ACCOUNT, "vendor_type", "\n" + "\n".join(s.lists.vendor_type))
 	_set_options(ACCOUNT, "lead_source", "\n" + "\n".join(s.lists.lead_source))
 	_set_options(VOLUME, "product_line", "\n".join(s.product_line_names))
 	_set_options(VOLUME, "tier", "\n" + "\n".join(s.lists.tier))
@@ -899,7 +1022,7 @@ def sync_deal_options(s):
 	sync_account_options(s)
 	meta = frappe.get_meta(DEAL)
 	wanted = {
-		"stage": "\n".join(x.name for x in s.stages),
+		"stage": "\n".join(_both(lambda x: x.stages)),
 		"product_line": "\n" + "\n".join(s.product_line_names),
 	}
 	for field, key in SELECT_SOURCES.items():
@@ -938,14 +1061,26 @@ def sync_deal_options(s):
 		frappe.clear_cache(doctype=DEAL)
 
 
-def recompute_probabilities(s):
-	"""Stage probability lives in Settings; keep stored probability / weighted value in step on every deal."""
-	for st in s.stages:
-		frappe.db.sql(
-			"""UPDATE `tab{dt}` SET probability = %(p)s, weighted_value = deal_value * %(p)s / 100
-			WHERE stage = %(stage)s AND (probability != %(p)s OR weighted_value != deal_value * %(p)s / 100)""".format(dt=DEAL),
-			{"p": st.probability, "stage": st.name},
-		)
+def _both(rows_of):
+	"""Stage / status names of both sides, Customer first, each once (for the Select options)."""
+	out = []
+	for side in SIDES:
+		for x in rows_of(get_settings(side)):
+			if x.name not in out:
+				out.append(x.name)
+	return out
+
+
+def recompute_probabilities(s=None):
+	"""Stage probability lives in Settings; keep stored probability / weighted value in step on every deal (both sides)."""
+	for side in SIDES:
+		for st in get_settings(side).stages:
+			frappe.db.sql(
+				"""UPDATE `tab{dt}` SET probability = %(p)s, weighted_value = deal_value * %(p)s / 100
+				WHERE stage = %(stage)s AND ifnull(party_type, 'Customer') = %(side)s
+				AND (probability != %(p)s OR weighted_value != deal_value * %(p)s / 100)""".format(dt=DEAL),
+				{"p": st.probability, "stage": st.name, "side": side},
+			)
 
 
 def publish_board_update(name=None):

@@ -16,22 +16,28 @@ class SalesPipelineSettings(Document):
 		for i, row in enumerate(self.stages or [], start=1):
 			row.stage = (row.stage or "").strip()
 			row.board = row.board if row.board in sales_ops.BOARDS else "Deal"
-			if row.stage in seen:
-				frappe.throw(_("Stage {0} is listed more than once.").format(row.stage))
-			seen.add(row.stage)
+			row.side = sales_ops.side_of(row.get("side"))
+			if (row.side, row.stage) in seen:
+				frappe.throw(_("Stage {0} is listed more than once for {1}.").format(row.stage, row.side))
+			seen.add((row.side, row.stage))
 			if not cint(row.sort_order):
 				row.sort_order = i * 10
 			if not cint(row.is_closed) or row.board == "Lead":
 				row.is_won = 0
 			if row.board == "Deal":
 				row.is_active_customer = 0
-		deal_rows = [r for r in self.stages or [] if r.board == "Deal"]
-		if not any(not cint(r.is_closed) for r in deal_rows):
-			frappe.throw(_("At least one deal stage (Board = Deal) must be open (not closed)."))
-		if not any(cint(r.is_closed) and cint(r.is_won) for r in deal_rows):
-			frappe.throw(_("Mark one closed deal stage as Counts as Won."))
-		if not any(r.board == "Lead" and not cint(r.is_closed) for r in self.stages or []):
-			frappe.throw(_("Add at least one open lead status (Board = Lead) for the Leads board."))
+		for side in sales_ops.SIDES:
+			rows = [r for r in self.stages or [] if r.side == side]
+			if side == "Vendor" and not rows:
+				continue  # the Vendors side is optional until it has stages
+			deal_rows = [r for r in rows if r.board == "Deal"]
+			label = "" if side == "Customer" else " (" + _("Vendor") + ")"
+			if not any(not cint(r.is_closed) for r in deal_rows):
+				frappe.throw(_("At least one deal stage (Board = Deal) must be open (not closed).") + label)
+			if not any(cint(r.is_closed) and cint(r.is_won) for r in deal_rows):
+				frappe.throw(_("Mark one closed deal stage as Counts as Won.") + label)
+			if not any(r.board == "Lead" and not cint(r.is_closed) for r in rows):
+				frappe.throw(_("Add at least one open lead status (Board = Lead) for the Leads board.") + label)
 		users = set()
 		for row in self.owners or []:
 			if row.user in users:
@@ -56,14 +62,17 @@ class SalesPipelineSettings(Document):
 		if not before:
 			return
 		old = {r.name: (r.stage or "").strip() for r in before.get("stages") or []}
+		side = {r.name: sales_ops.side_of(r.get("side")) for r in before.get("stages") or []}
 		for row in self.stages or []:
 			prev = old.get(row.name)
 			if prev and prev != row.stage:
 				if row.board == "Lead":
 					frappe.db.sql(
-						"update `tab{0}` set lead_status = %s where lead_status = %s".format(sales_ops.ACCOUNT), (row.stage, prev)
+						"update `tab{0}` set lead_status = %s where lead_status = %s and ifnull(party_type, 'Customer') = %s".format(sales_ops.ACCOUNT),
+						(row.stage, prev, side.get(row.name)),
 					)
 				else:
 					frappe.db.sql(
-						"update `tab{0}` set stage = %s where stage = %s".format(sales_ops.DEAL), (row.stage, prev)
+						"update `tab{0}` set stage = %s where stage = %s and ifnull(party_type, 'Customer') = %s".format(sales_ops.DEAL),
+						(row.stage, prev, side.get(row.name)),
 					)

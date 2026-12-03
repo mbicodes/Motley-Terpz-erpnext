@@ -109,7 +109,7 @@ def _account_rows(accounts=None):
 	if accounts:
 		filters["name"] = ("in", accounts)
 	rows = frappe.get_all(sales_ops.ACCOUNT, filters=filters,
-		fields=["name", "account_name", "lead_status", "account_owner", "next_step_due", "contact_name", "phone", "email"])
+		fields=["name", "party_type", "account_name", "lead_status", "account_owner", "next_step_due", "contact_name", "phone", "email"])
 	co = {}
 	if rows:
 		for r in frappe.get_all(sales_ops.CO_OWNER, filters={"parenttype": sales_ops.ACCOUNT, "parent": ("in", [a.name for a in rows])},
@@ -154,7 +154,7 @@ def _desired_account(a, s, cfg, enabled_users):
 
 def _deal_rows(deals=None):
 	filters = {"name": ("in", deals)} if deals else {}
-	fields = ["name", "account", "stage", "deal_owner", "deal_value", "product_line", "tier", "total_grams",
+	fields = ["name", "party_type", "account", "stage", "deal_owner", "deal_value", "product_line", "tier", "total_grams",
 		"contact_name", "phone", "email", "next_steps", "status_detail"] + [k[1] for k in KINDS]
 	rows = frappe.get_all(sales_ops.DEAL, filters=filters, fields=fields)
 	co = {}
@@ -258,9 +258,9 @@ def _sync(deals, accounts=None):
 	everything = not deals and not accounts
 	want = {}
 	for d in _deal_rows(deals) if everything or deals else []:
-		want.update(_desired(d, s, cfg, enabled_users))
+		want.update(_desired(d, sales_ops.get_settings(d.get("party_type")), cfg, enabled_users))
 	for a in _account_rows(accounts) if everything or accounts else []:
-		want.update(_desired_account(a, s, cfg, enabled_users))
+		want.update(_desired_account(a, sales_ops.get_settings(a.get("party_type")), cfg, enabled_users))
 
 	ev_filters = {KEY_FIELD: ("is", "set")}
 	if not everything:

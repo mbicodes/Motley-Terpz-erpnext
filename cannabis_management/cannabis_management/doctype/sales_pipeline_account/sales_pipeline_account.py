@@ -11,13 +11,25 @@ from cannabis_management import sales_ops, sales_ops_calendar
 
 
 class SalesPipelineAccount(Document):
+	def is_vendor(self):
+		return self.party_type == "Vendor"
+
 	def validate(self):
-		s = sales_ops.get_settings()
+		self.party_type = sales_ops.side_of(self.party_type)
+		s = sales_ops.get_settings(self.party_type)
 		self.account_name = (self.account_name or "").strip()
-		if not self.lead_status:
+		if not self.lead_status or (self.is_new() and not sales_ops.status_info(s, self.lead_status)
+				and self.lead_status == self.meta.get_field("lead_status").default):
+			# the field default is the customer side's first status
 			self.lead_status = s.first_status
 		if not sales_ops.status_info(s, self.lead_status):
-			frappe.throw(_("Lead status {0} is not set up in Sales Pipeline Settings.").format(self.lead_status))
+			frappe.throw(_("Lead status {0} is not set up in Sales Pipeline Settings{1}.").format(
+				self.lead_status, " (" + _("Vendor") + ")" if self.is_vendor() else ""))
+		if self.is_vendor():
+			self.customer = self.lead = self.crm_lead = None
+			for i, r in enumerate(self.get("compliance_docs") or [], start=1):
+				if not r.document_type:
+					frappe.throw(_("Compliance doc {0}: please choose the document.").format(i))
 		self._clean_co_owners()
 		self._check_owner(s)
 		self._check_co_owners(s)
@@ -85,12 +97,13 @@ class SalesPipelineAccount(Document):
 			frappe.throw(_("Only a pipeline manager can assign an account to someone else."))
 
 	def _prefill_from_customer(self):
-		if not self.customer:
+		field, doctype = ("supplier", "Supplier") if self.is_vendor() else ("customer", "Customer")
+		if not self.get(field):
 			return
 		before = self._before()
-		if before and before.customer == self.customer:
+		if before and before.get(field) == self.get(field):
 			return
-		info = sales_ops.customer_buyer_info(self.customer)
+		info = sales_ops.customer_buyer_info(self.get(field), doctype)
 		if info.get("account") and not self.account_name:
 			self.account_name = info["account"]
 		for field in ("contact_name", "phone", "email", "location_address"):
@@ -148,7 +161,7 @@ class SalesPipelineAccount(Document):
 
 	def _link_party(self):
 		"""No Customer and no Lead yet: reuse a Lead with the same company name, else create one."""
-		if self.customer or self.lead or not self.account_name or self.flags.skip_lead:
+		if self.is_vendor() or self.customer or self.lead or not self.account_name or self.flags.skip_lead:
 			return
 		rows = frappe.db.sql(
 			"select name from `tabLead` where lower(trim(company_name)) = lower(%s) order by creation limit 1", self.account_name
@@ -162,7 +175,7 @@ class SalesPipelineAccount(Document):
 		self.lead = lead.name
 
 	def on_update(self):
-		s = sales_ops.get_settings()
+		s = sales_ops.get_settings(self.party_type)
 		before = self.get_doc_before_save()
 		if before:
 			# deals keep showing the account's current name
@@ -176,6 +189,12 @@ class SalesPipelineAccount(Document):
 				frappe.db.sql(
 					"update `tab{0}` set customer = %s where pipeline_account = %s and ifnull(customer, '') = ''".format(sales_ops.DEAL),
 					(self.customer, self.name),
+				)
+			# a Supplier linked here reaches the purchase deals that have none yet (needed for quotations and POs)
+			if self.supplier and before.supplier != self.supplier:
+				frappe.db.sql(
+					"update `tab{0}` set supplier = %s where pipeline_account = %s and ifnull(supplier, '') = ''".format(sales_ops.DEAL),
+					(self.supplier, self.name),
 				)
 		if self.account_owner and (not before or before.account_owner != self.account_owner) and s.notify_on_reassign:
 			if before:
