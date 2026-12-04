@@ -2,12 +2,11 @@ import calendar
 import json
 
 import frappe
-from frappe.utils import add_days, cint, flt, getdate, nowdate
+from frappe.utils import add_days, flt, format_datetime, getdate, now_datetime, nowdate
 
 EDIT_ROLES = ("System Manager", "Sales Manager")
-EMOJIS = ["🏎", "🚙", "🛻", "🚜", "🏍", "🛵", "🚐", "🦖", "🐢"]
-
 DEFAULT_CONFIG = {"reps": []}
+UNASSIGNED = "No rep assigned"
 
 LINES = [
     {"key": "packaged_goods", "label": "Packaged Goods", "company": "Motley Terpz", "item_groups": ["Packaged goods"]},
@@ -42,14 +41,17 @@ def _seed_reps():
     names = frappe.get_all(
         "Sales Person", filters={"is_group": 0, "enabled": 1}, pluck="name", order_by="name"
     )
-    return [
-        {"sales_person": n, "emoji": EMOJIS[i % len(EMOJIS)], "active": 1}
-        for i, n in enumerate(names)
-    ]
+    return [{"sales_person": n, "active": 1} for n in names]
 
 
 def _can_edit():
     return bool(set(EDIT_ROLES) & set(frappe.get_roles()))
+
+
+def _excluded():
+    from cannabis_management.api.jamie import _get_excluded_customers
+
+    return _get_excluded_customers()
 
 
 def _group_map():
@@ -123,13 +125,37 @@ def _month_targets(first, share, gmap, out):
             o["lines"][key] = o["lines"].get(key, 0) + flt(t.target_amount) * factor
 
 
-def _sales_rows(doctype, first, last, company):
-    from cannabis_management.api.jamie import _get_excluded_customers
+def _teams(keys):
+    by_type = {}
+    for parenttype, parent in keys:
+        if parent:
+            by_type.setdefault(parenttype, set()).add(parent)
+    teams = {}
+    for parenttype, parents in by_type.items():
+        for t in frappe.get_all(
+            "Sales Team", filters={"parenttype": parenttype, "parent": ["in", list(parents)]},
+            fields=["parent", "sales_person", "allocated_percentage"],
+        ):
+            teams.setdefault((parenttype, t.parent), []).append(t)
+    return teams
 
+
+def _shares(team):
+    team = [t for t in team or [] if flt(t.allocated_percentage) > 0 and t.sales_person]
+    total = sum(flt(t.allocated_percentage) for t in team)
+    scale = 100 / total if total > 100 else 1
+    out = [(t.sales_person, flt(t.allocated_percentage) * scale / 100) for t in team]
+    rest = 1 - sum(s for _, s in out)
+    if rest > 1e-9:
+        out.append((None, rest))
+    return out
+
+
+def _sales_rows(doctype, first, last, company, excluded):
     date_field = "transaction_date" if doctype == "Sales Order" else "posting_date"
     items = frappe.db.sql(
         f"""
-        select d.name, d.customer, d.company, d.{date_field} as dt,
+        select d.name, d.customer, d.customer_name, d.company, d.{date_field} as dt,
                coalesce(it.item_group, i.item_group) as item_group,
                i.base_net_amount as amt, i.stock_qty as qty
         from `tab{doctype}` d
@@ -139,23 +165,17 @@ def _sales_rows(doctype, first, last, company):
           and d.customer not in %(ic)s
           {"and d.company = %(company)s" if company else ""}
         """,
-        {"a": first, "b": last, "company": company, "ic": _get_excluded_customers()}, as_dict=True,
+        {"a": first, "b": last, "company": company, "ic": excluded}, as_dict=True,
     )
     if not items:
-        return []
-    teams = {}
-    for parenttype, parents in ((doctype, {r.name for r in items}), ("Customer", {r.customer for r in items})):
-        for t in frappe.get_all(
-            "Sales Team", filters={"parenttype": parenttype, "parent": ["in", list(parents)]},
-            fields=["parent", "sales_person", "allocated_percentage"],
-        ):
-            teams.setdefault((parenttype, t.parent), []).append(t)
+        return [], 0, 0
+    teams = _teams({(doctype, r.name) for r in items} | {("Customer", r.customer) for r in items})
     rows = []
     for r in items:
-        for t in teams.get((doctype, r.name)) or teams.get(("Customer", r.customer)) or []:
-            share = flt(t.allocated_percentage) / 100
-            rows.append(frappe._dict(r, sales_person=t.sales_person, amt=flt(r.amt) * share, qty=flt(r.qty) * share))
-    return rows
+        team = teams.get((doctype, r.name)) or teams.get(("Customer", r.customer))
+        for sp, share in _shares(team):
+            rows.append(frappe._dict(r, sales_person=sp, amt=flt(r.amt) * share, qty=flt(r.qty) * share))
+    return rows, sum(flt(r.amt) for r in items), len({r.name for r in items})
 
 
 @frappe.whitelist()
@@ -170,77 +190,80 @@ def get_race(from_date=None, to_date=None, company=None, basis="Sales Invoice"):
     days = (last - first).days + 1
     day = min(max((today - first).days + 1, 0), days)
     pace = day / days
+    as_of = min(max(today, first), last)
 
-    cfg = get_config()
-    config = cfg["config"]
-    reps = [r for r in config["reps"] if r.get("active", 1)]
+    reps = [r["sales_person"] for r in get_config()["config"]["reps"] if r.get("active", 1)]
     keys = [l["key"] for l in LINES]
     gmap = _group_map()
+    excluded = _excluded()
 
     doctype = "Sales Order" if basis == "Sales Order" else "Sales Invoice"
-    rows = _sales_rows(doctype, first, last, company)
+    rows, book_total, book_docs = _sales_rows(doctype, first, last, company, excluded)
 
-    week_start = add_days(today, -6)
-    stats = {
-        r["sales_person"]: {"sold": 0, "week": 0, "qty": 0, "lines": {k: 0 for k in keys}, "docs": {}}
-        for r in reps
-    }
+    week_start = add_days(as_of, -6)
+
+    def bucket():
+        return {"sold": 0, "week": 0, "qty": 0, "lines": {k: 0 for k in keys}, "docs": {}}
+
+    stats = {sp: bucket() for sp in reps}
+    outside = {}
     for row in rows:
-        s = stats.get(row.sales_person)
+        s = stats.get(row.sales_person) if row.sales_person else None
         if s is None:
-            continue
-        key = _line(gmap, row.item_group, row.company)
+            s = outside.setdefault(row.sales_person or UNASSIGNED, bucket())
         amt = flt(row.amt)
         s["sold"] += amt
         s["qty"] += flt(row.qty)
-        s["lines"][key] += amt
-        if getdate(row.dt) >= week_start:
+        s["lines"][_line(gmap, row.item_group, row.company)] += amt
+        if week_start <= getdate(row.dt) <= as_of:
             s["week"] += amt
-        s["docs"][row.name] = s["docs"].get(row.name, 0) + amt
+        doc = s["docs"].setdefault(row.name, {
+            "name": row.name, "date": str(row.dt), "customer": row.customer_name or row.customer, "amount": 0,
+        })
+        doc["amount"] += amt
 
     targets = _targets(first, last, gmap)
-    out_reps = []
-    for r in reps:
-        s = stats[r["sales_person"]]
-        t = targets.get(r["sales_person"], {})
+
+    def pack(name, s, kind):
+        t = targets.get(name, {}) if kind == "rep" else {}
         quotas = t.get("lines", {})
-        out_reps.append({
-            "sales_person": r["sales_person"], "emoji": r.get("emoji") or "🏎",
+        docs = sorted(s["docs"].values(), key=lambda d: (d["date"], d["name"]))
+        for d in docs:
+            d["amount"] = flt(d["amount"], 2)
+        return {
+            "sales_person": name, "kind": kind,
             "sold": s["sold"], "week": s["week"], "qty": s["qty"],
             "target_amount": t.get("amount", 0), "target_qty": t.get("qty", 0),
             "lines": {k: {"sold": s["lines"][k], "quota": quotas.get(k, 0)} for k in keys},
-            "biggest": max(s["docs"].values(), default=0),
-        })
-    out_reps.sort(key=lambda x: -x["sold"])
+            "docs": docs,
+        }
 
-    team = {k: sum(r["lines"][k]["sold"] for r in out_reps) for k in keys}
-    leaders = {}
-    for k in keys:
-        best = max(out_reps, key=lambda r: r["lines"][k]["sold"], default=None)
-        if best and best["lines"][k]["sold"] > 0:
-            leaders[k] = {"rep": best["sales_person"], "amount": best["lines"][k]["sold"]}
-    big = max(out_reps, key=lambda r: r["biggest"], default=None)
-    hot = max(out_reps, key=lambda r: r["week"], default=None)
+    out_reps = sorted((pack(sp, stats[sp], "rep") for sp in reps), key=lambda x: (-x["sold"], x["sales_person"]))
+    out_outside = sorted(
+        (pack(name, s, "unassigned" if name == UNASSIGNED else "other") for name, s in outside.items()),
+        key=lambda x: (x["kind"] == "unassigned", -x["sold"]),
+    )
+    everyone = out_reps + out_outside
 
     return {
-        "from_date": str(first), "to_date": str(last), "company": company or "",
-        "day": day, "days": days, "pace": pace,
-        "basis": doctype, "reps": out_reps,
+        "from_date": str(first), "to_date": str(last), "as_of": str(as_of), "company": company or "",
+        "day": day, "days": days, "pace": pace, "basis": doctype,
+        "generated_at": format_datetime(now_datetime(), "d MMM yyyy, HH:mm"),
+        "excluded_customers": sorted(excluded),
+        "reps": out_reps, "outside": out_outside,
         "lines": [dict(l, plan=sum(r["lines"][l["key"]]["quota"] for r in out_reps)) for l in LINES],
-        "team": team, "leaders": leaders,
-        "biggest": {"rep": big["sales_person"], "amount": big["biggest"]} if big and big["biggest"] else None,
-        "hottest": {"rep": hot["sales_person"], "amount": hot["week"]} if hot and hot["week"] else None,
+        "team": {k: sum(r["lines"][k]["sold"] for r in everyone) for k in keys},
         "target_amount": sum(r["target_amount"] for r in out_reps),
         "target_qty": sum(r["target_qty"] for r in out_reps),
-        "sold": sum(r["sold"] for r in out_reps),
-        "qty": sum(r["qty"] for r in out_reps),
-        "payments": _payments(first, last, company),
+        "sold_reps": sum(r["sold"] for r in out_reps),
+        "sold": sum(r["sold"] for r in everyone),
+        "book_total": book_total, "book_docs": book_docs,
+        "qty": sum(r["qty"] for r in everyone),
+        "payments": _collections(first, last, as_of, company, excluded, reps),
     }
 
 
-def _payments(first, last, company):
-    from cannabis_management.api.jamie import _get_excluded_customers
-
+def _payments(first, last, company, excluded):
     pes = frappe.db.sql(
         f"""
         select name, posting_date, party_type, party, party_name, mode_of_payment, reference_no,
@@ -251,10 +274,10 @@ def _payments(first, last, company):
           {"and company = %(company)s" if company else ""}
         order by posting_date desc, name desc
         """,
-        {"a": first, "b": last, "company": company, "ic": _get_excluded_customers()}, as_dict=True,
+        {"a": first, "b": last, "company": company, "ic": excluded}, as_dict=True,
     )
     if not pes:
-        return {"total": 0, "count": 0, "by_rep": [], "rows": []}
+        return []
     refs = {}
     for r in frappe.get_all(
         "Payment Entry Reference", filters={"parent": ["in", [p.name for p in pes]]},
@@ -264,37 +287,115 @@ def _payments(first, last, company):
 
     keys = {("Customer", p.party) for p in pes if p.party_type == "Customer"}
     keys |= {(r.reference_doctype, r.reference_name) for rs in refs.values() for r in rs}
-    teams = {}
-    for parenttype in {k[0] for k in keys}:
-        for t in frappe.get_all(
-            "Sales Team",
-            filters={"parenttype": parenttype, "parent": ["in", [k[1] for k in keys if k[0] == parenttype]]},
-            fields=["parent", "sales_person", "allocated_percentage"],
-        ):
-            teams.setdefault((parenttype, t.parent), []).append(t)
+    teams = _teams(keys)
 
-    by_rep, rows = {}, []
+    rows = []
     for p in pes:
         cust_team = teams.get(("Customer", p.party)) if p.party_type == "Customer" else None
-        parts = [(teams.get((r.reference_doctype, r.reference_name)) or cust_team, flt(r.allocated_amount))
-                 for r in refs.get(p.name, []) if r.reference_doctype == "Sales Invoice"]
-        reps = {}
-        for team, amt in parts:
-            for t in team or [{"sales_person": "Unassigned", "allocated_percentage": 100}]:
-                reps[t["sales_person"]] = reps.get(t["sales_person"], 0) + amt * flt(t["allocated_percentage"]) / 100
-        for sp, amt in reps.items():
-            by_rep[sp] = by_rep.get(sp, 0) + amt
+        split = {}
+        amount = 0
+        for r in refs.get(p.name, []):
+            if r.reference_doctype != "Sales Invoice":
+                continue
+            amt = flt(r.allocated_amount)
+            amount += amt
+            for sp, share in _shares(teams.get((r.reference_doctype, r.reference_name)) or cust_team):
+                key = sp or UNASSIGNED
+                split[key] = split.get(key, 0) + amt * share
         rows.append({
             "name": p.name, "date": str(p.posting_date), "customer": p.party_name or p.party,
             "mode": p.mode_of_payment, "ref_no": p.reference_no, "company": p.company,
-            "amount": sum(amt for _, amt in parts), "received": flt(p.base_received_amount),
+            "amount": amount, "received": flt(p.base_received_amount),
             "against": [{"doctype": r.reference_doctype, "name": r.reference_name, "amount": flt(r.allocated_amount)}
                         for r in refs.get(p.name, [])],
             "unallocated": flt(p.unallocated_amount),
-            "reps": sorted(sp for sp, amt in reps.items() if abs(amt) >= 0.005),
+            "split": {k: v for k, v in split.items() if abs(v) >= 0.005},
+            "reps": sorted(k for k, v in split.items() if abs(v) >= 0.005),
         })
+    return rows
+
+
+def _due(first, last, as_of, company, excluded):
+    invs = frappe.db.sql(
+        f"""
+        select si.name, si.customer, si.due_date,
+            sum(case when ple.voucher_type = 'Sales Invoice' and ple.posting_date <= %(b)s
+                     then ple.amount else 0 end) as billed,
+            sum(case when ple.voucher_type != 'Sales Invoice' and ple.posting_date < %(a)s
+                     then ple.amount else 0 end) as settled,
+            sum(case when ple.voucher_type = 'Payment Entry' and ple.posting_date between %(a)s and %(b)s
+                     then ple.amount else 0 end) as paid,
+            sum(case when ple.posting_date <= %(b)s then ple.amount else 0 end) as still_open
+        from `tabSales Invoice` si
+        join `tabPayment Ledger Entry` ple
+            on ple.against_voucher_type = 'Sales Invoice' and ple.against_voucher_no = si.name and ple.delinked = 0
+        where si.docstatus = 1 and si.is_return = 0 and si.due_date <= %(b)s
+          and si.customer not in %(ic)s
+          {"and si.company = %(company)s" if company else ""}
+        group by si.name, si.customer, si.due_date
+        having billed + settled > 0.005
+        """,
+        {"a": first, "b": last, "company": company, "ic": excluded}, as_dict=True,
+    )
+    if not invs:
+        return {}
+    teams = _teams({("Sales Invoice", r.name) for r in invs} | {("Customer", r.customer) for r in invs})
+    out = {}
+    for r in invs:
+        due_date = getdate(r.due_date)
+        current = due_date >= first
+        owed = flt(r.billed) + flt(r.settled)
+        paid = -flt(r.paid)
+        still_open = max(flt(r.still_open), 0)
+        for sp, share in _shares(teams.get(("Sales Invoice", r.name)) or teams.get(("Customer", r.customer))):
+            o = out.setdefault(sp or UNASSIGNED, {"due": 0, "collected_due": 0, "open": 0, "older": 0,
+                                                  "overdue": 0, "invoices": 0})
+            if current:
+                o["due"] += owed * share
+                o["collected_due"] += paid * share
+                o["open"] += still_open * share
+                o["invoices"] += 1
+            else:
+                o["older"] += still_open * share
+            if due_date <= as_of:
+                o["overdue"] += still_open * share
+    return out
+
+
+def _collections(first, last, as_of, company, excluded, reps):
+    rows = _payments(first, last, company, excluded)
+    due = _due(first, last, as_of, company, excluded)
+
+    def blank():
+        return {"collected": 0, "payments": 0, "due": 0, "collected_due": 0, "open": 0, "older": 0,
+                "overdue": 0, "invoices": 0}
+
+    by = {sp: blank() for sp in reps}
+    for p in rows:
+        for sp, amt in p["split"].items():
+            o = by.setdefault(sp, blank())
+            o["collected"] += amt
+            o["payments"] += 1
+    for sp, d in due.items():
+        o = by.setdefault(sp, blank())
+        o.update(d)
+
+    race = set(reps)
+    out = []
+    for sp, o in by.items():
+        kind = "rep" if sp in race else ("unassigned" if sp == UNASSIGNED else "other")
+        if kind != "rep" and not any(abs(o[k]) >= 0.005 for k in ("collected", "due", "open", "older")):
+            continue
+        out.append(dict(o, sales_person=sp, kind=kind))
+    out.sort(key=lambda x: (x["kind"] != "rep", x["kind"] == "unassigned", -x["collected"], x["sales_person"]))
+
     return {
         "total": sum(r["amount"] for r in rows), "count": len(rows), "rows": rows,
-        "by_rep": sorted(({"sales_person": k, "amount": v} for k, v in by_rep.items() if abs(v) >= 0.005),
-                         key=lambda x: -x["amount"]),
+        "unallocated": sum(r["unallocated"] for r in rows),
+        "by_rep": out,
+        "due": sum(o["due"] for o in out),
+        "collected_due": sum(o["collected_due"] for o in out),
+        "open": sum(o["open"] for o in out),
+        "older": sum(o["older"] for o in out),
+        "overdue": sum(o["overdue"] for o in out),
     }
