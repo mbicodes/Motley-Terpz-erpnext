@@ -1,383 +1,536 @@
 frappe.pages['sales-race'].on_page_load = function (wrapper) {
-	const page = frappe.ui.make_app_page({ parent: wrapper, title: __('Sales Race'), single_column: true });
-	wrapper.page = page;
-	page.main.html('<div class="sr mg-clear"><div class="sr-filters"></div><div class="sr-body"><div class="sr-empty">Loading</div></div></div>');
+    var page = frappe.ui.make_app_page({
+        parent: wrapper,
+        title: 'Sales Race',
+        single_column: true
+    });
+    wrapper.page = page;
+    $(wrapper).find('.page-head').hide();
+    page.main.html('<div class="sr-root"><div class="sr-filters"></div><div class="sr-body"></div></div>');
+    var $root = page.main.find('.sr-body');
+    var TAB_KEY = 'sales-race-tab';
+    var state = { data: null, seq: 0, tab: localStorage.getItem(TAB_KEY) === 'cash' ? 'cash' : 'sales' };
 
-	const $sr = page.main.find('.sr');
-	const $body = $sr.find('.sr-body');
-	const $tip = $('<div class="sr-tip" role="tooltip"></div>').appendTo(document.body);
-	const state = { data: null, seq: 0, rep: null, fly: [] };
-	const ALL = 'All Companies';
-	const METHOD = 'cannabis_management.cannabis_management.page.sales_race.sales_race.get_race';
-	const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
-	const ALERT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></svg>';
+    var COLORS = ['#f97316', '#2563eb', '#16a34a', '#7c3aed', '#db2777', '#0891b2', '#ca8a04', '#dc2626'];
+    var LINE_COLORS = ['#f97316', '#10b981', '#8b5cf6', '#0ea5e9', '#ec4899', '#ca8a04', '#64748b', '#0891b2'];
+    var UNASSIGNED = 'No rep assigned';
 
-	const esc = s => frappe.utils.escape_html(s == null ? '' : String(s));
-	const round = n => Math.round(n || 0);
-	const money = n => (round(n) < 0 ? '−' : '') + '$' + Math.abs(round(n)).toLocaleString('en-US');
-	const signed = n => (round(n) > 0 ? '+' : round(n) < 0 ? '−' : '') + '$' + Math.abs(round(n)).toLocaleString('en-US');
-	const pct = (a, b) => { if (!(b > 0)) return '—'; const n = Math.round(a / b * 100); return (n < 0 ? '−' : '') + Math.abs(n) + '%'; };
-	const compact = n => (n >= 1e6 ? '$' + +(n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? '$' + +(n / 1e3).toFixed(1) + 'K' : '$' + n);
-	const cell = (n, cls) => (round(n) === 0 ? '<td class="num sr-zero ' + (cls || '') + '">—</td>' : '<td class="num ' + (cls || '') + '">' + money(n) + '</td>');
-	const sign_cls = n => (round(n) > 0 ? 'sr-pos' : round(n) < 0 ? 'sr-neg' : '');
-	const day_fmt = s => moment(s).format('D MMM');
-	const doc_word = d => (d.basis === 'Sales Order' ? 'orders' : 'invoices');
-	const doc_route = d => '/app/' + frappe.router.slug(d.basis) + '/';
+    function esc(s) { return frappe.utils.escape_html(s == null ? '' : String(s)); }
+    function money(n) { return (Math.round(n) < 0 ? '-' : '') + '$' + Math.round(Math.abs(n)).toLocaleString('en-US'); }
+    function pct(a, b) { return b > 0 ? Math.round(a / b * 100) : 0; }
+    function initials(n) {
+        var p = String(n).trim().split(/\s+/);
+        return (p[0][0] + (p[1] ? p[1][0] : (p[0][1] || ''))).toUpperCase();
+    }
+    function color(i) { return COLORS[i % COLORS.length]; }
+    function paceClass(done, pace) { return done >= pace ? 'sr-good' : 'sr-bad'; }
+    function day(s) { return s ? moment(s).format('D MMM') : ''; }
+    function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+    function who(r) { return r.kind === 'other' ? r.sales_person + ' (not in the race)' : r.sales_person; }
 
-	function range(d) {
-		const a = moment(d.from_date), b = moment(d.to_date);
-		if (a.year() !== b.year()) return a.format('D MMM YYYY') + ' – ' + b.format('D MMM YYYY');
-		if (a.month() === b.month()) return a.format('D') + '–' + b.format('D MMM YYYY');
-		return a.format('D MMM') + ' – ' + b.format('D MMM YYYY');
-	}
-	function period_title(d) {
-		const a = moment(d.from_date), b = moment(d.to_date);
-		if (a.date() === 1 && b.isSame(a.clone().endOf('month'), 'day')) return a.format('MMMM YYYY');
-		return range(d);
-	}
+    var filters = {};
+    function addFilter(df) {
+        var $f = $('<div class="sr-filter"></div>').appendTo(page.main.find('.sr-filters'));
+        filters[df.fieldname] = frappe.ui.form.make_control({
+            parent: $f, df: Object.assign({ change: load }, df), render_input: true
+        });
+    }
+    var ALL = 'All Companies';
+    addFilter({ fieldname: 'company', label: 'Company', fieldtype: 'Select', options: [ALL], default: ALL });
+    filters.company.set_value(ALL);
+    frappe.db.get_list('Company', { fields: ['name'], limit: 0, order_by: 'name asc' }).then(function (rows) {
+        var current = filters.company.get_value() || ALL;
+        filters.company.df.options = [ALL].concat(rows.map(function (r) { return r.name; }));
+        filters.company.refresh();
+        filters.company.set_value(current);
+    });
+    addFilter({ fieldname: 'basis', label: 'Basis', fieldtype: 'Select', options: 'Sales Invoice\nSales Order', default: 'Sales Invoice' });
+    addFilter({ fieldname: 'from_date', label: 'From Date', fieldtype: 'Date', default: frappe.datetime.month_start() });
+    addFilter({ fieldname: 'to_date', label: 'To Date', fieldtype: 'Date', default: frappe.datetime.month_end() });
+    filters.from_date.set_value(frappe.datetime.month_start());
+    filters.to_date.set_value(frappe.datetime.month_end());
 
-	const filters = {};
-	let last_args = null;
-	function add_filter(df) {
-		const $f = $('<div class="sr-filter"></div>').appendTo($sr.find('.sr-filters'));
-		filters[df.fieldname] = frappe.ui.form.make_control({
-			parent: $f, df: Object.assign({ change: () => load() }, df), render_input: true
-		});
-	}
-	add_filter({ fieldname: 'company', label: 'Company', fieldtype: 'Select', options: [ALL], default: ALL });
-	filters.company.set_value(ALL);
-	frappe.db.get_list('Company', { fields: ['name'], limit: 0, order_by: 'name asc' }).then(rows => {
-		const current = filters.company.get_value() || ALL;
-		filters.company.df.options = [ALL].concat(rows.map(r => r.name));
-		filters.company.refresh();
-		filters.company.set_value(current);
-	});
-	add_filter({ fieldname: 'basis', label: 'Basis', fieldtype: 'Select', options: 'Sales Invoice\nSales Order', default: 'Sales Invoice' });
-	add_filter({ fieldname: 'from_date', label: 'From Date', fieldtype: 'Date', default: frappe.datetime.month_start() });
-	add_filter({ fieldname: 'to_date', label: 'To Date', fieldtype: 'Date', default: frappe.datetime.month_end() });
-	filters.from_date.set_value(frappe.datetime.month_start());
-	filters.to_date.set_value(frappe.datetime.month_end());
-	$('<button type="button" class="btn btn-default btn-sm sr-refresh">Refresh</button>')
-		.appendTo($sr.find('.sr-filters')).on('click', () => load(true));
+    var lastArgs = null;
+    function load() {
+        if (!filters.company || !filters.basis || !filters.from_date || !filters.to_date) return;
+        var args = {
+            company: (filters.company.get_value() === ALL ? null : filters.company.get_value()) || null,
+            basis: filters.basis.get_value() || 'Sales Invoice',
+            from_date: filters.from_date.get_value(),
+            to_date: filters.to_date.get_value()
+        };
+        if (!args.from_date || !args.to_date) return;
+        if (JSON.stringify(args) === lastArgs) return;
+        lastArgs = JSON.stringify(args);
+        var seq = ++state.seq;
+        $root.html('<div class="sr-loading">Loading…</div>');
+        frappe.call({
+            method: 'cannabis_management.cannabis_management.page.sales_race.sales_race.get_race',
+            args: args,
+            callback: function (r) {
+                if (seq !== state.seq) return;
+                state.data = r.message;
+                render();
+            },
+            error: function () {
+                if (seq !== state.seq) return;
+                lastArgs = null;
+                $root.html('<div class="sr-loading">Could not load the race. Change a filter to try again.</div>');
+            }
+        });
+    }
 
-	function load(force) {
-		if (!filters.company || !filters.basis || !filters.from_date || !filters.to_date) return;
-		const company = filters.company.get_value();
-		const args = {
-			company: company && company !== ALL ? company : null,
-			basis: filters.basis.get_value() || 'Sales Invoice',
-			from_date: filters.from_date.get_value(),
-			to_date: filters.to_date.get_value()
-		};
-		if (!args.from_date || !args.to_date) return;
-		const key = JSON.stringify(args);
-		if (!force && key === last_args) return;
-		last_args = key;
-		const seq = ++state.seq;
-		$sr.addClass('is-loading');
-		frappe.call({
-			method: METHOD,
-			args,
-			callback: r => {
-				if (seq !== state.seq) return;
-				$sr.removeClass('is-loading');
-				state.data = r.message;
-				state.rep = null;
-				render();
-			},
-			error: () => {
-				if (seq !== state.seq) return;
-				$sr.removeClass('is-loading');
-				last_args = null;
-				if (!state.data) $body.html('<div class="sr-empty">Could not load the race. Press Refresh to try again</div>');
-			}
-		});
-	}
+    function render() {
+        var d = state.data;
+        $root.html(head(d) + (state.tab === 'cash' ? cashView(d) : salesView(d)));
+    }
 
-	function render() {
-		const d = state.data;
-		$body.html(head(d) + kpis(d) + standings(d) + sales_table(d) + cash_table(d) + mix_table(d) + payments(d) + method(d));
-	}
+    function head(d) {
+        var cash = state.tab === 'cash';
+        return '<div class="sr-head"><div><div class="sr-kicker">MOTLEY TERPZ</div><h1>' + (cash ? '💵 Collection Race' : '🏁 Sales Race') + '</h1></div>' +
+            '<div class="sr-month"><div class="sr-month-label">' + esc(frappe.datetime.str_to_user(d.from_date)) + ' – ' + esc(frappe.datetime.str_to_user(d.to_date)) + '</div>' +
+            '<div class="sr-sub">' + (d.company ? esc(d.company) + ' · ' : '') + 'Day ' + d.day + ' of ' + d.days +
+            (cash ? ' · payments received' : ' · from ' + esc(d.basis) + 's') + '</div></div></div>' +
+            '<div class="sr-tabs" role="tablist">' +
+            tab('sales', '🏁 Sales', money(d.sold), 'sold by the reps') +
+            tab('cash', '💵 Collection', money(d.collection.total), 'cash collected') +
+            '</div>';
+    }
+    function tab(key, label, val, sub) {
+        var on = state.tab === key;
+        return '<button type="button" class="sr-tab' + (on ? ' is-on' : '') + '" role="tab" aria-selected="' + on + '" data-tab="' + key + '">' +
+            '<span class="sr-tab-label">' + label + '</span><span class="sr-tab-val">' + val + '</span><span class="sr-tab-sub">' + sub + '</span></button>';
+    }
 
-	function head(d) {
-		const closed = frappe.datetime.get_today() > d.to_date;
-		const when = d.day === 0 ? 'Not started' : closed ? 'Closed, ' + d.days + ' days' : 'Day ' + d.day + ' of ' + d.days;
-		const basis = d.basis === 'Sales Order' ? 'Sales Orders' : 'Sales Invoices, net of returns';
-		const meta = [when, basis, d.company || 'All companies', 'Updated ' + d.generated_at];
-		return '<div class="sr-head"><h2 class="sr-title">' + esc(period_title(d)) + '</h2><div class="sr-meta">' +
-			meta.map(esc).join('<span class="sr-sep">·</span>') + '</div></div>';
-	}
+    function lane(r, colorOf, w, pacePos, pill, pillCls, line) {
+        return '<div class="sr-lane" data-rep="' + esc(r.sales_person) + '" tabindex="0" role="button" title="Click to see ' + esc(r.sales_person) + '\'s clients and invoices">' +
+            '<div class="sr-chip"><span class="sr-av" style="background:' + colorOf[r.sales_person] + '">' + esc(initials(r.sales_person)) + '</span>' +
+            '<div><b>' + esc(r.sales_person) + '</b><small>' + line + '</small></div></div>' +
+            '<div class="sr-road"><div class="sr-road-fill" style="width:' + w + '%;background:' + colorOf[r.sales_person] + '"></div>' +
+            '<div class="sr-road-pace" style="left:' + pacePos + '%"></div>' +
+            '<div class="sr-car" style="left:' + w + '%"><span class="sr-pill ' + pillCls + '">' + pill + '</span><span class="sr-emoji">' + esc(r.emoji) + '</span></div>' +
+            '<div class="sr-flag">🏁</div></div></div>';
+    }
 
-	function kpi(label, value, sub, cls) {
-		return '<div class="sr-kpi"><div class="sr-kpi-label">' + label + '</div><div class="sr-kpi-value ' + (cls || '') + '">' +
-			value + '</div><div class="sr-kpi-sub">' + sub + '</div></div>';
-	}
+    function outsideChips(list, amount, note) {
+        list = list.filter(function (o) { return Math.round(amount(o)) !== 0 || (note && Math.round(note(o)) !== 0); });
+        if (!list.length) return '';
+        return '<div class="sr-outside"><span>Not in the race:</span>' + list.map(function (o) {
+            return '<button type="button" class="sr-out-chip" data-rep="' + esc(o.sales_person) + '">' + esc(who(o)) + ' · <b>' + money(amount(o)) + '</b>' +
+                (note ? ' <span class="sr-muted">of ' + money(note(o)) + ' due</span>' : '') + '</button>';
+        }).join('') + '</div>';
+    }
 
-	function kpis(d) {
-		const p = d.payments, to_date = d.target_amount * d.pace, gap = d.sold - to_date;
-		const sales_sub = d.target_amount > 0 ? pct(d.sold, d.target_amount) + ' of ' + money(d.target_amount) + ' target'
-			: d.book_docs + ' ' + doc_word(d);
-		const pace_sub = d.day === 0 ? 'Period has not started' : 'Target to ' + day_fmt(d.as_of) + ' is ' + money(to_date);
-		const before = moment(d.from_date).format('D MMM');
-		return '<div class="sr-panel sr-kpis">' +
-			kpi('Sales', money(d.sold), sales_sub) +
-			kpi('Against target to date', d.target_amount > 0 ? signed(gap) : '—', pace_sub, d.target_amount > 0 ? sign_cls(gap) : '') +
-			kpi('Collected', money(p.total), p.count + ' payment' + (p.count === 1 ? '' : 's') + ' received') +
-			kpi('Collected of what fell due', pct(p.collected_due, p.due), money(p.collected_due) + ' of ' + money(p.due) + ' due in the period') +
-			kpi('Overdue', money(p.overdue), 'As of ' + day_fmt(d.as_of) + ', ' + money(p.older) + ' of it due before ' + before) +
-			'</div>';
-	}
+    function salesView(d) {
+        var lines = d.lines, pace = d.pace * 100;
+        var total = d.sold;
+        var should = d.target_amount * d.pace;
+        var diff = total - should;
+        var colorOf = {};
+        d.reps.forEach(function (r, i) { colorOf[r.sales_person] = color(i); });
+        var leader = d.reps[0];
 
-	function nice(max) {
-		if (max <= 0) return { max: 1, step: 1 };
-		const raw = max / 4, mag = Math.pow(10, Math.floor(Math.log10(raw))), n = raw / mag;
-		const step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * mag;
-		return { max: Math.ceil(max / step) * step, step };
-	}
+        var h = '<div class="sr-stats">' +
+            stat('TEAM SO FAR', money(total), 'of ' + money(d.target_amount) + ' · ' + pct(total, d.target_amount) + '% there', '') +
+            stat('SHOULD BE AT', money(should), "by today's pace", 'sr-blue') +
+            stat('VS. PACE', (diff < 0 ? '−' : '+') + money(Math.abs(diff)), diff < 0 ? 'behind, time to push' : 'ahead of pace', diff < 0 ? 'sr-bad' : 'sr-good') +
+            '</div>';
+        h += '<div class="sr-bar"><div class="sr-bar-fill" style="width:' + Math.min(100, pct(total, d.target_amount)) + '%"></div>' +
+            '<div class="sr-pace-tick" style="left:' + pace + '%"></div></div>';
 
-	function standings(d) {
-		const cash = {};
-		d.payments.by_rep.forEach(c => { cash[c.sales_person] = c; });
-		const rows = d.reps.concat(d.outside).map(r => ({ name: r.sales_person, kind: r.kind, sold: r.sold, target: r.target_amount, c: cash[r.sales_person] }));
-		const seen = new Set(rows.map(r => r.name));
-		d.payments.by_rep.forEach(c => { if (!seen.has(c.sales_person)) rows.push({ name: c.sales_person, kind: c.kind, sold: 0, target: 0, c }); });
-		const ordered = rows.filter(r => r.kind === 'rep')
-			.concat(rows.filter(r => r.kind === 'other'), rows.filter(r => r.kind === 'unassigned'));
-		state.fly = ordered;
-		const top = Math.max(0, ...ordered.map(r => Math.max(r.sold, r.c ? r.c.collected : 0)));
-		let h = '<div class="sr-panel"><div class="sr-panel-head"><h3>Standings</h3><span class="sr-meta">Sales and cash collected per rep on one scale. Click a rep to see the ' + doc_word(d) + ' behind the number</span></div>';
-		if (top <= 0) return h + '<div class="sr-empty">No sales or collections in this period</div></div>';
-		const s = nice(top), w = v => Math.max(0, v) / s.max * 100;
-		const ticks = [];
-		for (let v = 0; v <= s.max + 1e-6; v += s.step) ticks.push(v);
-		h += '<div class="sr-fly"><div class="sr-fly-head"><div class="l"><i class="sr-swatch is-sales"></i>Sales</div><div></div>' +
-			'<div class="r"><i class="sr-swatch is-cash"></i>Collected</div></div><div class="sr-fly-body"><div class="sr-fly-grid" aria-hidden="true">' +
-			'<div class="sr-fly-track is-l">' + ticks.map(v => '<i class="' + (v ? '' : 'is-base') + '" style="right:' + w(v) + '%"></i>').join('') + '</div><div></div>' +
-			'<div class="sr-fly-track is-r">' + ticks.map(v => '<i class="' + (v ? '' : 'is-base') + '" style="left:' + w(v) + '%"></i>').join('') + '</div></div>';
-		ordered.forEach((r, i) => {
-			const coll = r.c ? r.c.collected : 0;
-			const sub = r.kind === 'unassigned' ? 'Not credited to a rep' : r.kind === 'other' ? 'Not in the race'
-				: r.target > 0 ? pct(r.sold, r.target) + ' of target' : 'No target set';
-			const first_out = r.kind !== 'rep' && (i === 0 || ordered[i - 1].kind === 'rep');
-			h += '<div class="sr-fly-row' + (r.kind !== 'rep' ? ' is-outside' : '') + (first_out ? ' is-first-outside' : '') + '" data-fly="' + i + '"' +
-				(r.kind !== 'other' || r.sold ? ' data-drill="' + esc(r.name) + '" tabindex="0" role="button"' : '') +
-				' aria-label="' + esc(r.name + ': sales ' + money(r.sold) + ', collected ' + money(coll)) + '">' +
-				'<div class="sr-fly-track is-l"><span class="sr-fly-bar" style="width:' + w(r.sold) + '%"></span>' +
-				'<span class="sr-fly-val ' + (round(r.sold) < 0 ? 'sr-neg' : '') + '" style="right:calc(' + w(r.sold) + '% + 8px)">' + money(r.sold) + '</span></div>' +
-				'<div class="sr-fly-name"><span>' + esc(r.name) + '</span><small>' + sub + '</small></div>' +
-				'<div class="sr-fly-track is-r"><span class="sr-fly-bar" style="width:' + w(coll) + '%"></span>' +
-				'<span class="sr-fly-val" style="left:calc(' + w(coll) + '% + 8px)">' + money(coll) + '</span></div></div>';
-		});
-		h += '</div><div class="sr-fly-axis" aria-hidden="true"><div class="sr-fly-track is-l">' +
-			ticks.map(v => '<span style="right:' + w(v) + '%">' + compact(v) + '</span>').join('') + '</div><div></div><div class="sr-fly-track is-r">' +
-			ticks.map(v => '<span style="left:' + w(v) + '%">' + compact(v) + '</span>').join('') + '</div></div></div></div>';
-		return h;
-	}
+        h += '<div class="sr-track-wrap"><div class="sr-legend"><span><i class="sr-dot sr-blue-bg"></i>Pace line: where you should be today</span>' +
+            '<span>🏁 Finish line: your quota</span><span class="sr-hint">👆 Click a rep to see their clients and invoices</span></div>';
+        d.reps.forEach(function (r) {
+            var p = pct(r.sold, r.target_amount);
+            h += lane(r, colorOf, Math.max(0, Math.min(100, p)), pace, p + '%', paceClass(p, pace), money(r.sold) + ' of ' + money(r.target_amount));
+        });
+        h += outsideChips(d.outside, function (o) { return o.sold; });
+        h += '</div>';
 
-	function tie(ok, text) {
-		return '<div class="sr-tie' + (ok ? '' : ' is-off') + '">' + (ok ? CHECK : ALERT) + '<span>' + text + '</span></div>';
-	}
+        h += '<div class="sr-sec-head"><h2>Scorecards</h2><span>Each product line vs. that rep\'s quota</span></div><div class="sr-cards">';
+        d.reps.forEach(function (r) {
+            h += '<div class="sr-card" data-rep="' + esc(r.sales_person) + '" tabindex="0" role="button" style="border-top-color:' + colorOf[r.sales_person] + '"><div class="sr-card-head"><span class="sr-emoji">' + esc(r.emoji) +
+                '</span><span class="sr-av sm" style="background:' + colorOf[r.sales_person] + '">' + esc(initials(r.sales_person)) + '</span><b>' + esc(r.sales_person) +
+                '</b><span class="sr-muted">' + pct(r.sold, r.target_amount) + '%</span></div>';
+            lines.forEach(function (l, li) {
+                var x = r.lines[l.key], p = pct(x.sold, x.quota);
+                h += '<div class="sr-line"><div class="sr-line-top"><span>' + esc(l.label) + '</span><span class="sr-line-val">' + money(x.sold) + ' / ' + money(x.quota) +
+                    ' · <b class="' + paceClass(p, pace) + '">' + p + '%</b></span></div>' + prog(p, pace, LINE_COLORS[li % LINE_COLORS.length]) + '</div>';
+            });
+            h += '<div class="sr-card-foot">' + plural(r.docs.length, d.basis === 'Sales Order' ? 'order' : 'invoice') + ' · ' + plural(clientCount(r.docs), 'client') + ' <span>View →</span></div></div>';
+        });
+        h += '</div>';
 
-	function outside_label(o) {
-		return o.kind === 'unassigned' ? 'no rep assigned' : o.sales_person + ' (not in the race)';
-	}
+        h += '<div class="sr-panel"><div class="sr-sec-head tight"><h2>Team by product</h2><span>Company plan: ' +
+            lines.map(function (l) { return money(l.plan); }).join(' · ') + '</span></div><div class="sr-team">';
+        lines.forEach(function (l, li) {
+            var sold = d.team[l.key], p = pct(sold, l.plan), vs = sold - l.plan * d.pace;
+            h += '<div><div class="sr-line-top"><b><i class="sr-dot" style="background:' + LINE_COLORS[li % LINE_COLORS.length] + '"></i>' + esc(l.label) + '</b><span class="sr-muted">' + p + '%</span></div>' +
+                prog(p, pace, LINE_COLORS[li % LINE_COLORS.length]) + '<div class="sr-small">' + money(sold) + ' of ' + money(l.plan) + ' · <b class="' + (vs >= 0 ? 'sr-good' : 'sr-bad') + '">' +
+                (vs >= 0 ? '+' : '−') + money(Math.abs(vs)) + ' vs pace</b></div></div>';
+        });
+        h += '</div></div>';
 
-	function sales_table(d) {
-		const word = doc_word(d);
-		let h = '<div class="sr-panel"><div class="sr-panel-head"><h3>Sales race</h3><span class="sr-meta">Ranked by sales. Target to date is the period target × day ' +
-			d.day + ' of ' + d.days + '</span></div><div class="sr-scroll"><table class="sr-table"><thead><tr>' +
-			'<th class="c-rank">#</th><th>Rep</th><th class="num t-sales">Sales</th><th class="num">Target</th><th class="num">% of target</th>' +
-			'<th class="num">Against target to date</th><th class="num">Last 7 days</th><th class="num">' + word.charAt(0).toUpperCase() + word.slice(1) + '</th></tr></thead><tbody>';
-		d.reps.forEach((r, i) => {
-			const gap = r.sold - r.target_amount * d.pace;
-			h += '<tr data-drill="' + esc(r.sales_person) + '" tabindex="0"><td class="c-rank">' + (i + 1) + '</td><td>' + esc(r.sales_person) + '</td>' +
-				cell(r.sold, 't-sales') + cell(r.target_amount) +
-				'<td class="num">' + pct(r.sold, r.target_amount) + '</td>' +
-				(r.target_amount > 0 ? '<td class="num ' + sign_cls(gap) + '">' + signed(gap) + '</td>' : '<td class="num sr-zero">—</td>') +
-				cell(r.week) + '<td class="num">' + (r.docs.length || '<span class="sr-zero">—</span>') + '</td></tr>';
-		});
-		d.outside.forEach(o => {
-			h += '<tr class="is-outside" data-drill="' + esc(o.sales_person) + '" tabindex="0"><td class="c-rank"></td><td>' +
-				esc(o.kind === 'unassigned' ? 'No rep assigned' : o.sales_person + ' (not in the race)') + '</td>' +
-				cell(o.sold, 't-sales') + '<td class="num sr-zero">—</td><td class="num sr-zero">—</td><td class="num sr-zero">—</td>' +
-				cell(o.week) + '<td class="num">' + (o.docs.length || '—') + '</td></tr>';
-		});
-		const gap = d.sold - d.target_amount * d.pace;
-		const week = d.reps.concat(d.outside).reduce((a, r) => a + r.week, 0);
-		h += '</tbody><tfoot><tr><td class="c-rank"></td><td>Total</td><td class="num t-sales">' + money(d.sold) + '</td><td class="num">' + money(d.target_amount) +
-			'</td><td class="num">' + pct(d.sold, d.target_amount) + '</td><td class="num ' + sign_cls(gap) + '">' + (d.target_amount > 0 ? signed(gap) : '—') +
-			'</td><td class="num">' + money(week) + '</td><td class="num">' + d.book_docs + '</td></tr></tfoot></table></div>';
-		const parts = ['reps ' + money(d.sold_reps)].concat(d.outside.map(o => outside_label(o) + ' ' + money(o.sold)));
-		const ok = Math.abs(d.sold - d.book_total) < 1;
-		const what = d.book_docs + ' ' + (d.basis === 'Sales Order' ? 'Sales Orders' : 'Sales Invoices') + ' to outside customers, ' + range(d);
-		const sum = parts.length > 1 ? esc(parts.join(' + ')) + ' = ' + money(d.sold) : 'the reps add up to ' + money(d.sold);
-		h += ok ? tie(true, 'Ties out: ' + sum + ', the net total of ' + esc(what))
-			: tie(false, 'Does not tie: reps and unassigned add up to ' + money(d.sold) + ' but the ' + esc(what) + ' total ' + money(d.book_total));
-		return h + '</div>';
-	}
+        h += '<div class="sr-panel flush"><table class="sr-table"><thead><tr><th>#</th><th>REP</th><th class="r">SO FAR</th><th class="r">QUOTA</th><th class="r">% DONE</th>' +
+            '<th class="r">VS. PACE</th><th class="r">BEHIND #1</th><th class="r">LAST 7 DAYS</th><th class="r">LINES ON PACE</th><th class="r">CLIENTS</th></tr></thead><tbody>';
+        d.reps.forEach(function (r, i) {
+            var p = pct(r.sold, r.target_amount), vs = Math.round(p - pace);
+            var ok = 0, n = 0;
+            lines.forEach(function (l) { var x = r.lines[l.key]; if (x.quota > 0) { n++; if (pct(x.sold, x.quota) >= pace) ok++; } });
+            h += '<tr data-rep="' + esc(r.sales_person) + '" tabindex="0"><td class="sr-rank">' + (i + 1) + '</td><td><b>' + esc(r.emoji) + ' ' + esc(r.sales_person) + '</b></td><td class="r">' + money(r.sold) +
+                '</td><td class="r">' + money(r.target_amount) + '</td><td class="r">' + p + '%</td><td class="r"><span class="sr-tag ' + (vs >= 0 ? 'sr-good-bg' : 'sr-bad-bg') + '">' +
+                (vs >= 0 ? '+' : '') + vs + ' pts</span></td><td class="r sr-muted">' + (i === 0 ? '—' : '−' + money(leader.sold - r.sold)) + '</td><td class="r">' + money(r.week) +
+                '</td><td class="r"><span class="' + (n && ok === n ? 'sr-good' : ok ? '' : 'sr-bad') + '">' + ok + ' of ' + n + '</span></td>' +
+                '<td class="r"><span class="sr-link">' + clientCount(r.docs) + ' →</span></td></tr>';
+        });
+        d.outside.forEach(function (o) {
+            h += '<tr class="sr-out-row" data-rep="' + esc(o.sales_person) + '" tabindex="0"><td></td><td>' + esc(who(o)) + '</td><td class="r">' + money(o.sold) +
+                '</td><td colspan="6" class="sr-muted">Not credited to a rep, so not in the race</td><td class="r"><span class="sr-link">' + clientCount(o.docs) + ' →</span></td></tr>';
+        });
+        h += '</tbody></table></div>';
 
-	function cash_table(d) {
-		const p = d.payments;
-		let h = '<div class="sr-panel"><div class="sr-panel-head"><h3>Collections race</h3><span class="sr-meta">Ranked by cash collected. Click a rep to see their payments below</span></div>' +
-			'<div class="sr-scroll"><table class="sr-table"><thead><tr><th class="c-rank">#</th><th>Rep</th><th class="num t-cash">Collected</th>' +
-			'<th class="num t-sales">Due in period</th><th class="num">% of due collected</th><th class="num t-open">Still open from period</th>' +
-			'<th class="num t-open">Overdue from earlier</th><th class="num">Payments</th></tr></thead><tbody>';
-		let rank = 0;
-		p.by_rep.forEach(r => {
-			const rep = r.kind === 'rep';
-			const label = r.kind === 'unassigned' ? 'No rep assigned' : rep ? r.sales_person : r.sales_person + ' (not in the race)';
-			h += '<tr class="' + (rep ? '' : 'is-outside') + '" data-cash="' + esc(r.sales_person) + '" tabindex="0"><td class="c-rank">' + (rep ? ++rank : '') + '</td><td>' + esc(label) + '</td>' +
-				cell(r.collected, 't-cash') + cell(r.due, 't-sales') + '<td class="num">' + pct(r.collected_due, r.due) + '</td>' +
-				cell(r.open, 't-open') + cell(r.older, 't-open') + '<td class="num">' + (r.payments || '<span class="sr-zero">—</span>') + '</td></tr>';
-		});
-		h += '</tbody><tfoot><tr><td class="c-rank"></td><td>Total</td><td class="num t-cash">' + money(p.total) + '</td><td class="num t-sales">' + money(p.due) +
-			'</td><td class="num">' + pct(p.collected_due, p.due) + '</td><td class="num t-open">' + money(p.open) + '</td><td class="num t-open">' + money(p.older) +
-			'</td><td class="num">' + p.count + '</td></tr></tfoot></table></div>';
-		const reps = p.by_rep.filter(r => r.kind === 'rep').reduce((a, r) => a + r.collected, 0);
-		const parts = ['reps ' + money(reps)].concat(p.by_rep.filter(r => r.kind !== 'rep' && round(r.collected)).map(r => outside_label(r) + ' ' + money(r.collected)));
-		const sum = p.by_rep.reduce((a, r) => a + r.collected, 0);
-		const ok = Math.abs(sum - p.total) < 1;
-		const added = parts.length > 1 ? esc(parts.join(' + ')) + ' = ' + money(sum) : 'the reps add up to ' + money(sum);
-		let text = (ok ? 'Ties out: ' : 'Does not tie: ') + added + (ok ? ', the part of ' : ' against ' + money(p.total) + ' in ') +
-			p.count + ' Payment Entr' + (p.count === 1 ? 'y' : 'ies') + ' received ' + esc(range(d)) + ' that is allocated to Sales Invoices';
-		if (round(p.unallocated)) text += '. ' + money(p.unallocated) + ' received but not yet allocated to an invoice is not counted';
-		return h + tie(ok, text) + '</div>';
-	}
+        h += '<div class="sr-badges">';
+        if (leader && leader.sold > 0) h += badge('🥇 Leader', leader.sales_person);
+        lines.forEach(function (l) {
+            var x = d.leaders[l.key];
+            if (x) h += badge(esc(l.label) + ':', x.rep + ' · ' + money(x.amount));
+        });
+        if (d.biggest) h += badge('💰 Biggest deal:', d.biggest.rep + ' · ' + money(d.biggest.amount));
+        if (d.hottest) h += badge('🔥 Hottest this week:', d.hottest.rep + ' · ' + money(d.hottest.amount));
+        h += '</div>';
+        return h;
+    }
 
-	function mix_table(d) {
-		const used = d.lines.filter(l => round(d.team[l.key]) !== 0);
-		const unused = d.lines.filter(l => round(d.team[l.key]) === 0);
-		const planned = d.lines.some(l => l.plan > 0);
-		let h = '<div class="sr-panel"><div class="sr-panel-head"><h3>Sales by product line</h3><span class="sr-meta">' +
-			(unused.length ? 'No sales this period in ' + esc(unused.map(l => l.label).join(', ')) : 'Every product line sold this period') + '</span></div>';
-		if (!used.length) return h + '<div class="sr-empty">No sales in this period</div></div>';
-		h += '<div class="sr-scroll"><table class="sr-table"><thead><tr><th>Rep</th>' + used.map(l => '<th class="num">' + esc(l.label) + '</th>').join('') +
-			'<th class="num t-sales">Total</th></tr></thead><tbody>';
-		d.reps.concat(d.outside).forEach(r => {
-			const name = r.kind === 'rep' ? r.sales_person : r.kind === 'unassigned' ? 'No rep assigned' : r.sales_person + ' (not in the race)';
-			h += '<tr class="' + (r.kind === 'rep' ? '' : 'is-outside') + '"><td>' + esc(name) + '</td>' + used.map(l => cell(r.lines[l.key].sold)).join('') + cell(r.sold, 't-sales') + '</tr>';
-		});
-		h += '</tbody><tfoot>';
-		if (planned) {
-			h += '<tr class="is-plan"><td>Plan</td>' + used.map(l => cell(l.plan)).join('') + cell(used.reduce((a, l) => a + l.plan, 0), 't-sales') + '</tr>';
-		}
-		h += '<tr><td>Total</td>' + used.map(l => '<td class="num">' + money(d.team[l.key]) + '</td>').join('') + '<td class="num t-sales">' + money(d.sold) + '</td></tr>';
-		return h + '</tfoot></table></div></div>';
-	}
+    function cashView(d) {
+        var c = d.collection;
+        var reps = c.by_rep.filter(function (r) { return r.kind === 'rep'; });
+        var outside = c.by_rep.filter(function (r) { return r.kind !== 'rep'; });
+        var colorOf = {};
+        d.reps.forEach(function (r, i) { colorOf[r.sales_person] = color(i); });
+        reps.forEach(function (r, i) { if (!colorOf[r.sales_person]) colorOf[r.sales_person] = color(d.reps.length + i); });
+        var duePace = c.due > 0 ? c.due_to_date / c.due * 100 : 0;
+        var gap = c.total - c.due_to_date;
 
-	function payments(d) {
-		const p = d.payments, rep = state.rep;
-		const rows = rep ? p.rows.filter(x => x.split[rep] !== undefined) : p.rows;
-		const share = x => (rep ? x.split[rep] : x.amount);
-		const total = rows.reduce((a, x) => a + share(x), 0);
-		let h = '<div class="sr-panel sr-payments"><div class="sr-panel-head"><h3>Payments received</h3><span class="sr-meta">' +
-			(rep ? 'Showing ' + esc(rep === 'No rep assigned' ? 'payments with no rep' : rep + "'s share") + ', ' + rows.length + ' payment' + (rows.length === 1 ? '' : 's') + ', ' + money(total) +
-				' <button type="button" class="sr-link sr-clear-rep">Show all</button>'
-				: p.count + ' payment' + (p.count === 1 ? '' : 's') + ', ' + money(p.total) + ' allocated to Sales Invoices') + '</span></div>' +
-			'<div class="sr-scroll"><table class="sr-table sr-pay"><thead><tr><th>Date</th><th>Payment</th><th>Customer</th><th>Rep</th><th>Mode</th><th>Ref no</th>' +
-			'<th>Against</th><th class="num t-cash">' + (rep ? 'Share' : 'Amount') + '</th></tr></thead><tbody>';
-		if (!rows.length) h += '<tr><td colspan="8" class="sr-zero">No payments in this period</td></tr>';
-		rows.forEach(x => {
-			const against = x.against.map(a => '<span class="sr-nowrap"><a href="/app/' + frappe.router.slug(a.doctype) + '/' + encodeURIComponent(a.name) + '">' + esc(a.name) +
-				'</a> <span class="sr-zero">' + money(a.amount) + '</span></span>');
-			if (round(x.unallocated)) against.push('<span class="sr-zero">Unallocated ' + money(x.unallocated) + '</span>');
-			const amt = share(x);
-			h += '<tr><td class="num-date">' + esc(day_fmt(x.date)) + '</td><td><a href="/app/payment-entry/' + encodeURIComponent(x.name) + '">' + esc(x.name) + '</a>' +
-				(d.company ? '' : '<div class="sr-sub">' + esc(x.company) + '</div>') + '</td><td>' + esc(x.customer) + '</td><td>' + esc(x.reps.join(', ')) +
-				'</td><td>' + esc(x.mode || '') + '</td><td>' + esc(x.ref_no || '') + '</td><td>' + (against.join('<br>') || '—') + '</td><td class="num t-cash">' + money(amt) +
-				(rep && Math.abs(amt - x.amount) >= 0.5 ? '<div class="sr-sub">of ' + money(x.amount) + '</div>' : '') +
-				(!rep && Math.abs(x.received - x.amount) >= 0.5 ? '<div class="sr-sub">received ' + money(x.received) + '</div>' : '') + '</td></tr>';
-		});
-		h += '</tbody>';
-		if (rows.length) h += '<tfoot><tr><td colspan="7">Total</td><td class="num t-cash">' + money(total) + '</td></tr></tfoot>';
-		return h + '</table></div></div>';
-	}
+        var h = '<div class="sr-stats four">' +
+            stat('TEAM COLLECTED', money(c.total), plural(c.count, 'payment') + ' · ' + pct(c.total, c.due) + '% of what fell due', 'sr-good') +
+            stat('DUE THIS PERIOD', money(c.due), money(c.due_to_date) + ' of it due by today', 'sr-blue') +
+            stat('STILL OPEN', money(c.open), 'on invoices due this period', c.open > 0 ? 'sr-bad' : '') +
+            stat('OVERDUE FROM EARLIER', money(c.older), 'due before ' + esc(day(d.from_date)) + ', still unpaid', c.older > 0 ? 'sr-bad' : '') +
+            '</div>';
+        h += '<div class="sr-bar"><div class="sr-bar-fill cash" style="width:' + Math.min(100, pct(c.total, c.due)) + '%"></div>' +
+            '<div class="sr-pace-tick" style="left:' + duePace + '%"></div></div>';
 
-	function method(d) {
-		const so = d.basis === 'Sales Order';
-		const items = [
-			['Sales', so ? 'Submitted Sales Orders dated in the period, net amount before tax.'
-				: 'Submitted Sales Invoices dated in the period, net amount before tax. Credit notes count as negative sales on the day they are posted.'],
-			['Left out', 'Sales to and payments from our own companies: ' + esc(d.excluded_customers.join(', ')) + '.'],
-			['Who gets credit', 'The Sales Team on the document. If it has none, the customer\'s Sales Team. If neither has one, the sale shows as No rep assigned. Shared sales are split by the allocation %.'],
-			['Target', 'Each rep\'s Sales Person target, spread over the year by its Monthly Distribution and prorated by day for part months. Target to date is the target × day ' + d.day + ' of ' + d.days + '.'],
-			['Collected', 'Submitted Payment Entries received in the period, the part allocated to Sales Invoices, credited to the rep of each invoice. Unallocated payments are listed but not counted.'],
-			['Due in period', 'Invoices with a due date inside the period: what was still owed on them when the period started, or the full amount for invoices raised during it, less credit notes. % of due collected is the cash received against these invoices divided by that amount. Anything not collected or still open was cleared by credit notes or journal entries.'],
-			['Still open and overdue', 'What is owed on those invoices at the period end, from the payment ledger. Overdue from earlier is the same for invoices due before the period started. The Overdue figure at the top is everything due by ' + day_fmt(d.as_of) + ' and still unpaid.']
-		];
-		return '<div class="sr-panel"><div class="sr-panel-head"><h3>How these numbers are built</h3></div><dl class="sr-method">' +
-			items.map(i => '<dt>' + i[0] + '</dt><dd>' + i[1] + '</dd>').join('') + '</dl></div>';
-	}
+        h += '<div class="sr-track-wrap"><div class="sr-legend"><span><i class="sr-dot sr-blue-bg"></i>Blue line: what had fallen due by today</span>' +
+            '<span>🏁 Finish line: everything due this period</span><span class="sr-hint">👆 Click a rep to see their clients and invoices</span></div>';
+        reps.forEach(function (r) {
+            var p = pct(r.collected, r.due);
+            var w = r.due > 0 ? Math.min(100, p) : (r.collected > 0 ? 100 : 0);
+            var paceAt = r.due > 0 ? r.due_to_date / r.due * 100 : 0;
+            var pill = r.due > 0 ? p + '%' : (r.collected > 0 ? money(r.collected) : '—');
+            var line = money(r.collected) + ' of ' + money(r.due) + ' due';
+            h += lane(r, colorOf, w, paceAt, pill, r.collected >= r.due_to_date - 0.5 ? 'sr-good' : 'sr-bad', line);
+        });
+        h += outsideChips(outside, function (o) { return o.collected; }, function (o) { return o.due; });
+        h += '</div>';
 
-	function drill(name) {
-		const d = state.data;
-		const r = d.reps.concat(d.outside).find(x => x.sales_person === name);
-		if (!r) return;
-		const word = doc_word(d), route = doc_route(d);
-		const total = r.docs.reduce((a, x) => a + x.amount, 0);
-		let h = '<div class="sr-scope"><p class="sr-dlg-meta">' + r.docs.length + ' ' + word + ', ' + esc(range(d)) + '. Shared ' + word + ' show this rep\'s share</p>' +
-			'<div class="sr-scroll"><table class="sr-table"><thead><tr><th>Date</th><th>' + esc(d.basis) + '</th><th>Customer</th><th class="num t-sales">Amount</th></tr></thead><tbody>';
-		if (!r.docs.length) h += '<tr><td colspan="4" class="sr-zero">No ' + word + ' in this period</td></tr>';
-		r.docs.forEach(x => {
-			h += '<tr><td>' + esc(day_fmt(x.date)) + '</td><td><a href="' + route + encodeURIComponent(x.name) + '">' + esc(x.name) + '</a></td><td>' +
-				esc(x.customer) + '</td><td class="num t-sales ' + (round(x.amount) < 0 ? 'sr-neg' : '') + '">' + money(x.amount) + '</td></tr>';
-		});
-		h += '</tbody><tfoot><tr><td colspan="3">Total</td><td class="num t-sales">' + money(total) + '</td></tr></tfoot></table></div></div>';
-		const dlg = new frappe.ui.Dialog({
-			title: (r.kind === 'unassigned' ? 'No rep assigned' : name) + ' · ' + money(r.sold) + ' in sales',
-			size: 'large',
-			fields: [{ fieldtype: 'HTML', fieldname: 'body' }]
-		});
-		dlg.fields_dict.body.$wrapper.html(h);
-		dlg.$wrapper.on('click', 'a[href^="/app/"]', () => dlg.hide());
-		dlg.show();
-	}
+        h += '<div class="sr-sec-head"><h2>Collection leaderboard</h2><span>Ranked by cash collected · click a row for the invoices</span></div>';
+        h += '<div class="sr-panel flush"><table class="sr-table"><thead><tr><th>#</th><th>REP</th><th class="r">COLLECTED</th><th class="r">DUE THIS PERIOD</th><th class="r">% COLLECTED</th>' +
+            '<th class="r">DUE BY TODAY</th><th class="r">STILL OPEN</th><th class="r">OVERDUE FROM EARLIER</th><th class="r">PAYMENTS</th><th class="r">CLIENTS</th></tr></thead><tbody>';
+        var top = reps[0];
+        reps.forEach(function (r, i) {
+            var p = pct(r.collected, r.due);
+            h += '<tr data-rep="' + esc(r.sales_person) + '" tabindex="0"><td class="sr-rank">' + (i + 1) + '</td><td><b>' + esc(r.emoji) + ' ' + esc(r.sales_person) + '</b></td>' +
+                '<td class="r"><b class="sr-good">' + money(r.collected) + '</b></td><td class="r">' + money(r.due) + '</td>' +
+                '<td class="r">' + (r.due > 0 ? '<span class="sr-tag ' + (r.collected >= r.due_to_date - 0.5 ? 'sr-good-bg' : 'sr-bad-bg') + '">' + p + '%</span>' : '<span class="sr-muted">—</span>') + '</td>' +
+                '<td class="r">' + money(r.due_to_date) + '</td><td class="r ' + (Math.round(r.open) ? 'sr-bad' : 'sr-muted') + '">' + money(r.open) + '</td>' +
+                '<td class="r ' + (Math.round(r.older) ? 'sr-bad' : 'sr-muted') + '">' + money(r.older) + '</td><td class="r">' + r.payments + '</td>' +
+                '<td class="r"><span class="sr-link">' + clientCount(r.invoices) + ' →</span></td></tr>';
+        });
+        outside.forEach(function (o) {
+            if (!Math.round(o.collected) && !Math.round(o.due) && !Math.round(o.open)) return;
+            h += '<tr class="sr-out-row" data-rep="' + esc(o.sales_person) + '" tabindex="0"><td></td><td>' + esc(who(o)) + '</td><td class="r">' + money(o.collected) + '</td><td class="r">' + money(o.due) +
+                '</td><td class="r">' + (o.due > 0 ? pct(o.collected, o.due) + '%' : '—') + '</td><td class="r">' + money(o.due_to_date) + '</td><td class="r">' + money(o.open) +
+                '</td><td class="r">' + money(o.older) + '</td><td class="r">' + o.payments + '</td><td class="r"><span class="sr-link">' + clientCount(o.invoices) + ' →</span></td></tr>';
+        });
+        h += '</tbody><tfoot><tr><td></td><td>Total</td><td class="r">' + money(c.total) + '</td><td class="r">' + money(c.due) + '</td><td class="r">' + pct(c.total, c.due) + '%</td>' +
+            '<td class="r">' + money(c.due_to_date) + '</td><td class="r">' + money(c.open) + '</td><td class="r">' + money(c.older) + '</td><td class="r">' + c.count + '</td><td></td></tr></tfoot></table></div>';
 
-	function tip_html(r) {
-		const c = r.c || { collected: 0, due: 0, collected_due: 0 };
-		const sales_note = r.kind === 'rep' && r.target > 0 ? pct(r.sold, r.target) + ' of ' + money(r.target) : '';
-		const cash_note = c.due > 0 ? pct(c.collected_due, c.due) + ' of ' + money(c.due) + ' due' : '';
-		return '<b>' + esc(r.name) + '</b>' +
-			'<div class="sr-tip-row"><span><i class="is-sales"></i>Sales</span><span>' + money(r.sold) + '</span></div>' +
-			(sales_note ? '<div class="sr-tip-row m"><span>Target</span><span>' + sales_note + '</span></div>' : '') +
-			'<div class="sr-tip-row"><span><i class="is-cash"></i>Collected</span><span>' + money(c.collected) + '</span></div>' +
-			(cash_note ? '<div class="sr-tip-row m"><span>Due in period</span><span>' + cash_note + '</span></div>' : '');
-	}
-	function place_tip(e) {
-		const w = $tip.outerWidth(), h = $tip.outerHeight();
-		let x = e.clientX + 16, y = e.clientY + 16;
-		if (x + w > window.innerWidth - 8) x = e.clientX - w - 16;
-		if (y + h > window.innerHeight - 8) y = e.clientY - h - 16;
-		$tip.css({ left: x, top: y });
-	}
-	const hide_tip = () => $tip.removeClass('is-on');
+        h += '<div class="sr-badges">';
+        if (top && top.collected > 0) h += badge('🥇 Top collector:', top.sales_person + ' · ' + money(top.collected));
+        if (c.biggest) h += badge('💰 Biggest payment:', c.biggest.customer + ' · ' + money(c.biggest.amount));
+        var cleared = reps.filter(function (r) { return r.due > 0 && r.collected >= r.due - 0.5; });
+        if (cleared.length) h += badge('✅ Collected everything due:', cleared.map(function (r) { return r.sales_person; }).join(', '));
+        if (c.due_to_date > 0) h += badge(gap >= 0 ? '📈 Ahead of what fell due:' : '⏰ Behind what fell due:', money(Math.abs(gap)));
+        h += '</div>';
 
-	$body.on('mouseenter', '.sr-fly-row', function (e) {
-		const r = state.fly[+this.dataset.fly];
-		if (!r) return;
-		$tip.html(tip_html(r)).addClass('is-on');
-		place_tip(e);
-	});
-	$body.on('mousemove', '.sr-fly-row', place_tip);
-	$body.on('mouseleave', '.sr-fly-row', hide_tip);
+        h += '<div class="sr-sec-head"><h2>Payments received</h2><span>' + plural(c.count, 'payment') +
+            ' · ' + money(c.total) + ' · allocated against Sales Invoices' + (Math.round(c.unallocated) ? ' · ' + money(c.unallocated) + ' not yet allocated' : '') + '</span></div>';
+        h += '<div class="sr-panel flush sr-pay"><table class="sr-table"><thead><tr><th>DATE</th><th>PAYMENT</th><th>CUSTOMER</th>' +
+            '<th>SALES PERSON</th><th>MODE</th><th>REF NO</th><th>AGAINST</th><th class="r">AMOUNT</th></tr></thead><tbody>';
+        if (!c.rows.length) h += '<tr><td colspan="8" class="sr-muted">No collection in this period.</td></tr>';
+        c.rows.forEach(function (x) {
+            var against = x.against.map(function (a) {
+                return '<a href="/app/' + frappe.router.slug(a.doctype) + '/' + encodeURIComponent(a.name) + '">' + esc(a.name) + '</a> <span class="sr-muted">' + money(a.amount) + '</span>';
+            });
+            if (x.unallocated) against.push('<span class="sr-muted">Unallocated ' + money(x.unallocated) + '</span>');
+            h += '<tr><td>' + frappe.datetime.str_to_user(x.date) + '</td><td><a href="/app/payment-entry/' + encodeURIComponent(x.name) + '">' + esc(x.name) + '</a>' +
+                (d.company ? '' : '<br><span class="sr-muted">' + esc(x.company) + '</span>') + '</td><td>' + esc(x.customer) + '</td><td>' +
+                x.reps.map(function (sp) { return '<span class="sr-link" data-rep="' + esc(sp) + '">' + esc(sp) + '</span>'; }).join(', ') +
+                '</td><td>' + esc(x.mode || '') + '</td><td>' + esc(x.ref_no || '') + '</td><td>' + (against.join('<br>') || '—') +
+                '</td><td class="r"><b>' + money(x.amount) + '</b>' +
+                (Math.abs(x.received - x.amount) >= 0.5 ? '<br><span class="sr-muted">received ' + money(x.received) + '</span>' : '') + '</td></tr>';
+        });
+        h += '</tbody></table></div>';
+        return h;
+    }
 
-	$body.on('click', '[data-drill]', function () { hide_tip(); drill(this.dataset.drill); });
-	$body.on('click', '[data-cash]', function () {
-		state.rep = this.dataset.cash;
-		$body.find('.sr-payments').replaceWith(payments(state.data));
-		const el = $body.find('.sr-payments').get(0);
-		if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-	});
-	$body.on('click', '.sr-clear-rep', () => {
-		state.rep = null;
-		$body.find('.sr-payments').replaceWith(payments(state.data));
-	});
-	$body.on('keydown', '[data-drill], [data-cash]', function (e) {
-		if (e.key !== 'Enter' && e.key !== ' ') return;
-		e.preventDefault();
-		$(this).trigger('click');
-	});
-	$(wrapper).on('hide', hide_tip);
+    function clientCount(rows) {
+        var seen = {};
+        rows.forEach(function (x) { seen[x.customer || x.customer_name] = 1; });
+        return Object.keys(seen).length;
+    }
 
-	load();
+    function stat(label, val, sub, cls) {
+        return '<div class="sr-stat"><div class="sr-stat-label">' + label + '</div><div class="sr-stat-val ' + cls + '">' + val + '</div><div class="sr-sub">' + sub + '</div></div>';
+    }
+    function prog(p, pace, c) {
+        return '<div class="sr-prog"><div class="sr-prog-fill" style="width:' + Math.min(100, Math.max(0, p)) + '%;background:' + c + '"></div><div class="sr-prog-pace" style="left:' + pace + '%"></div></div>';
+    }
+    function badge(a, b) { return '<span class="sr-badge">' + a + ' <b>' + esc(b) + '</b></span>'; }
+
+    function statusTag(s) {
+        if (!s) return '';
+        var cls = /^(Paid|Completed|Closed)$/.test(s) ? 'ok' : /Overdue/.test(s) ? 'bad' : /Return|Credit Note/.test(s) ? 'mute' : 'warn';
+        return '<span class="srd-status ' + cls + '">' + esc(s) + '</span>';
+    }
+
+    function drill(name, view) {
+        var d = state.data;
+        var sales = d.reps.concat(d.outside).find(function (r) { return r.sales_person === name; });
+        var cash = d.collection.by_rep.find(function (r) { return r.sales_person === name; });
+        if (!sales && !cash) return;
+        var so = d.basis === 'Sales Order';
+        var docWord = so ? 'order' : 'invoice';
+        var dv = { view: view === 'cash' && cash ? 'cash' : (sales ? 'sales' : 'cash'), q: '', open: {}, sub: {}, sort: { key: 'amount', dir: -1 } };
+        var r0 = sales || cash;
+        var dlg = new frappe.ui.Dialog({
+            title: (r0.emoji ? r0.emoji + ' ' : '') + (r0.kind === 'other' ? name + ' (not in the race)' : name),
+            size: 'extra-large',
+            fields: [{ fieldtype: 'HTML', fieldname: 'body' }]
+        });
+        var $b = dlg.fields_dict.body.$wrapper;
+        $b.html('<div class="srd">' +
+            '<div class="srd-top"><div class="srd-seg">' +
+            '<button type="button" data-view="sales"' + (sales ? '' : ' disabled') + '>🏁 Sales <b>' + money(sales ? sales.sold : 0) + '</b></button>' +
+            '<button type="button" data-view="cash"' + (cash ? '' : ' disabled') + '>💵 Collection <b>' + money(cash ? cash.collected : 0) + '</b></button></div>' +
+            '<input type="search" class="form-control srd-search" placeholder="Search client, ' + docWord + ' or item">' +
+            '<button type="button" class="btn btn-default btn-sm srd-all">Expand all</button></div>' +
+            '<div class="srd-summary"></div><div class="srd-wrap"></div></div>');
+
+        function groupsOf(rows, kind) {
+            var by = {}, out = [];
+            rows.forEach(function (x) {
+                var k = x.customer || x.customer_name || '—';
+                var g = by[k];
+                if (!g) {
+                    g = by[k] = { key: k, id: x.customer, name: x.customer_name || x.customer || 'Unknown client', rows: [], amount: 0, due: 0, unpaid: 0, last: '', seen: {} };
+                    out.push(g);
+                }
+                g.rows.push(x);
+                g.amount += kind === 'cash' ? x.collected : x.amount;
+                g.due += x.due || 0;
+                if (!g.seen[x.name]) { g.seen[x.name] = 1; g.unpaid += x.unpaid || 0; }
+                var dt = kind === 'cash' ? (x.payments.length ? x.payments[0].date : x.due_date) : x.date;
+                if (dt > g.last) g.last = dt;
+            });
+            return out;
+        }
+
+        function matches(text) { return String(text || '').toLowerCase().indexOf(dv.q) !== -1; }
+        function rowMatches(x) {
+            if (matches(x.name)) return true;
+            if (x.items && x.items.some(function (i) { return matches(i.item_name) || matches(i.item_code); })) return true;
+            if (x.payments && x.payments.some(function (p) { return matches(p.name) || matches(p.ref_no); })) return true;
+            return false;
+        }
+
+        function th(label, key, cls) {
+            var on = dv.sort.key === key;
+            return '<th class="' + (cls || '') + (key ? ' srd-sortable' : '') + (on ? ' is-sorted' : '') + '"' + (key ? ' data-sort="' + key + '"' : '') + '>' + label +
+                (on ? (dv.sort.dir < 0 ? ' ↓' : ' ↑') : '') + '</th>';
+        }
+
+        function sortGroups(groups) {
+            var k = dv.sort.key, dir = dv.sort.dir;
+            groups.sort(function (a, b) {
+                var x = k === 'name' ? a.name.toLowerCase() : k === 'count' ? a.rows.length : a[k];
+                var y = k === 'name' ? b.name.toLowerCase() : k === 'count' ? b.rows.length : b[k];
+                return (x < y ? -1 : x > y ? 1 : 0) * dir;
+            });
+            return groups;
+        }
+
+        function caret(open) { return '<span class="srd-caret' + (open ? ' is-open' : '') + '">▸</span>'; }
+        function link(doctype, nm) { return '<a href="/app/' + frappe.router.slug(doctype) + '/' + encodeURIComponent(nm) + '">' + esc(nm) + '</a>'; }
+        function shareNote(x) { return x.share && x.share < 0.9999 ? ' <span class="srd-share">' + Math.round(x.share * 100) + '% share</span>' : ''; }
+
+        function salesTable() {
+            var all = groupsOf(sales.docs, 'sales');
+            var groups = sortGroups(all.map(function (g) {
+                if (!dv.q || matches(g.name) || matches(g.id)) return g;
+                var rows = g.rows.filter(rowMatches);
+                return rows.length ? Object.assign({}, g, { rows: rows }) : null;
+            }).filter(Boolean));
+            var autoOpen = dv.q || all.length <= 3;
+            var cols = so ? 5 : 6;
+            var h = '<table class="srd-table"><thead><tr>' + th('Client / ' + docWord, 'name') + th(so ? 'Orders' : 'Invoices', 'count', 'r') + th('Date', 'last') +
+                '<th>Status</th>' + th('Sales', 'amount', 'r') + (so ? '' : th('Unpaid now', 'unpaid', 'r')) + '</tr></thead><tbody>';
+            if (!groups.length) h += '<tr><td colspan="' + cols + '" class="sr-muted srd-empty">' + (dv.q ? 'Nothing matches “' + esc(dv.q) + '”' : 'No ' + docWord + 's in this period') + '</td></tr>';
+            groups.forEach(function (g) {
+                var open = dv.open[g.key] !== undefined ? dv.open[g.key] : autoOpen;
+                h += '<tr class="srd-g" data-g="' + esc(g.key) + '" tabindex="0"><td>' + caret(open) + '<b>' + esc(g.name) + '</b>' +
+                    (g.id ? ' <a class="srd-cust" href="/app/customer/' + encodeURIComponent(g.id) + '" title="Open customer">↗</a>' : '') + '</td>' +
+                    '<td class="r">' + g.rows.length + '</td><td class="sr-muted">last ' + esc(day(g.last)) + '</td><td></td>' +
+                    '<td class="r"><b>' + money(g.amount) + '</b></td>' + (so ? '' : '<td class="r ' + (Math.round(g.unpaid) > 0 ? 'sr-bad' : 'sr-muted') + '">' + money(g.unpaid) + '</td>') + '</tr>';
+                if (!open) return;
+                g.rows.forEach(function (x) {
+                    var subOpen = !!dv.sub[x.name];
+                    h += '<tr class="srd-i" data-i="' + esc(x.name) + '" tabindex="0"><td>' + caret(subOpen) + link(d.basis, x.name) + shareNote(x) + '</td>' +
+                        '<td class="r sr-muted">' + plural(x.items.length, 'item') + '</td><td>' + esc(day(x.date)) + '</td><td>' + statusTag(x.status) + '</td>' +
+                        '<td class="r' + (x.amount < 0 ? ' sr-bad' : '') + '">' + money(x.amount) + '</td>' +
+                        (so ? '' : '<td class="r ' + (Math.round(x.unpaid) > 0 ? 'sr-bad' : 'sr-muted') + '">' + money(x.unpaid) + '</td>') + '</tr>';
+                    if (!subOpen) return;
+                    h += '<tr class="srd-sub"><td colspan="' + cols + '"><table class="srd-mini"><thead><tr><th>Item</th><th>Product line</th><th class="r">Qty</th><th class="r">Amount</th></tr></thead><tbody>' +
+                        x.items.map(function (i) {
+                            return '<tr><td>' + esc(i.item_name) + (i.item_code && i.item_code !== i.item_name ? ' <span class="sr-muted">' + esc(i.item_code) + '</span>' : '') + '</td><td>' + esc(i.line) +
+                                '</td><td class="r">' + (+i.qty.toFixed(2)).toLocaleString('en-US') + '</td><td class="r">' + money(i.amount) + '</td></tr>';
+                        }).join('') + '</tbody></table>' +
+                        (so ? '' : '<div class="srd-mini-foot">Invoice total with tax ' + money(x.grand_total) + (x.due_date ? ' · due ' + esc(day(x.due_date)) : '') + '</div>') + '</td></tr>';
+                });
+            });
+            var tot = groups.reduce(function (a, g) { a.n += g.rows.length; a.amt += g.amount; a.unpaid += g.unpaid; return a; }, { n: 0, amt: 0, unpaid: 0 });
+            h += '</tbody><tfoot><tr><td>Total · ' + plural(groups.length, 'client') + '</td><td class="r">' + tot.n + '</td><td></td><td></td><td class="r">' + money(tot.amt) + '</td>' +
+                (so ? '' : '<td class="r">' + money(tot.unpaid) + '</td>') + '</tr></tfoot></table>';
+            var summary = plural(all.length, 'client') + ' · ' + plural(sales.docs.length, docWord) + ' · <b>' + money(sales.sold) + '</b> net of tax, ' + esc(day(d.from_date)) + ' – ' + esc(day(d.to_date)) +
+                (sales.kind === 'rep' && sales.target_amount ? ' · ' + pct(sales.sold, sales.target_amount) + '% of ' + money(sales.target_amount) + ' quota' : '') +
+                '<span class="sr-muted"> · click a client to see their ' + docWord + 's, click a ' + docWord + ' to see what was on it</span>';
+            return { table: h, summary: summary };
+        }
+
+        function cashTable() {
+            var all = groupsOf(cash.invoices, 'cash');
+            var groups = sortGroups(all.map(function (g) {
+                if (!dv.q || matches(g.name) || matches(g.id)) return g;
+                var rows = g.rows.filter(rowMatches);
+                return rows.length ? Object.assign({}, g, { rows: rows }) : null;
+            }).filter(Boolean));
+            var autoOpen = dv.q || all.length <= 3;
+            var h = '<table class="srd-table"><thead><tr>' + th('Client / invoice', 'name') + th('Invoices', 'count', 'r') + '<th>Invoice date</th><th>Due date</th>' +
+                th('Due this period', 'due', 'r') + th('Collected', 'amount', 'r') + th('Unpaid now', 'unpaid', 'r') + '</tr></thead><tbody>';
+            if (!groups.length) h += '<tr><td colspan="7" class="sr-muted srd-empty">' + (dv.q ? 'Nothing matches “' + esc(dv.q) + '”' : 'No invoices due or paid in this period') + '</td></tr>';
+            groups.forEach(function (g) {
+                var open = dv.open[g.key] !== undefined ? dv.open[g.key] : autoOpen;
+                h += '<tr class="srd-g" data-g="' + esc(g.key) + '" tabindex="0"><td>' + caret(open) + '<b>' + esc(g.name) + '</b>' +
+                    (g.id ? ' <a class="srd-cust" href="/app/customer/' + encodeURIComponent(g.id) + '" title="Open customer">↗</a>' : '') + '</td>' +
+                    '<td class="r">' + g.rows.length + '</td><td></td><td></td><td class="r">' + money(g.due) + '</td><td class="r"><b class="sr-good">' + money(g.amount) + '</b></td>' +
+                    '<td class="r ' + (Math.round(g.unpaid) > 0 ? 'sr-bad' : 'sr-muted') + '">' + money(g.unpaid) + '</td></tr>';
+                if (!open) return;
+                g.rows.forEach(function (x) {
+                    var subOpen = !!dv.sub[x.name];
+                    var paid = x.payments.length;
+                    h += '<tr class="srd-i' + (paid ? '' : ' no-sub') + '" data-i="' + esc(x.name) + '" tabindex="0"><td>' + (paid ? caret(subOpen) : '<span class="srd-caret blank"></span>') + link('Sales Invoice', x.name) + shareNote(x) +
+                        ' ' + statusTag(x.status) + '</td><td class="r sr-muted">' + (paid ? plural(paid, 'payment') : 'no payment') + '</td><td>' + esc(day(x.date)) + '</td>' +
+                        '<td>' + esc(day(x.due_date)) + (x.due ? '' : ' <span class="sr-muted">' + (x.due_date < d.from_date ? '(earlier)' : '(later)') + '</span>') + '</td>' +
+                        '<td class="r' + (x.due ? '' : ' sr-muted') + '">' + money(x.due) + '</td><td class="r' + (x.collected ? ' sr-good' : ' sr-muted') + '">' + money(x.collected) + '</td>' +
+                        '<td class="r ' + (Math.round(x.unpaid) > 0 ? 'sr-bad' : 'sr-muted') + '">' + money(x.unpaid) + '</td></tr>';
+                    if (!subOpen || !paid) return;
+                    h += '<tr class="srd-sub"><td colspan="7"><table class="srd-mini"><thead><tr><th>Date</th><th>Payment</th><th>Mode</th><th>Ref no</th><th class="r">Amount</th></tr></thead><tbody>' +
+                        x.payments.map(function (p) {
+                            return '<tr><td>' + esc(day(p.date)) + '</td><td>' + link('Payment Entry', p.name) + '</td><td>' + esc(p.mode) + '</td><td>' + esc(p.ref_no) + '</td><td class="r">' + money(p.amount) + '</td></tr>';
+                        }).join('') + '</tbody></table><div class="srd-mini-foot">Invoice total ' + money(x.grand_total) + '</div></td></tr>';
+                });
+            });
+            var tot = groups.reduce(function (a, g) { a.n += g.rows.length; a.due += g.due; a.amt += g.amount; a.unpaid += g.unpaid; return a; }, { n: 0, due: 0, amt: 0, unpaid: 0 });
+            h += '</tbody><tfoot><tr><td>Total · ' + plural(groups.length, 'client') + '</td><td class="r">' + tot.n + '</td><td></td><td></td><td class="r">' + money(tot.due) + '</td><td class="r">' + money(tot.amt) +
+                '</td><td class="r">' + money(tot.unpaid) + '</td></tr></tfoot></table>';
+            var summary = plural(all.length, 'client') + ' · <b class="sr-good">' + money(cash.collected) + '</b> collected of <b>' + money(cash.due) + '</b> due ' + esc(day(d.from_date)) + ' – ' + esc(day(d.to_date)) +
+                (cash.due > 0 ? ' (' + pct(cash.collected, cash.due) + '%)' : '') +
+                (Math.round(cash.older) ? ' · <span class="sr-bad">' + money(cash.older) + ' overdue from before ' + esc(day(d.from_date)) + '</span> across ' + plural(cash.older_invoices, 'invoice') + ' (listed here only if paid this period)' : '') +
+                '<span class="sr-muted"> · click a client to see the invoices, click an invoice to see the payments</span>';
+            return { table: h, summary: summary };
+        }
+
+        function paint() {
+            var out = dv.view === 'cash' ? cashTable() : salesTable();
+            $b.find('.srd-seg button').each(function () { $(this).toggleClass('is-on', this.dataset.view === dv.view); });
+            $b.find('.srd-summary').html(out.summary);
+            $b.find('.srd-wrap').html(out.table);
+        }
+
+        $b.on('click', '.srd-seg button', function () {
+            if (this.disabled || this.dataset.view === dv.view) return;
+            dv.view = this.dataset.view;
+            dv.open = {}; dv.sub = {};
+            dv.sort = { key: 'amount', dir: -1 };
+            $b.find('.srd-all').text('Expand all');
+            paint();
+        });
+        $b.on('input', '.srd-search', frappe.utils.debounce(function () {
+            dv.q = String($b.find('.srd-search').val() || '').trim().toLowerCase();
+            dv.open = {};
+            paint();
+        }, 150));
+        $b.on('click', '.srd-all', function () {
+            var src = dv.view === 'cash' ? cash.invoices : sales.docs;
+            var anyClosed = $b.find('.srd-g .srd-caret:not(.is-open)').length > 0;
+            dv.open = {};
+            src.forEach(function (x) { dv.open[x.customer || x.customer_name || '—'] = anyClosed; });
+            this.textContent = anyClosed ? 'Collapse all' : 'Expand all';
+            paint();
+        });
+        $b.on('click', 'th[data-sort]', function () {
+            var k = this.dataset.sort;
+            dv.sort = dv.sort.key === k ? { key: k, dir: -dv.sort.dir } : { key: k, dir: k === 'name' ? 1 : -1 };
+            paint();
+        });
+        $b.on('click', '.srd-g', function (e) {
+            if ($(e.target).closest('a').length) return;
+            var k = this.dataset.g;
+            var open = $(this).find('.srd-caret').hasClass('is-open');
+            dv.open[k] = !open;
+            paint();
+        });
+        $b.on('click', '.srd-i', function (e) {
+            if ($(e.target).closest('a').length || $(this).hasClass('no-sub')) return;
+            dv.sub[this.dataset.i] = !dv.sub[this.dataset.i];
+            paint();
+        });
+        $b.on('keydown', '.srd-g, .srd-i', function (e) {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            $(this).trigger('click');
+        });
+        dlg.$wrapper.on('click', 'a[href^="/app/"]', function (e) {
+            if (!e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) dlg.hide();
+        });
+        paint();
+        dlg.show();
+    }
+
+    $root.on('click', '.sr-tab', function () {
+        state.tab = this.dataset.tab;
+        localStorage.setItem(TAB_KEY, state.tab);
+        render();
+    });
+    $root.on('click', '[data-rep]', function (e) {
+        if ($(e.target).closest('a').length) return;
+        drill(this.dataset.rep, state.tab);
+    });
+    $root.on('keydown', '[data-rep]', function (e) {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        drill(this.dataset.rep, state.tab);
+    });
+
+    load();
 };
