@@ -2,8 +2,7 @@
 frappe.pages["my-time-off"].on_page_load = function (wrapper) {
 	const page = frappe.ui.make_app_page({ parent: wrapper, title: __("My Time Off"), single_column: true });
 	page.set_primary_action(__("Request Time Off"), () => frappe.new_doc("Time Off Request"));
-	if (frappe.user.has_role(["HR Manager", "HR User", "System Manager"]))
-		page.add_inner_button(__("Team Calendar"), () => frappe.set_route("List", "Time Off Request", "Calendar"));
+	page.add_inner_button(__("Time Off Calendar"), () => frappe.set_route("time-off-calendar"));
 	page.add_inner_button(__("My Requests"), () => frappe.set_route("List", "Time Off Request"));
 	$(`<style>
 		.mto { display: grid; gap: 16px; padding-block: 8px 24px; }
