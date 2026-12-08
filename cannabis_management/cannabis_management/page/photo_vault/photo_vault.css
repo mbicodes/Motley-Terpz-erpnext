@@ -66,7 +66,7 @@
 
 .pv-toolbar {
 	position: sticky;
-	top: calc(var(--navbar-height, 48px) + 64px);
+	top: var(--pv-stick, 112px); /* measured from the title row in photo_vault.js */
 	z-index: 5;
 	display: flex;
 	flex-wrap: wrap;
@@ -76,9 +76,10 @@
 	margin: 18px 0 16px;
 	padding: 10px;
 	border-radius: 14px;
-	background: color-mix(in srgb, var(--th-card, #fff) 88%, transparent);
+	background: color-mix(in srgb, var(--th-card, #fff) 96%, transparent);
 	border: 1px solid var(--th-border, #e5e7eb);
 	backdrop-filter: blur(10px);
+	box-shadow: 0 6px 18px -10px rgba(0, 0, 0, .18);
 }
 .pv-seg { display: inline-flex; padding: 3px; border-radius: 11px; background: var(--th-subtle, #f3f3f3); }
 .pv-seg button {

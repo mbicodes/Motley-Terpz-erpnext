@@ -35,7 +35,9 @@ frappe.pages['photo-vault'].on_page_load = function (wrapper) {
 };
 
 frappe.pages['photo-vault'].on_page_show = function (wrapper) {
-	if (wrapper.photo_vault && wrapper.photo_vault.loaded) wrapper.photo_vault.refresh_counts();
+	if (!wrapper.photo_vault) return;
+	wrapper.photo_vault.place_toolbar();
+	if (wrapper.photo_vault.loaded) wrapper.photo_vault.refresh_counts();
 };
 
 class PhotoVault {
@@ -93,6 +95,20 @@ class PhotoVault {
 		this.page.set_secondary_action(__('Refresh'), () => this.reload());
 		this.bind();
 		this.reload();
+
+		this.place_toolbar();
+		$(window).on('resize.photo_vault', frappe.utils.debounce(() => this.place_toolbar(), 150));
+	}
+
+	// The toolbar sticks just under the Desk title row. The theme changes the header's height (and
+	// --navbar-height), so the offset is measured rather than assumed; otherwise the bar sticks too far
+	// down and covers the first row of cards.
+	place_toolbar() {
+		const head = this.page.wrapper.closest('.page-container').find('.page-head').get(0)
+			|| document.querySelector('.navbar');
+		if (!head || !head.offsetParent) return;
+		const stick = Math.max(0, Math.round(head.getBoundingClientRect().bottom)) + 8;
+		this.$root.get(0).style.setProperty('--pv-stick', stick + 'px');
 	}
 
 	// ── data ────────────────────────────────────────────────────────────────
