@@ -1,12 +1,23 @@
 """Production Flow Board (/app/production-flow-board).
 
-Every Master Touch Manufacturing batch (Project) is one card that walks
-Received -> In Wash / At Lab -> Hash Ready -> Pressing -> Completed, built from M.Huzaifa's
-"Production Flow Board - Developer Spec" (2026-12-08). The board is read-only: every number comes from submitted
-Stock Ledger Entries (is_cancelled = 0), so returns and cancellations show up on the next refresh. The only write is
-Close Batch (Project status -> Completed).
+M.Huzaifa's "Production Flow Board - Developer Spec" (2026-12-08, second version) for Master Touch Manufacturing.
+Read-only: every number comes from submitted documents, so cards move on their own when Leo posts entries.
 
-How a stock ledger row is counted (compute()):
+Columns come from the Stage Map on Production Flow Board Settings (Sequence, Column, Warehouses, Item Groups, Card
+type), so a new warehouse needs no code change. Each column is the stock of its item groups in its warehouses:
+- Batch stock: one card per Project (the batch). Quantities are Stock Balance filtered by that project on this site
+  (the FIFO dimension ledger in overrides/stock_balance_dimensions.py), so every column total equals Stock Balance for
+  its warehouses and item groups; stock without a batch tag shows as one "No batch tag" card.
+- Tier stock: one card per item group (tier rosin loses its project after the Conversion repack).
+- Wash job / Press job: one card per open Work Order (Not Started / In Process) that consumes the column's item
+  groups, read with its Job Cards. Clocks: waiting from Work Order created (press: or hash posted for that batch and
+  strain, whichever is later) to Material Transfer for Manufacture; open from that transfer to Manufacture; worked =
+  Job Card Time Logs (a running log counts now - from_time). A press Work Order whose hash is not in stock yet is
+  not shown; it only adds to the "planned" count on the batch card. Work Orders finished within the late-job days
+  stay at the foot of their column, so the time logged on them can still be read.
+
+The drawer of a batch card also shows the batch totals (get_batch_detail): FF received / sent to wash / sent to lab,
+hash and rosin received, lab return and yields. How a stock ledger row is counted there (compute()):
 - Project: SLE.project, else the project of the Conversion Entry the Stock Entry was made from. Lab conversions
   (Nature's Lab) are posted as Conversion Entry repacks that carry no project on the Stock Entry; their CE does.
 - Item bucket: the item group, expanded to sub-groups, from Production Flow Board Settings (FF / hash / rosin).
@@ -19,26 +30,22 @@ How a stock ledger row is counted (compute()):
   never counted a second time, and Material Transfer pairs (Freezer -> WIP) never count as consumption.
 - FF Received: Purchase Receipt / Purchase Invoice rows (returns are negative) and Material Receipt rows.
 - FF Sent to Lab: FF received into, or moved into, a lab warehouse. Any such row makes the batch a Lab batch.
-- FF Balance / FF at lab / freezers: the batch's FF exactly as Stock Balance filtered by that project shows it on this
-  site (the FIFO dimension ledger in overrides/stock_balance_dimensions.py: untagged outflows such as re-grade repacks
-  drain the oldest stock, and no batch goes below zero in a warehouse). Where documents and ledger disagree (stock
-  re-graded without the batch tag, or another batch's stock washed under this one) the card shows the gap.
+- FF Balance: the batch's FF exactly as Stock Balance filtered by that project shows it (FIFO dimension ledger).
 """
 import io
+import json
 import re
 from collections import defaultdict
+from datetime import timedelta
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, date_diff, flt, getdate, nowdate
+from frappe.utils import cint, date_diff, flt, get_datetime, getdate, now_datetime, nowdate
 
 LB_TO_G = 453.592
 STAGES = ["Received", "In Wash / At Lab", "Hash Ready", "Pressing", "Completed"]
 PAGE_ROLES = {"Manufacturing User", "Manufacturing Manager", "Stock Manager", "System Manager"}
-CLOSE_ROLES = {"Manufacturing Manager", "System Manager"}
 IDLE_DAYS = 14
-RECENT_DONE_DAYS = 14
-DEFAULT_WINDOW_DAYS = 90
 
 DEFAULTS = frappe._dict(
 	company="Master Touch Manufacturing",
@@ -48,11 +55,29 @@ DEFAULTS = frappe._dict(
 	lab_warehouses=["Natures Lab - MTM", "Leef Tolling - MTM"],
 	ff_tolerance=0.5,
 	hash_tolerance=5.0,
+	late_job_days=3,
+	stock_age_days=7,
 )
+
+CARD_TYPES = ("Batch stock", "Wash job", "Press job", "Tier stock")
+_FF = ["Fresh Frozen Main", "Frozen"]
+_TIERS = ["Tier 1", "Tier 2", "Tier 3", "VRR Tier 1", "VRR Tier 2", "VRR Tier 3"]
+# (sequence, column, warehouses, item groups, card type): the spec's Stage Map. Tier rosin sits in Finished Goods as
+# well as Main Storage on Live, so both are listed; the lab column carries the Lab batches (Nature's Lab, Leef).
+DEFAULT_STAGES = [
+	(1, "Fresh Frozen Untouched", ["Freezer - MTM", "Freezer 2 - MTM", "Freezer 3 - MTM", "Freezer 4 - MTM"], _FF, "Batch stock"),
+	(2, "Fresh Frozen Washing", ["Work In Progress - MTM"], _FF, "Wash job"),
+	(3, "Bubble Hash Ready", ["Finished Goods - MTM"], ["Bubble Hash"], "Batch stock"),
+	(4, "Bubble Hash WIP (Pressing)", ["Work In Progress - MTM"], ["Bubble Hash"], "Press job"),
+	(5, "Rosin Ready", ["Finished Goods - MTM"], ["Rosin"], "Batch stock"),
+	(6, "Tier", ["Main Storage - MTM", "Finished Goods - MTM"], _TIERS, "Tier stock"),
+	(7, "Fresh Frozen at Lab", ["Natures Lab - MTM", "Leef Tolling - MTM"], _FF, "Batch stock"),
+]
 
 RECEIPT_VTYPES = ("Purchase Receipt", "Purchase Invoice")
 PROD_PURPOSES = ("Manufacture", "Repack")
 MOVE_PURPOSES = ("Material Transfer", "Material Transfer for Manufacture", "Send to Subcontractor")
+MTFM = "Material Transfer for Manufacture"
 
 
 # ------------------------------------------------------------------ access, settings, helpers
@@ -65,8 +90,6 @@ def _check_access(roles=PAGE_ROLES):
 		frappe.throw(_("You do not have access to the Production Flow Board."), frappe.PermissionError)
 
 
-def can_close():
-	return frappe.session.user == "Administrator" or bool(CLOSE_ROLES & set(frappe.get_roles()))
 
 
 def _expand_groups(names):
@@ -79,6 +102,11 @@ def _expand_groups(names):
 	return out
 
 
+
+def _lines(text):
+	return [x.strip() for x in re.split(r"[\n,]+", text or "") if x.strip()]
+
+
 def get_settings():
 	doc = None
 	if frappe.db.exists("DocType", "Production Flow Board Settings"):
@@ -88,15 +116,17 @@ def get_settings():
 		vals = [r.get(key) for r in (doc.get(field) or [])] if doc else []
 		return [v for v in vals if v] or list(DEFAULTS[field])
 
+	def num(field):
+		v = doc.get(field) if doc else None
+		return DEFAULTS[field] if v in (None, "") or (field.endswith("_days") and not cint(v)) else v
+
 	ff_names = rows("ff_item_groups", "item_group")
 	hash_names = rows("hash_item_groups", "item_group")
 	rosin_names = rows("rosin_item_groups", "item_group")
 	ff = _expand_groups(ff_names)
 	hash_ = _expand_groups(hash_names) - ff
 	rosin = _expand_groups(rosin_names) - ff - hash_
-	ff_tol = doc.ff_tolerance if doc and doc.ff_tolerance is not None else DEFAULTS.ff_tolerance
-	hash_tol = doc.hash_tolerance if doc and doc.hash_tolerance is not None else DEFAULTS.hash_tolerance
-	return frappe._dict(
+	st = frappe._dict(
 		company=(doc.company if doc and doc.company else DEFAULTS.company),
 		ff=ff,
 		hash=hash_,
@@ -105,9 +135,41 @@ def get_settings():
 		hash_names=hash_names,
 		rosin_names=rosin_names,
 		lab=set(rows("lab_warehouses", "warehouse")),
-		ff_tol=flt(ff_tol),
-		hash_tol=flt(hash_tol),
+		ff_tol=flt(num("ff_tolerance")),
+		hash_tol=flt(num("hash_tolerance")),
+		late_days=cint(num("late_job_days")),
+		age_days=cint(num("stock_age_days")),
 	)
+	st.stages = _stages(st, doc)
+	return st
+
+
+def _stages(st, doc):
+	src = []
+	for r in (doc.get("stage_map") or []) if doc else []:
+		if r.column_name and r.card_type in CARD_TYPES:
+			src.append((cint(r.sequence), r.column_name, _lines(r.warehouses), _lines(r.item_groups), r.card_type))
+	if not src:
+		src = DEFAULT_STAGES
+	out = []
+	for i, (seq, name, whs, groups, ctype) in enumerate(sorted(src, key=lambda x: x[0])):
+		group_set = _expand_groups(groups)
+		lbs = bool(group_set) and group_set <= st.ff
+		out.append(
+			frappe._dict(
+				key="s%d" % i,
+				seq=seq,
+				name=name,
+				type=ctype,
+				warehouses=whs,
+				groups=groups,
+				group_set=group_set,
+				unit="lbs" if lbs else "g",
+				tol=st.ff_tol if lbs else st.hash_tol,
+				lab=bool(whs) and set(whs) <= st.lab,
+			)
+		)
+	return out
 
 
 def _to_lbs(qty, uom):
@@ -503,89 +565,425 @@ def build_cards(st, projects=None):
 	return cards
 
 
-# ------------------------------------------------------------------ board
+# ------------------------------------------------------------------ board: stock by stage
 
 
-def _filters(filters):
-	if isinstance(filters, str):
-		filters = frappe.parse_json(filters) or {}
-	f = frappe._dict(filters or {})
-	today = getdate(nowdate())
-	f.from_date = getdate(f.from_date) if f.get("from_date") else add_days(today, -DEFAULT_WINDOW_DAYS)
-	f.to_date = getdate(f.to_date) if f.get("to_date") else None
-	f.batch_type = f.get("batch_type") or ""
-	f.freezer = f.get("freezer") or ""
-	f.search = (f.get("search") or "").strip().lower()
-	f.show_completed = cint(f.get("show_completed"))
-	return f
+def _stage_stock(st):
+	"""One walk over the company's stock ledger for every item group on the Stage Map. Returns
+	(totals {stage: qty}, cards {(stage, card key): acc}, items {(stage, project, item): acc}, item names).
+	The walk covers all warehouses of those items so that stock moved between warehouses keeps its batch tag."""
+	stages = st.stages
+	groups = set().union(*(s.group_set for s in stages)) if stages else set()
+	if not groups:
+		return {}, {}, {}, {}
+	rows = frappe.db.sql(
+		"""
+		select sle.company, sle.item_code, sle.warehouse, sle.voucher_type, sle.voucher_no, sle.voucher_detail_no,
+			sle.batch_no, sle.serial_no, sle.qty_after_transaction, sle.actual_qty, sle.stock_value_difference,
+			sle.project, sle.posting_datetime, i.stock_uom, i.item_group, i.item_name
+		from `tabStock Ledger Entry` sle
+		join `tabItem` i on i.name = sle.item_code
+		where sle.is_cancelled = 0 and sle.company = %(company)s and i.item_group in %(groups)s
+		order by sle.posting_datetime, sle.creation
+		""",
+		{"company": st.company, "groups": list(groups)},
+		as_dict=True,
+	)
+	try:
+		from cannabis_management.overrides.stock_balance_dimensions import _Ledger
+
+		ledger = _Ledger(["project"])
+		post = ledger.post
+	except Exception:
+
+		def post(e):
+			return [((e.project or None,), flt(e.actual_qty), 0.0)]
+
+	where = {}
+	for s in stages:
+		for w in s.warehouses:
+			for g in s.group_set:
+				where.setdefault((w, g), s)
+
+	def acc():
+		return frappe._dict(qty=0.0, since=None, by_item=defaultdict(float), by_wh=defaultdict(float))
+
+	totals, cards, items, names = defaultdict(float), {}, {}, {}
+	for e in rows:
+		parts = post(e)
+		s = where.get((e.warehouse, e.item_group))
+		if not s:
+			continue
+		conv = _to_lbs if s.unit == "lbs" else _to_g
+		names[e.item_code] = e.item_name
+		for dims, qty, _value in parts:
+			if abs(qty) < 1e-9:
+				continue
+			q = conv(qty, e.stock_uom)
+			p = dims[0] or ""
+			totals[s.key] += q
+			ck = e.item_group if s.type == "Tier stock" else p
+			for key, store in (((s.key, ck), cards), ((s.key, p, e.item_code), items)):
+				a = store.get(key)
+				if a is None:
+					a = store[key] = acc()
+				before = a.qty
+				a.qty += q
+				if before <= s.tol < a.qty:
+					a.since = e.posting_datetime
+				elif a.qty <= s.tol:
+					a.since = None
+				if store is cards:
+					a.by_item[e.item_code] += q
+					a.by_wh[e.warehouse] += q
+	return totals, cards, items, names
+
+
+def _mins(a, b):
+	return max(0.0, (get_datetime(b) - get_datetime(a)).total_seconds() / 60.0) if a and b else 0.0
+
+
+def _dt(v):
+	return str(v)[:19] if v else None
+
+
+# ------------------------------------------------------------------ board: wash and press jobs
+
+
+def _jobs(st, items_stock, names, now):
+	"""Open Work Orders (Not Started / In Process), plus those finished within the late-job days, of the company that
+	use a Wash job or Press job column's item groups, with their Job Cards, time logs and clocks. Toll jobs for outside clients are left out (Toll Processing Board)."""
+	job_stages = [s for s in st.stages if s.type in ("Wash job", "Press job")]
+	if not job_stages:
+		return [], {}
+	wos = frappe.db.sql(
+		"""
+		select wo.name, wo.status, wo.production_item, wo.item_name, wo.project, wo.creation, wo.qty,
+			wo.source_warehouse, wo.wip_warehouse
+		from `tabWork Order` wo
+		where wo.company = %(company)s and wo.docstatus = 1
+			and (wo.status in ('Not Started', 'In Process')
+				or (wo.status = 'Completed' and coalesce(wo.actual_end_date, wo.modified) >= %(done_since)s))
+			and ifnull(wo.custom_toll_customer, '') = '' and ifnull(wo.custom_toll_job_type, '') != 'Third Party'
+		""",
+		{"company": st.company, "done_since": now - timedelta(days=st.late_days)},
+		as_dict=True,
+	)
+	if not wos:
+		return [], {}
+	wo_names = [w.name for w in wos]
+	req = defaultdict(list)
+	for r in frappe.db.sql(
+		"""
+		select wi.parent, wi.item_code, i.item_name, i.item_group, i.stock_uom, wi.required_qty, wi.transferred_qty
+		from `tabWork Order Item` wi join `tabItem` i on i.name = wi.item_code
+		where wi.parenttype = 'Work Order' and wi.parent in %(wos)s
+		order by wi.idx
+		""",
+		{"wos": wo_names},
+		as_dict=True,
+	):
+		req[r.parent].append(r)
+
+	moves = defaultdict(dict)
+	for r in frappe.db.sql(
+		"""
+		select work_order, purpose, min(timestamp(posting_date, posting_time)) as at
+		from `tabStock Entry`
+		where docstatus = 1 and work_order in %(wos)s and purpose in ('Material Transfer for Manufacture', 'Manufacture')
+		group by work_order, purpose
+		""",
+		{"wos": wo_names},
+		as_dict=True,
+	):
+		moves[r.work_order][r.purpose] = r.at
+
+	jcs = frappe.db.sql(
+		"""
+		select name, work_order, status, docstatus, operation, creation, total_time_in_mins, custom_assigned_employees
+		from `tabJob Card`
+		where work_order in %(wos)s and docstatus < 2
+		order by creation
+		""",
+		{"wos": wo_names},
+		as_dict=True,
+	)
+	jc_by_wo = defaultdict(list)
+	for j in jcs:
+		jc_by_wo[j.work_order].append(j)
+	jc_names = [j.name for j in jcs]
+	logs, pending = defaultdict(list), defaultdict(list)
+	if jc_names:
+		for l in frappe.db.sql(
+			"""
+			select name, parent, idx, employee, operation, from_time, to_time, time_in_mins, custom_ended
+			from `tabJob Card Time Log`
+			where parenttype = 'Job Card' and parent in %(jcs)s and from_time is not null
+			order by from_time, idx
+			""",
+			{"jcs": jc_names},
+			as_dict=True,
+		):
+			logs[l.parent].append(l)
+		for o in frappe.db.sql(
+			"""
+			select parent, sub_operation, status from `tabJob Card Operation`
+			where parenttype = 'Job Card' and parent in %(jcs)s and ifnull(status, '') != 'Complete'
+			order by idx
+			""",
+			{"jcs": jc_names},
+			as_dict=True,
+		):
+			pending[o.parent].append(o.sub_operation)
+
+	projects = _projects({w.project for w in wos if w.project})
+	hash_stage = {}  # press column -> the batch stock column its hash waits in
+	for s in job_stages:
+		if s.type == "Press job":
+			hs = next((b for b in st.stages if b.type == "Batch stock" and not b.lab and b.group_set & s.group_set), None)
+			hash_stage[s.key] = hs
+
+	jobs = []
+	for w in wos:
+		stage, used = None, []
+		for s in job_stages:
+			used = [r for r in req.get(w.name, []) if r.item_group in s.group_set]
+			if used:
+				stage = s
+				break
+		if not stage:
+			continue
+		conv = _to_lbs if stage.unit == "lbs" else _to_g
+		first = used[0]
+		cards = jc_by_wo.get(w.name, [])
+		wlogs, assigned = [], []
+		for j in cards:
+			for l in logs.get(j.name, []):
+				running = not l.to_time and not cint(l.custom_ended)
+				mins = _mins(l.from_time, now) if running else flt(l.time_in_mins) or _mins(l.from_time, l.to_time)
+				wlogs.append(
+					frappe._dict(
+						employee=l.employee, op=l.operation or j.operation or "", start=_dt(l.from_time),
+						end=_dt(l.to_time), mins=round(mins, 4), running=running, job_card=j.name,
+					)
+				)
+			try:
+				a = json.loads(j.custom_assigned_employees) if j.custom_assigned_employees else None
+			except Exception:
+				a = None
+			if isinstance(a, dict):
+				assigned.extend(v for v in a.values() if isinstance(v, str))
+			elif isinstance(a, list):
+				assigned.extend(v if isinstance(v, str) else (v or {}).get("employee") for v in a)
+		moved = moves[w.name].get(MTFM)
+		made = moves[w.name].get("Manufacture")
+		done = w.status == "Completed"
+		run = not done and (w.status == "In Process" or bool(moved))
+		active = next((l for l in reversed(wlogs) if l.running), None)
+		nxt = next((op for j in cards for op in pending.get(j.name, [])), None)
+		jobs.append(
+			frappe._dict(
+				id=w.name,
+				stage=stage.key,
+				kind="press" if stage.type == "Press job" else "wash",
+				work_order=w.name,
+				wo_status=w.status,
+				status="done" if done else "run" if run else "wait",
+				project=w.project or "",
+				project_name=(projects.get(w.project) or {}).get("project_name") or w.project or "",
+				item_code=first.item_code,
+				item_name=first.item_name,
+				strain=strain_label(first.item_name),
+				production_item=w.production_item,
+				production_name=w.item_name,
+				qty=round(sum(conv(r.required_qty, r.stock_uom) for r in used), 3),
+				unit=stage.unit,
+				created=_dt(w.creation),
+				moved=_dt(moved),
+				made=_dt(made),
+				hash_ready=None,
+				job_cards=[j.name for j in cards],
+				logs=wlogs,
+				employees=sorted({l.employee for l in wlogs if l.employee} | {e for e in assigned if e}),
+				worked=round(sum(l.mins for l in wlogs), 4),
+				current=active.op if active else None,
+				next_op=None if active else nxt,
+				planned_only=False,
+			)
+		)
+
+	# press jobs wait for their hash: Not Started press Work Orders of one batch and hash item take the hash of that
+	# batch in the Hash Ready column in creation order; one without hash left is only "planned" on the batch card.
+	claimed = defaultdict(float)
+	for j in sorted((j for j in jobs if j.kind == "press"), key=lambda j: j.created or ""):
+		hs = hash_stage.get(j.stage)
+		have = items_stock.get((hs.key, j.project, j.item_code)) if hs else None
+		if j.status != "wait":
+			continue
+		key = (j.project, j.item_code)
+		if have and have.qty - claimed[key] > (hs.tol if hs else 0):
+			j.hash_ready = _dt(have.since)
+		else:
+			j.planned_only = True
+		claimed[key] += j.qty
+
+	for j in jobs:
+		if j.status == "done":
+			# how long it was open: moved to WIP -> Manufacture posted
+			j.clock_from = j.moved or j.created
+			j.age = round(_mins(j.clock_from, j.made or now), 1)
+			j.late = False
+			continue
+		if j.status == "run":
+			j.clock_from = j.moved or j.created
+		elif j.kind == "press" and j.hash_ready:
+			j.clock_from = max(j.created, j.hash_ready)
+		else:
+			j.clock_from = j.created
+		j.age = round(_mins(j.clock_from, now), 1)
+		j.late = j.age > st.late_days * 1440 and not j.planned_only
+	return jobs, projects
+
+
+# ------------------------------------------------------------------ board: who is working
+
+
+def _employees(st, jobs, now):
+	"""Each employee's running sub-operation and time logged today and this week (Monday start), from the Job Card
+	Time Logs of the company, plus everyone on an open job."""
+	today = getdate(now)
+	week = today - timedelta(days=today.weekday())
+	rows = frappe.db.sql(
+		"""
+		select tl.employee, tl.operation, tl.from_time, tl.to_time, tl.time_in_mins, tl.custom_ended, jc.work_order,
+			jc.production_item
+		from `tabJob Card Time Log` tl join `tabJob Card` jc on jc.name = tl.parent
+		where tl.parenttype = 'Job Card' and jc.company = %(company)s and jc.docstatus < 2
+			and tl.from_time >= %(week)s and ifnull(tl.employee, '') != ''
+		""",
+		{"company": st.company, "week": str(week)},
+		as_dict=True,
+	)
+	by_wo = {j.work_order: j for j in jobs}
+	emp = {}
+
+	def get(e):
+		if e not in emp:
+			emp[e] = frappe._dict(id=e, today=0.0, week=0.0, now=None, now_wo=None, now_from=None)
+		return emp[e]
+
+	for r in rows:
+		running = not r.to_time and not cint(r.custom_ended)
+		mins = _mins(r.from_time, now) if running else flt(r.time_in_mins) or _mins(r.from_time, r.to_time)
+		e = get(r.employee)
+		e.week += mins
+		if getdate(r.from_time) == today:
+			e.today += mins
+		if running and (not e.now_from or str(r.from_time) > e.now_from):
+			j = by_wo.get(r.work_order)
+			e.now = ((j.strain + " · ") if j else "") + (r.operation or "")
+			e.now_wo = r.work_order
+			e.now_from = str(r.from_time)
+	for j in jobs:
+		for l in j.logs:
+			if l.running and l.employee:
+				e = get(l.employee)
+				if not e.now_from or l.start > e.now_from:
+					e.now, e.now_wo, e.now_from = j.strain + " · " + l.op, j.work_order, l.start
+		for x in j.employees:
+			get(x)
+	if emp:
+		nm = dict(frappe.db.sql("select name, employee_name from tabEmployee where name in %(e)s", {"e": list(emp)}))
+		for e in emp.values():
+			e.name = nm.get(e.id) or e.id
+			e.today, e.week = round(e.today, 2), round(e.week, 2)
+	return sorted(emp.values(), key=lambda e: (not e.now, -e.week, e.name or ""))
 
 
 @frappe.whitelist()
 def get_board(filters=None):
+	"""All cards of the board. Filters (batch, employee, search) are applied in the browser, so this takes none."""
 	_check_access()
 	st = get_settings()
-	f = _filters(filters)
-	today = getdate(nowdate())
-	cards = build_cards(st)
+	now = now_datetime()
+	totals, stock, items_stock, names = _stage_stock(st)
+	jobs, projects = _jobs(st, items_stock, names, now)
 
-	def in_window(c):
-		d = getdate(c.first_receipt) if c.first_receipt else None
-		if not d:
-			return False
-		if f.from_date and d < f.from_date:
-			return False
-		if f.to_date and d > f.to_date:
-			return False
-		return True
+	# "planned" on a batch card: Not Started jobs of that batch, on the first non-lab batch column holding their input
+	planned_on = {}
+	for s in st.stages:
+		if s.type in ("Wash job", "Press job"):
+			b = next((x for x in st.stages if x.type == "Batch stock" and not x.lab and x.group_set & s.group_set), None)
+			if b:
+				planned_on[s.key] = b.key
+	planned = defaultdict(list)
+	for j in jobs:
+		if j.status == "wait" and j.stage in planned_on:
+			planned[(planned_on[j.stage], j.project)].append(j.work_order)
 
-	cards = [c for c in cards if in_window(c)]
-	freezers = sorted({w for c in cards for w in c.receipt_whs} | {x["warehouse"] for c in cards for x in c.freezers + c.at_lab})
+	smap = {s.key: s for s in st.stages}
+	need = {ck for (sk, ck) in stock if smap[sk].type == "Batch stock" and ck}
+	projects.update(_projects(need - set(projects)))
+	cards = []
+	for (sk, ck), a in stock.items():
+		s = smap[sk]
+		if s.type not in ("Batch stock", "Tier stock") or a.qty <= s.tol:
+			continue
+		strains = [
+			{"item_code": code, "strain": strain_label(names.get(code) or code), "item_name": names.get(code) or code, "qty": round(q, 3)}
+			for code, q in sorted(a.by_item.items(), key=lambda x: -x[1])
+			if abs(q) > s.tol / 10
+		]
+		tier = s.type == "Tier stock"
+		meta = projects.get(ck) or {}
+		cards.append(
+			{
+				"id": sk + "|" + ck,
+				"stage": sk,
+				"kind": "tier" if tier else "batch",
+				"project": "" if tier else ck,
+				"title": ck if tier else (meta.get("project_name") or ck or _("No batch tag")),
+				"project_status": meta.get("status") or "",
+				"lab": s.lab,
+				"qty": round(a.qty, 3),
+				"since": _dt(a.since),
+				"age": round(_mins(a.since, now), 1) if a.since else 0,
+				"warehouses": [
+					{"warehouse": w, "qty": round(q, 3)} for w, q in sorted(a.by_wh.items(), key=lambda x: -x[1]) if q > s.tol / 10
+				],
+				"strains": strains,
+				"planned": planned.get((sk, ck), []) if not tier else [],
+			}
+		)
+	cards.sort(key=lambda c: (c["project"] == "" and c["kind"] == "batch", -(c["age"] or 0)))
 
-	def keep(c):
-		if f.batch_type and c.type != f.batch_type:
-			return False
-		if f.freezer and f.freezer not in set(c.receipt_whs) | {x["warehouse"] for x in c.freezers + c.at_lab}:
-			return False
-		if f.search and f.search not in (c.project + " " + (c.project_name or "")).lower():
-			return False
-		if c.stage == 4 and not f.show_completed:
-			return bool(c.done_on) and date_diff(today, c.done_on) <= RECENT_DONE_DAYS
-		return True
-
-	cards = [c for c in cards if keep(c)]
-	cards.sort(key=lambda c: (c.first_receipt or "", c.project), reverse=True)
-
-	inhouse = [c for c in cards if c.type == "In-house"]
-	wash = sum(c.ff_wash for c in inhouse)
-	pressed = sum(c.hash_pressed for c in inhouse)
-	kpis = frappe._dict(
-		ff_received=round(sum(c.ff_received for c in cards), 2),
-		ff_sent=round(sum(c.ff_sent for c in cards), 2),
-		ff_wash=round(sum(c.ff_wash for c in cards), 2),
-		ff_lab=round(sum(c.ff_lab for c in cards), 2),
-		ff_balance=round(sum(c.ff_balance for c in cards), 2),
-		hash_received=round(sum(c.hash_received for c in inhouse), 1),
-		hash_yield=_pct(sum(c.hash_received for c in inhouse), wash * LB_TO_G),
-		rosin_received=round(sum(c.rosin_received for c in inhouse), 1),
-		rosin_yield=_pct(sum(c.rosin_from_hash for c in inhouse), pressed),
-		lab_return=round(sum(c.lab_return for c in cards), 1),
-		lab_cards=sum(1 for c in cards if c.type == "Lab"),
-	)
-	columns = []
-	for i, name in enumerate(STAGES):
-		cs = [c for c in cards if c.stage == i]
-		columns.append({"stage": i, "name": name, "count": len(cs), "lbs": round(sum(c.ff_received for c in cs), 1)})
+	stages = [
+		{
+			"key": s.key, "seq": s.seq, "name": s.name, "type": s.type, "unit": s.unit, "lab": s.lab,
+			"warehouses": s.warehouses, "groups": s.groups, "total": round(totals.get(s.key, 0.0), 3),
+			"input": planned_on.get(s.key),
+		}
+		for s in st.stages
+	]
+	plist = {}
+	for c in cards:
+		if c["project"]:
+			plist[c["project"]] = c["title"]
+	for j in jobs:
+		if j.project:
+			plist[j.project] = j.project_name
 	return {
-		"cards": cards,
-		"kpis": kpis,
-		"columns": columns,
-		"freezers": freezers,
-		"filters": {"from_date": str(f.from_date) if f.from_date else None, "to_date": str(f.to_date) if f.to_date else None},
-		"settings": {"ff_tol": st.ff_tol, "hash_tol": st.hash_tol, "company": st.company, "lab": sorted(st.lab)},
-		"can_close": can_close(),
-		"today": str(today),
-		"idle_days": IDLE_DAYS,
-		"recent_days": RECENT_DONE_DAYS,
+		"stages": stages,
+		"stock": cards,
+		"jobs": jobs,
+		"employees": _employees(st, jobs, now),
+		"projects": [{"name": k, "title": v} for k, v in sorted(plist.items(), reverse=True)],
+		"now": _dt(now),
+		"late_days": st.late_days,
+		"age_days": st.age_days,
+		"company": st.company,
+		"can_settings": frappe.session.user == "Administrator"
+		or bool({"System Manager", "Manufacturing Manager"} & set(frappe.get_roles())),
 	}
 
 
@@ -804,7 +1202,6 @@ def batch_detail(project):
 		"received": received,
 		"sent": sent,
 		"output": output,
-		"can_close": can_close() and card.stage == 4 and card.project_status != "Completed",
 	}
 
 
@@ -814,22 +1211,7 @@ def get_batch_detail(project):
 	return batch_detail(project)
 
 
-# ------------------------------------------------------------------ actions
-
-
-@frappe.whitelist(methods=["POST"])
-def close_batch(project):
-	_check_access(CLOSE_ROLES)
-	d = batch_detail(project)
-	if d["card"]["stage"] != 4:
-		frappe.throw(_("{0} is not in Completed yet.").format(project))
-	doc = frappe.get_doc("Project", project)
-	if doc.status != "Completed":
-		doc.status = "Completed"
-		doc.flags.ignore_permissions = True
-		doc.save()
-		doc.add_comment("Comment", _("Batch closed from the Production Flow Board."))
-	return {"ok": True, "status": doc.status}
+# ------------------------------------------------------------------ export
 
 
 @frappe.whitelist()
@@ -889,31 +1271,44 @@ def export_batch(project):
 	frappe.response["type"] = "binary"
 
 
+
 # ------------------------------------------------------------------ install
 
 
 def install():
-	"""Fill Production Flow Board Settings with the spec's buckets the first time (after_migrate). Groups and
-	warehouses that do not exist on the site are skipped; nothing is touched once the settings hold any row."""
+	"""Fill Production Flow Board Settings with the spec's buckets and Stage Map (after_migrate). Groups and warehouses
+	that do not exist on the site are skipped; a part that already holds rows is never touched."""
 	if not frappe.db.table_exists("Production Flow Board Item Group") or not frappe.db.exists(
 		"DocType", "Production Flow Board Settings"
 	):
 		return
 	s = frappe.get_single("Production Flow Board Settings")
-	if s.ff_item_groups or s.hash_item_groups or s.rosin_item_groups or s.lab_warehouses:
-		return
-	if not s.company and frappe.db.exists("Company", DEFAULTS.company):
-		s.company = DEFAULTS.company
-	for field in ("ff_item_groups", "hash_item_groups", "rosin_item_groups"):
-		for g in DEFAULTS[field]:
-			if frappe.db.exists("Item Group", g):
-				s.append(field, {"item_group": g})
-	for w in DEFAULTS.lab_warehouses:
-		if frappe.db.exists("Warehouse", w):
-			s.append("lab_warehouses", {"warehouse": w})
-	if not s.ff_tolerance:
-		s.ff_tolerance = DEFAULTS.ff_tolerance
-	if not s.hash_tolerance:
-		s.hash_tolerance = DEFAULTS.hash_tolerance
-	s.flags.ignore_permissions = True
-	s.save()
+	changed = False
+	if not (s.ff_item_groups or s.hash_item_groups or s.rosin_item_groups or s.lab_warehouses):
+		if not s.company and frappe.db.exists("Company", DEFAULTS.company):
+			s.company = DEFAULTS.company
+		for field in ("ff_item_groups", "hash_item_groups", "rosin_item_groups"):
+			for g in DEFAULTS[field]:
+				if frappe.db.exists("Item Group", g):
+					s.append(field, {"item_group": g})
+		for w in DEFAULTS.lab_warehouses:
+			if frappe.db.exists("Warehouse", w):
+				s.append("lab_warehouses", {"warehouse": w})
+		changed = True
+	for field in ("ff_tolerance", "hash_tolerance", "late_job_days", "stock_age_days"):
+		if s.meta.has_field(field) and not s.get(field):
+			s.set(field, DEFAULTS[field])
+			changed = True
+	if s.meta.has_field("stage_map") and not s.get("stage_map"):
+		for seq, name, whs, groups, ctype in DEFAULT_STAGES:
+			whs = [w for w in whs if frappe.db.exists("Warehouse", w)]
+			groups = [g for g in groups if frappe.db.exists("Item Group", g)]
+			if whs and groups:
+				s.append(
+					"stage_map",
+					{"sequence": seq, "column_name": name, "warehouses": "\n".join(whs), "item_groups": "\n".join(groups), "card_type": ctype},
+				)
+		changed = True
+	if changed:
+		s.flags.ignore_permissions = True
+		s.save()

@@ -1,33 +1,39 @@
-// Production Flow Board: every Master Touch Manufacturing batch (Project) as a card that walks Received -> In Wash /
-// At Lab -> Hash Ready -> Pressing -> Completed. Read-only: the server (cannabis_management.production_flow_board)
-// builds every number from submitted Stock Ledger Entries and decides each card's column; this file only renders.
-// Look: the Sales Operation Board / Wash Plan Board glass kit (public/css/motley_glass.css).
+// Production Flow Board: one column per production stage from the Stage Map on Production Flow Board Settings
+// (warehouse + item group). Stock cards show material sitting in a stage; job cards show one wash or press Work Order
+// with its Job Card clocks and the people on it. Read-only: the server (cannabis_management.production_flow_board)
+// builds every number from submitted documents; this file renders and filters (batch, employee, search).
+// Look: the Motley Glass kit (public/css/motley_glass.css), like the Wash Plan Board.
 const PFB_M = 'cannabis_management.production_flow_board.';
 const PFB_REFRESH_MS = 5 * 60 * 1000;
-const PFB_COLS = [
-	{ c: '#8e8e93', empty: __('No batch waiting to be sent.') },
-	{ c: '#0a84ff', empty: __('Nothing in the wash or at the lab.') },
-	{ c: '#ff9f0a', empty: __('No washed batch waiting to press.') },
-	{ c: '#af52de', empty: __('Nothing on the press.') },
-	{ c: '#34c759', empty: __('No batch completed in this view.') },
-];
+const PFB_COLORS = ['#8e8e93', '#0a84ff', '#ff9f0a', '#af52de', '#34c759', '#30b0c7', '#ff375f', '#5e5ce6'];
 const PFB_MO = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const PFB_X = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>';
 
 const pfb_esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pfb_num = (n, d = 0) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
-const pfb_lbs = n => pfb_num(Math.round((n || 0) * 10) / 10, Math.abs(n % 1) > 0.049 ? 1 : 0);
+const pfb_lbs = n => pfb_num(Math.round((n || 0) * 10) / 10, Math.abs((n || 0) % 1) > 0.049 ? 1 : 0);
 const pfb_g = n => pfb_num(Math.round(n || 0));
+const pfb_qn = (n, unit) => (unit === 'lbs' ? pfb_lbs(n) : pfb_g(n));
+const pfb_qty = (n, unit) => pfb_qn(n, unit) + ' ' + unit;
 const pfb_pct = n => (n ? pfb_num(n, 2) + '%' : '–');
 const pfb_date = s => {
 	if (!s) return '—';
 	const [y, m, d] = String(s).slice(0, 10).split('-').map(Number);
 	return d + ' ' + PFB_MO[m - 1] + ' ' + y;
 };
-const pfb_day = s => {
-	// card dates: "23 Nov" this year, "23 Nov 2025" otherwise
-	const full = pfb_date(s);
-	return String(s || '').slice(0, 4) === String(new Date().getFullYear()) ? full.replace(/ \d{4}$/, '') : full;
+// "6 Dec 13:23" this year, "6 Dec 2025 13:23" otherwise
+const pfb_when = s => {
+	if (!s) return '';
+	const day = pfb_date(s), t = String(s).slice(11, 16);
+	const short = String(s).slice(0, 4) === String(new Date().getFullYear()) ? day.replace(/ \d{4}$/, '') : day;
+	return t ? short + ' ' + t : short;
+};
+// minutes -> "2d 4h" / "3h 12m" / "5m" / "33s"
+const pfb_dur = mins => {
+	const m0 = Math.max(0, mins || 0);
+	if (m0 > 0 && m0 < 1) return Math.round(m0 * 60) + 's';
+	const m = Math.round(m0), d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mi = m % 60;
+	return d ? d + 'd ' + h + 'h' : h ? h + 'h ' + mi + 'm' : mi + 'm';
 };
 const pfb_link = (doctype, name, label) => name
 	? '<a href="/app/' + frappe.router.slug(doctype) + '/' + encodeURIComponent(name) + '" target="_blank" rel="noopener">' + pfb_esc(label || name) + '</a>'
@@ -43,7 +49,6 @@ frappe.pages['production-flow-board'].on_page_load = function (wrapper) {
 	if (frappe.user.has_role(['System Manager', 'Manufacturing Manager'])) {
 		page.add_menu_item(__('Board Settings'), () => frappe.set_route('Form', 'Production Flow Board Settings'));
 	}
-	// the backdrop lives inside the .mg root (z-index 1), like the Toll Processing Board
 	const root = $('<div class="mg pfb"><div class="mg-bg" aria-hidden="true"><i></i></div><div class="mg-loading">' + __('Loading…') + '</div></div>').appendTo(page.main);
 	wrapper.pfb = new ProductionFlowBoard(root[0], page);
 	$(wrapper).on('hide', () => wrapper.pfb && wrapper.pfb.close_drawer());
@@ -62,7 +67,9 @@ class ProductionFlowBoard {
 		this.page = page;
 		this.data = null;
 		this.loaded_at = 0;
-		this.filters = { from_date: '', to_date: '', batch_type: '', freezer: '', search: '', show_completed: 0 };
+		this.emp_name = {};
+		this.f = { batch: '', emp: '', q: '' };
+		this.open = null; // {kind: 'job'|'stock', id}
 		this.detail = null;
 		this.tab = 'strains';
 		this.shell();
@@ -77,47 +84,42 @@ class ProductionFlowBoard {
 
 	on_board() { return frappe.get_route()[0] === 'production-flow-board'; }
 
-	debounce(fn, ms) { clearTimeout(this._t); this._t = setTimeout(fn, ms); }
+	// minutes since the server built the board, so clocks keep moving between refreshes
+	drift() { return this.loaded_at ? (Date.now() - this.loaded_at) / 60000 : 0; }
 
 	// ---------- shell ----------
 	shell() {
 		this.el.innerHTML = `<div class="mg-bg" aria-hidden="true"><i></i></div>
-			<div class="mg-hint pfb-hint">${__('Master Touch Manufacturing batches, from Fresh Frozen received to hash and rosin back. Every number comes from submitted stock entries; cards move on their own.')}</div>
+			<div class="mg-hint pfb-hint">${__('Master Touch Manufacturing. Each column is one stage, set by warehouse and item group. Numbers come from submitted stock entries, Work Orders and Job Cards, so cards move on their own.')}</div>
 			<div class="mg-bar"><div class="mg-glass" role="toolbar" aria-label="${__('Filters')}">
-				<label class="pfb-lbl">${__('Received')}<input class="mg-in pfb-date" type="date" data-f="from_date" aria-label="${__('Received from')}" title="${__('First Fresh Frozen receipt, from')}"></label>
-				<label class="pfb-lbl">${__('to')}<input class="mg-in pfb-date" type="date" data-f="to_date" aria-label="${__('Received to')}" title="${__('First Fresh Frozen receipt, to')}"></label>
+				<select class="mg-in pfb-batch" data-f="batch" aria-label="${__('Batch')}"><option value="">${__('All batches')}</option></select>
 				<span class="mg-sep"></span>
-				<select class="mg-in" data-f="batch_type" aria-label="${__('Batch type')}">
-					<option value="">${__('All batch types')}</option><option value="In-house">${__('In-house')}</option><option value="Lab">${__('Lab')}</option>
-				</select>
+				<select class="mg-in pfb-emp" data-f="emp" aria-label="${__('Employee')}"><option value="">${__('All employees')}</option></select>
 				<span class="mg-sep"></span>
-				<select class="mg-in" data-f="freezer" aria-label="${__('Freezer')}"><option value="">${__('All freezers')}</option></select>
-				<span class="mg-sep"></span>
-				<input class="mg-in pfb-search" type="search" data-f="search" placeholder="${__('Search, e.g. Batch 17')}" aria-label="${__('Search')}">
-				<span class="mg-sep"></span>
-				<button class="mg-chip" data-done aria-pressed="false" title="${__('Off: Completed shows only batches finished in the last 14 days')}">${__('Show completed')}</button>
+				<input class="mg-in pfb-search" type="search" data-f="q" placeholder="${__('Search strain or work order')}" aria-label="${__('Search strain or work order')}">
 			</div><span class="mg-sp"></span><span class="mg-hint pfb-updated" aria-live="polite"></span></div>
 			<div class="mg-kpis pfb-kpis"></div>
+			<div class="pfb-people" role="group" aria-label="${__('Who is working now')}"></div>
 			<div class="mg-scroll pfb-scroll"><div class="mg-cols pfb-board"></div></div>`;
 		const $el = $(this.el);
 		$el.on('input change', '[data-f]', e => {
 			const t = e.currentTarget;
-			if (this.filters[t.dataset.f] === t.value) return;
-			this.filters[t.dataset.f] = t.value;
-			this.debounce(() => this.refresh(), t.dataset.f === 'search' ? 350 : 0);
+			if (this.f[t.dataset.f] === t.value) return;
+			this.f[t.dataset.f] = t.value;
+			clearTimeout(this._t);
+			this._t = setTimeout(() => this.render(), t.dataset.f === 'q' ? 200 : 0);
 		});
-		$el.on('click', '[data-done]', e => {
-			this.filters.show_completed = this.filters.show_completed ? 0 : 1;
-			e.currentTarget.setAttribute('aria-pressed', this.filters.show_completed ? 'true' : 'false');
-			this.refresh();
+		$el.on('click', '.pfb-person', e => {
+			const id = e.currentTarget.dataset.e;
+			this.f.emp = this.f.emp === id ? '' : id;
+			this.render();
 		});
-		$el.on('click', '.pfb-card', e => this.open_drawer(e.currentTarget.dataset.id, e.currentTarget));
+		$el.on('click', '.pfb-card', e => this.open_card(e.currentTarget));
 		$el.on('keydown', '.pfb-card', e => {
-			if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.open_drawer(e.currentTarget.dataset.id, e.currentTarget); }
+			if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this.open_card(e.currentTarget); }
 		});
 	}
 
-	// the filter bar sticks right under the frosted title bar
 	place_bar() {
 		if (!this.on_board()) return;
 		const head = $(this.el).closest('.page-container').find('.page-head').get(0) || document.querySelector('.navbar');
@@ -128,85 +130,148 @@ class ProductionFlowBoard {
 	async refresh(alert) {
 		const seq = (this._seq = (this._seq || 0) + 1);
 		try {
-			const r = await frappe.call({ method: PFB_M + 'get_board', args: { filters: this.filters } });
+			const r = await frappe.call({ method: PFB_M + 'get_board' });
 			if (seq !== this._seq) return;
 			this.data = r.message;
 			this.loaded_at = Date.now();
-			if (!this.filters.from_date && this.data.filters.from_date) {
-				this.filters.from_date = this.data.filters.from_date;
-				const inp = this.el.querySelector('[data-f="from_date"]');
-				if (inp) inp.value = this.filters.from_date;
-			}
+			this.emp_name = {};
+			(this.data.employees || []).forEach(e => { this.emp_name[e.id] = e.name; });
 			this.render();
-			if (this.detail && this.drawer_open()) this.load_detail(this.detail.card.project, true);
+			if (this.open && this.drawer_open()) this.render_open(true);
 			if (alert) frappe.show_alert({ message: __('Board refreshed.'), indicator: 'green' }, 3);
 		} catch (e) {
 			if (!this.data) this.el.querySelector('.pfb-board').innerHTML = '<div class="mg-empty">' + __('The board could not be loaded.') + '</div>';
 		}
 	}
 
+	// ---------- filters ----------
+	visible() {
+		const d = this.data, f = this.f, q = f.q.trim().toLowerCase();
+		const stock = d.stock.filter(c => !f.emp && (!f.batch || c.project === f.batch)
+			&& (!q || [c.title, c.project].concat(c.strains.map(s => s.item_name + ' ' + s.item_code)).join(' ').toLowerCase().includes(q)));
+		const jobs = d.jobs.filter(j => !j.planned_only && (!f.batch || j.project === f.batch)
+			&& (!f.emp || j.employees.includes(f.emp))
+			&& (!q || [j.strain, j.item_name, j.item_code, j.work_order, j.project_name, j.production_name].join(' ').toLowerCase().includes(q)));
+		return { stock, jobs, filtered: !!(f.batch || f.emp || q) };
+	}
+
+	is_late(j) {
+		return j.status !== 'done' && !j.planned_only && (j.late || j.age + this.drift() > this.data.late_days * 1440);
+	}
+
 	// ---------- board ----------
 	render() {
-		const d = this.data, k = d.kpis;
-		const sel = this.el.querySelector('[data-f="freezer"]');
-		const cur = this.filters.freezer;
-		const opts = d.freezers.slice();
-		if (cur && !opts.includes(cur)) opts.push(cur);
-		sel.innerHTML = '<option value="">' + __('All freezers') + '</option>' + opts.map(w =>
-			'<option value="' + pfb_esc(w) + '"' + (w === cur ? ' selected' : '') + '>' + pfb_esc(w) + '</option>').join('');
+		const d = this.data;
+		if (!d) return;
+		this.fill_selects();
+		const { stock, jobs, filtered } = this.visible();
+		const stage_total = s => {
+			if (!filtered) return s.total;
+			if (s.type === 'Wash job' || s.type === 'Press job') return jobs.filter(j => j.stage === s.key && j.status === 'run').reduce((a, j) => a + j.qty, 0);
+			return stock.filter(c => c.stage === s.key).reduce((a, c) => a + c.qty, 0);
+		};
 
-		const kpi = (label, value, sub, cls) => `<div class="mg-kpi ${cls || ''}"><div class="mg-kpi-label">${label}</div><div class="mg-kpi-value">${value}</div><div class="mg-kpi-sub">${sub}</div></div>`;
-		let html = kpi(__('FF received'), pfb_lbs(k.ff_received) + ' lbs', __('{0} batches shown', [d.cards.length]))
-			+ kpi(__('FF sent'), pfb_lbs(k.ff_sent) + ' lbs', __('wash {0} · lab {1} lbs', [pfb_lbs(k.ff_wash), pfb_lbs(k.ff_lab)]), 'pfb-key')
-			+ kpi(__('FF balance'), pfb_lbs(k.ff_balance) + ' lbs', __('not sent yet (freezers, WIP)'))
-			+ kpi(__('Hash received'), pfb_g(k.hash_received) + ' g', __('{0} avg hash yield', [pfb_pct(k.hash_yield)]))
-			+ kpi(__('Rosin received'), pfb_g(k.rosin_received) + ' g', __('{0} avg rosin yield', [pfb_pct(k.rosin_yield)]));
-		if (k.lab_cards) html += kpi(__('Lab return'), pfb_g(k.lab_return) + ' g', __('{0} lab batches', [k.lab_cards]));
-		this.el.querySelector('.pfb-kpis').innerHTML = html;
+		// KPI strip
+		const wash = d.stages.find(s => s.type === 'Wash job'), press = d.stages.find(s => s.type === 'Press job');
+		const ff = wash && d.stages.find(s => s.key === wash.input), hash = press && d.stages.find(s => s.key === press.input);
+		const run = jobs.filter(j => j.status === 'run').length, wait = jobs.filter(j => j.status === 'wait').length;
+		const lateN = jobs.filter(j => this.is_late(j)).length;
+		const short = s => (s ? s.warehouses.map(pfb_short_wh).join(', ') : '');
+		this.el.querySelector('.pfb-kpis').innerHTML = [
+			ff ? this.kpi(__('FF untouched'), pfb_lbs(stage_total(ff)) + ' lbs', pfb_esc(short(ff))) : '',
+			wash ? this.kpi(__('FF in washing'), pfb_lbs(stage_total(wash)) + ' lbs', pfb_esc(short(wash)), 'pfb-key') : '',
+			hash ? this.kpi(__('Hash ready'), pfb_g(stage_total(hash)) + ' g', pfb_esc(short(hash))) : '',
+			this.kpi(__('Jobs running / waiting'), run + ' / ' + wait, __('wash and press Work Orders')),
+			this.kpi(__('Open more than {0} days', [d.late_days]), __('{0} jobs', [lateN]), __('running or waiting'), lateN ? 'pfb-bad' : ''),
+		].join('');
 
-		this.el.querySelector('.pfb-board').innerHTML = d.columns.map(col => {
-			const cards = d.cards.filter(c => c.stage === col.stage);
-			const cfg = PFB_COLS[col.stage];
-			let empty = cfg.empty;
-			if (col.stage === 4 && !this.filters.show_completed) empty = __('No batch completed in the last {0} days. Turn on Show completed for older ones.', [d.recent_days]);
-			return `<section class="mg-col" style="--mg-stage:${cfg.c}" aria-label="${pfb_esc(__(col.name))}">
-				<div class="mg-col-head"><div class="mg-col-title"><span>${__(col.name)}</span><span class="mg-col-count">${col.count}</span></div>
-				<div class="mg-col-sub">${pfb_lbs(col.lbs)} lbs ${__('received')}</div></div>
-				${cards.length ? cards.map(c => this.card(c)).join('') : `<div class="mg-col-empty">${empty}</div>`}</section>`;
+		// employee strip
+		const people = d.employees || [];
+		this.el.querySelector('.pfb-people').innerHTML = people.length ? people.map(e => `<button class="pfb-person" data-e="${pfb_esc(e.id)}" aria-pressed="${this.f.emp === e.id}">
+				<b>${pfb_esc(e.name)}</b><span class="${e.now ? 'pfb-now' : ''}">${e.now ? __('Now: {0}', [pfb_esc(e.now)]) : __('Idle')}</span>
+				<span class="pfb-logged">${__('today {0} · week {1}', [pfb_dur(e.today), pfb_dur(e.week)])}</span></button>`).join('')
+			: `<span class="mg-hint">${__('No Job Card time logged this week.')}</span>`;
+
+		// columns
+		const board = this.el.querySelector('.pfb-board');
+		board.style.setProperty('--pfb-n', d.stages.length);
+		board.innerHTML = d.stages.map((s, i) => {
+			let body = '';
+			if (s.type === 'Wash job' || s.type === 'Press job') {
+				const js = jobs.filter(j => j.stage === s.key).sort((a, b) => b.age - a.age);
+				const r = js.filter(j => j.status === 'run'), w = js.filter(j => j.status === 'wait');
+				const done = js.filter(j => j.status === 'done').sort((a, b) => String(b.made || '').localeCompare(String(a.made || '')));
+				if (r.length) body += `<div class="pfb-grp">${s.type === 'Wash job' ? __('In wash') : __('In press')} <span>${r.length}</span></div>` + r.map(j => this.job_card(j)).join('');
+				if (w.length) body += `<div class="pfb-grp">${__('Waiting to start')} <span>${w.length}</span></div>` + w.map(j => this.job_card(j)).join('');
+				if (done.length) body += `<div class="pfb-grp">${__('Finished, last {0} days', [d.late_days])} <span>${done.length}</span></div>` + done.map(j => this.job_card(j)).join('');
+			} else {
+				body = stock.filter(c => c.stage === s.key).map(c => this.stock_card(c, s)).join('');
+			}
+			const where = s.warehouses.map(pfb_short_wh).join(', ') + ' · ' + s.groups.join(', ');
+			return `<section class="mg-col" style="--mg-stage:${PFB_COLORS[i % PFB_COLORS.length]}" aria-label="${pfb_esc(s.name)}">
+				<div class="mg-col-head"><div class="mg-col-title"><span>${pfb_esc(s.name)}</span><span class="mg-col-count">${pfb_qty(stage_total(s), s.unit)}</span></div>
+				<div class="mg-col-sub" title="${pfb_esc(s.warehouses.join(', ') + ' · ' + s.groups.join(', '))}">${pfb_esc(where)}</div></div>
+				${body || `<div class="mg-col-empty">${filtered ? __('Nothing here for this filter.') : __('Nothing here.')}</div>`}</section>`;
 		}).join('');
 
 		const t = new Date(this.loaded_at);
 		this.el.querySelector('.pfb-updated').textContent = __('Updated {0}', [t.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })]);
 	}
 
-	card(c) {
-		const lab = c.type === 'Lab';
-		let out = '';
-		if (lab) {
-			if (c.lab_return > 0) out += `<div class="pfb-out"><span>${__('Lab return')}</span><b>${pfb_g(c.lab_return)} g</b></div>`;
-			if (c.at_lab.length) out += c.at_lab.map(w => `<div class="pfb-out"><span>${__('At {0}', [pfb_esc(pfb_short_wh(w.warehouse))])}</span><b>${pfb_lbs(w.lbs)} lbs</b></div>`).join('');
-			if (!c.lab_return && c.at_lab.length) out += `<div class="pfb-wait">${__('waiting for lab output')}</div>`;
-		} else {
-			if (c.hash_received > 0) out += `<div class="pfb-out"><span>${__('Hash')} ${pfb_g(c.hash_received)} g</span><b>${pfb_pct(c.hash_yield)}</b></div>`;
-			if (c.hash_pressed > 0) out += `<div class="pfb-out"><span>${__('Rosin')} ${pfb_g(c.rosin_received)} g</span><b>${pfb_pct(c.rosin_yield)}</b></div>`;
-		}
-		const frz = c.freezers.length
-			? `<div class="pfb-frz" title="${__('Where the balance sits')}">${c.freezers.map(f => pfb_esc(f.warehouse) + (c.freezers.length > 1 ? ' · ' + pfb_lbs(f.lbs) : '')).join(', ')}</div>` : '';
-		const chips = (c.warnings || []).map(w => `<span class="mg-badge ${w.indexOf('Balance') === 0 ? 'bad' : 'warn'}">${pfb_esc(w)}</span>`);
-		if (c.ff_other_out > 0) chips.push(`<span class="mg-badge" title="${__('Received but neither washed, sent to the lab nor still held under this batch (re-graded or moved without the batch tag, sold, or used under another batch).')}">${__('{0} lbs left untagged', [pfb_lbs(c.ff_other_out)])}</span>`);
-		if (c.ff_other_out < 0) chips.push(`<span class="mg-badge" title="${__('This batch washed more than it still held: stock of another batch was used under this batch tag.')}">${__('{0} lbs from other stock', [pfb_lbs(-c.ff_other_out)])}</span>`);
-		return `<article class="mg-card pfb-card" tabindex="0" role="button" data-id="${pfb_esc(c.project)}" aria-label="${pfb_esc(c.project_name + ', ' + __(c.stage_label))}">
-			<div class="pfb-top"><span class="pfb-name">${pfb_esc(c.project_name)}</span><span class="mg-badge ${lab ? 'accent' : 'info'}">${lab ? __('Lab') : __('In-house')}</span></div>
-			<div class="pfb-meta">${pfb_esc(c.project)} · ${pfb_day(c.first_receipt)} · ${__('{0} days', [c.days_open])}</div>
-			<div class="pfb-trio">
-				<div><span>${__('Received')}</span><b>${pfb_lbs(c.ff_received)}</b></div>
-				<div><span>${__('Sent')}</span><b>${pfb_lbs(c.ff_sent)}</b></div>
-				<div><span>${__('Balance')}</span><b>${pfb_lbs(c.ff_balance)}</b></div>
-			</div>
-			<div class="pfb-bar" role="img" aria-label="${__('Sent {0}% of received', [pfb_num(c.progress)])}" title="${__('Sent ÷ Received {0}%', [pfb_num(c.progress)])}"><i style="width:${Math.max(0, Math.min(100, c.progress))}%"></i></div>
-			<div class="pfb-barlbl"><span>lbs</span><span>${pfb_num(c.progress)}% ${__('sent')}</span></div>
-			${out}${frz}${chips.length ? '<div class="pfb-chips">' + chips.join('') + '</div>' : ''}
+	fill_selects() {
+		const d = this.data;
+		const bsel = this.el.querySelector('[data-f="batch"]'), esel = this.el.querySelector('[data-f="emp"]');
+		const projects = d.projects.slice();
+		if (this.f.batch && !projects.some(p => p.name === this.f.batch)) projects.push({ name: this.f.batch, title: this.f.batch });
+		bsel.innerHTML = '<option value="">' + __('All batches') + '</option>' + projects.map(p =>
+			`<option value="${pfb_esc(p.name)}"${p.name === this.f.batch ? ' selected' : ''}>${pfb_esc(p.title === p.name ? p.name : p.title + ' (' + p.name + ')')}</option>`).join('');
+		const emps = (d.employees || []).slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
+		if (this.f.emp && !emps.some(e => e.id === this.f.emp)) emps.push({ id: this.f.emp, name: this.f.emp });
+		esel.innerHTML = '<option value="">' + __('All employees') + '</option>' + emps.map(e =>
+			`<option value="${pfb_esc(e.id)}"${e.id === this.f.emp ? ' selected' : ''}>${pfb_esc(e.name)}</option>`).join('');
+	}
+
+	kpi(label, value, sub, cls) {
+		return `<div class="mg-kpi ${cls || ''}"><div class="mg-kpi-label">${label}</div><div class="mg-kpi-value">${value}</div><div class="mg-kpi-sub">${sub || ''}</div></div>`;
+	}
+
+	stock_card(c, s) {
+		const age = c.since ? c.age + this.drift() : 0, old = age > this.data.age_days * 1440;
+		const whs = c.warehouses.map(w => pfb_short_wh(w.warehouse)).join(', ');
+		const n = c.strains.length;
+		const wash = this.data.stages.find(x => x.type === 'Wash job');
+		const planned = c.planned.length
+			? `<div class="pfb-meta pfb-plan">${wash && s.key === wash.input
+				? __('{0} wash jobs planned', [c.planned.length]) : __('{0} press jobs planned', [c.planned.length])}</div>` : '';
+		const badge = c.lab ? `<span class="mg-badge accent">${__('Lab')}</span>` : '';
+		return `<article class="mg-card pfb-card${c.project || c.kind === 'tier' ? '' : ' pfb-untagged'}" tabindex="0" role="button" data-s="${pfb_esc(c.id)}" aria-label="${pfb_esc(c.title + ', ' + pfb_qty(c.qty, s.unit))}">
+			<div class="pfb-top"><span class="pfb-name">${pfb_esc(c.title)}</span><span class="pfb-badges">${badge}<span class="mg-badge">${n === 1 ? __('1 strain') : __('{0} strains', [n])}</span></span></div>
+			<div class="pfb-meta">${c.project ? pfb_esc(c.project) + ' · ' : ''}${pfb_esc(whs)}</div>
+			<div class="pfb-row"><span class="pfb-big">${pfb_qty(c.qty, s.unit)}</span>${c.since ? `<span class="pfb-clock ${old ? 'late' : 'wait'}" title="${__('Since {0}', [pfb_when(c.since)])}">${__('here {0}', [pfb_dur(age)])}</span>` : ''}</div>
+			${planned}
 		</article>`;
+	}
+
+	job_card(j) {
+		const late = this.is_late(j), age = j.age + this.drift();
+		const chip = j.status === 'done' ? `<span class="pfb-clock" title="${__('Manufacture posted')}">${__('done {0}', [pfb_when(j.made)])}</span>`
+			: j.status === 'run' ? `<span class="pfb-clock ${late ? 'late' : 'run'}">${__('open {0}', [pfb_dur(age)])}</span>`
+				: `<span class="pfb-clock ${late ? 'late' : 'wait'}">${__('waiting {0}', [pfb_dur(age)])}</span>`;
+		const worked = this.worked(j);
+		const names = j.employees.map(e => this.emp_name[e] || e);
+		const now = j.current ? __('Now: {0}', [pfb_esc(j.current)]) : (j.status === 'run' && j.next_op ? __('Next: {0}', [pfb_esc(j.next_op)]) : '');
+		return `<article class="mg-card pfb-card pfb-job${late ? ' late' : ''}${j.status === 'done' ? ' pfb-done' : ''}" tabindex="0" role="button" data-j="${pfb_esc(j.work_order)}" aria-label="${pfb_esc(j.strain + ', ' + j.work_order)}">
+			<div class="pfb-top"><span class="pfb-name">${pfb_esc(j.strain)}</span>${chip}</div>
+			<div class="pfb-meta">${pfb_esc(j.work_order)} · ${pfb_esc(j.project_name || j.project)}</div>
+			<div class="pfb-row"><b class="pfb-num">${pfb_qty(j.qty, j.unit)}</b><span class="pfb-num">${j.status !== 'wait' || worked ? __('worked {0}', [pfb_dur(worked)]) : __('not started')}</span></div>
+			${now ? `<div class="pfb-row pfb-op"><span>${now}</span></div>` : ''}
+			${names.length ? `<div class="pfb-who">${names.map(n => `<span class="pfb-av">${pfb_esc(n)}</span>`).join('')}</div>` : `<div class="pfb-meta">${__('No one assigned')}</div>`}
+		</article>`;
+	}
+
+	worked(j) {
+		const drift = this.drift();
+		return j.logs.reduce((a, l) => a + l.mins + (l.running ? drift : 0), 0);
 	}
 
 	// ---------- drawer ----------
@@ -221,12 +286,8 @@ class ProductionFlowBoard {
 			</aside></div>`).appendTo(document.body)[0];
 		const $dw = $(this.dw);
 		$dw.on('click', '.pfb-scrim, .pfb-dx', () => this.close_drawer());
-		$dw.on('click', '[data-tab]', e => { this.tab = e.currentTarget.dataset.tab; this.render_detail(); });
-		$dw.on('click', '[data-act="open"]', () => window.open('/app/project/' + encodeURIComponent(this.detail.card.project), '_blank'));
-		$dw.on('click', '[data-act="export"]', () => {
-			window.open('/api/method/' + PFB_M + 'export_batch?project=' + encodeURIComponent(this.detail.card.project));
-		});
-		$dw.on('click', '[data-act="close"]', () => this.close_batch());
+		$dw.on('click', '[data-tab]', e => { this.tab = e.currentTarget.dataset.tab; this.render_batch(); });
+		$dw.on('click', '[data-act]', e => this.act(e.currentTarget.dataset.act));
 		document.addEventListener('keydown', e => {
 			if (e.key === 'Escape' && this.drawer_open() && !(window.cur_dialog && cur_dialog.display)) this.close_drawer();
 		});
@@ -235,18 +296,15 @@ class ProductionFlowBoard {
 
 	drawer_open() { return this.dw && !this.dw.hidden; }
 
-	open_drawer(project, from) {
-		this.return_focus = from || null;
+	open_card(el) {
+		this.return_focus = el;
+		this.open = el.dataset.j ? { kind: 'job', id: el.dataset.j } : { kind: 'stock', id: el.dataset.s };
 		this.tab = 'strains';
-		this.detail = null;
-		this.dw.querySelector('#pfb-d-title').textContent = project;
-		this.dw.querySelector('.pfb-dsub').textContent = '';
-		this.dw.querySelector('.pfb-dbody').innerHTML = '<div class="mg-loading">' + __('Loading…') + '</div>';
 		this.dw.hidden = false;
 		document.body.classList.add('pfb-noscroll');
 		requestAnimationFrame(() => this.dw.classList.add('on'));
+		this.render_open();
 		this.dw.querySelector('.pfb-dx').focus();
-		this.load_detail(project);
 	}
 
 	close_drawer() {
@@ -257,59 +315,154 @@ class ProductionFlowBoard {
 		if (this.return_focus && document.body.contains(this.return_focus)) this.return_focus.focus();
 	}
 
-	async load_detail(project, quiet) {
+	render_open(refresh) {
+		const o = this.open, d = this.data;
+		if (o.kind === 'job') {
+			const j = d.jobs.find(x => x.work_order === o.id);
+			if (j) return this.render_job(j);
+		} else {
+			const c = d.stock.find(x => x.id === o.id);
+			if (c) return this.render_stock(c, refresh);
+		}
+		this.dw.querySelector('.pfb-dbody').innerHTML = '<div class="mg-empty">' + __('This card is no longer on the board.') + '</div>';
+	}
+
+	render_job(j) {
+		const press = j.kind === 'press', drift = this.drift();
+		const age = j.age + (j.status === 'done' ? 0 : drift), worked = this.worked(j), late = this.is_late(j);
+		const names = j.employees.map(e => this.emp_name[e] || e);
+		this.dw.querySelector('#pfb-d-title').textContent = j.strain + ' · ' + (press ? __('Press') : __('Wash'));
+		this.dw.querySelector('.pfb-dsub').innerHTML = [
+			pfb_link('Work Order', j.work_order), j.project ? pfb_esc(j.project_name) + ' (' + pfb_link('Project', j.project) + ')' : '',
+			'<b>' + (j.status === 'done' ? __('Finished') : j.status === 'run' ? __('In progress') : __('Waiting to start')) + '</b>', pfb_esc(j.production_name),
+		].filter(Boolean).join(' · ');
+
+		const clock_sub = j.status === 'done' ? __('from moved to Work In Progress to Manufacture posted')
+			: j.status === 'run' ? __('open since moved to Work In Progress')
+			: (press && j.hash_ready && j.hash_ready > j.created ? __('waiting since hash ready') : __('waiting since job created'));
+		const kpis = [
+			this.kpi(press ? __('Hash to press') : __('FF to wash'), pfb_qty(j.qty, j.unit), pfb_esc(j.item_name)),
+			this.kpi(__('Time worked'), pfb_dur(worked), __('{0} min in Job Card time logs', [pfb_num(worked, 2)]), 'pfb-key'),
+			this.kpi(j.status === 'done' ? __('Was open') : j.status === 'run' ? __('Open') : __('Waiting'), pfb_dur(age), clock_sub + ' · ' + pfb_when(j.clock_from), late ? 'pfb-bad' : ''),
+			this.kpi(__('Employees'), pfb_esc(names.join(', ') || '–'), names.length ? '' : __('no one on the Job Card yet')),
+		];
+
+		const steps = [[__('Job created'), j.created, true, '']];
+		if (press) steps.push([__('Hash ready in Finished Goods'), j.hash_ready, !!j.hash_ready, '']);
+		steps.push([__('Material moved to Work In Progress'), j.moved, !!j.moved, '']);
+		j.logs.forEach(l => steps.push([
+			pfb_esc(l.op || __('Time log')) + ' · ' + pfb_esc(this.emp_name[l.employee] || l.employee || ''), l.start, !l.running,
+			l.running ? __('running {0}', [pfb_dur(l.mins + drift)]) : pfb_dur(l.mins),
+		]));
+		steps.push([press ? __('Manufacture posted, rosin to Finished Goods') : __('Manufacture posted, hash to Finished Goods'), j.made, !!j.made, '']);
+		const timeline = `<h4 class="pfb-h">${__('Timeline')}</h4><ul class="pfb-tl">${steps.map(([t, at, done, x]) =>
+			`<li class="${done ? 'done' : ''}">${t}<small>${at ? pfb_when(at) : __('pending')}${x ? ' · ' + x : ''}</small></li>`).join('')}</ul>`;
+
+		const rows = j.logs.map(l => `<tr><td>${pfb_esc(this.emp_name[l.employee] || l.employee || '–')}</td><td>${pfb_esc(l.op)}</td>
+			<td>${pfb_when(l.start)}</td><td class="num" title="${pfb_num(l.mins, 2)} min">${l.running ? __('running {0}', [pfb_dur(l.mins + drift)]) : pfb_dur(l.mins)}</td><td>${pfb_link('Job Card', l.job_card)}</td></tr>`).join('');
+		const table = j.logs.length
+			? `<h4 class="pfb-h">${__('Time by employee')}</h4><div class="mg-table-wrap pfb-twrap"><table class="mg-table"><thead><tr><th>${__('Employee')}</th><th>${__('Sub-operation')}</th><th>${__('Started')}</th><th class="num">${__('Time')}</th><th>${__('Job Card')}</th></tr></thead>
+				<tbody>${rows}<tr class="mg-total"><td colspan="3">${__('Total')}</td><td class="num">${pfb_dur(worked)} <span class="pfb-n">(${pfb_num(worked, 2)} min)</span></td><td></td></tr></tbody></table></div>`
+			: `<div class="pfb-note">${__('No time logged on the Job Card yet. Washers and pressers press Start and Complete on the Job Card when each sub-operation really starts and ends.')}</div>`;
+
+		const jc = j.job_cards[0];
+		this.dw.querySelector('.pfb-dbody').innerHTML = `<div class="mg-kpis pfb-dk">${kpis.join('')}</div>${timeline}${table}
+			<div class="pfb-acts">${jc ? `<button class="mg-btn primary" data-act="jc">${__('Open Job Card')}</button>` : ''}
+			<button class="mg-btn${jc ? '' : ' primary'}" data-act="wo">${__('Open Work Order')}</button></div>`;
+	}
+
+	render_stock(c, refresh) {
+		const d = this.data, s = d.stages.find(x => x.key === c.stage), drift = this.drift();
+		const age = c.since ? c.age + drift : 0;
+		this.dw.querySelector('#pfb-d-title').textContent = c.title + ' · ' + s.name;
+		this.dw.querySelector('.pfb-dsub').innerHTML = [
+			c.project ? pfb_link('Project', c.project) : '', pfb_esc(c.warehouses.map(w => w.warehouse).join(', ')),
+			c.since ? __('since {0}', [pfb_when(c.since)]) : '', c.lab ? __('Lab batch') : '',
+		].filter(Boolean).join(' · ');
+		const kpis = [
+			this.kpi(__('In this stage'), pfb_qty(c.qty, s.unit), pfb_esc(c.warehouses.map(w => pfb_short_wh(w.warehouse) + (c.warehouses.length > 1 ? ' ' + pfb_qty(w.qty, s.unit) : '')).join(', ')), 'pfb-key'),
+			this.kpi(__('Strains'), String(c.strains.length), ''),
+			this.kpi(__('Sitting here'), c.since ? pfb_dur(age) : '–', c.since ? __('red after {0} days', [d.age_days]) : '', age > d.age_days * 1440 ? 'pfb-bad' : ''),
+		];
+		if (c.planned.length) kpis.push(this.kpi(__('Jobs planned'), String(c.planned.length), __('Work Orders not started')));
+		const strains = `<h4 class="pfb-h">${__('By strain')}</h4><div class="mg-table-wrap pfb-twrap"><table class="mg-table"><thead><tr><th>${__('Strain')}</th><th>${__('Item')}</th><th class="num">${s.unit}</th></tr></thead><tbody>`
+			+ c.strains.map(x => `<tr><td title="${pfb_esc(x.item_name)}">${pfb_esc(x.strain)}</td><td>${pfb_link('Item', x.item_code)}</td><td class="num">${pfb_qn(x.qty, s.unit)}</td></tr>`).join('')
+			+ `<tr class="mg-total"><td colspan="2">${__('Total')}</td><td class="num">${pfb_qn(c.qty, s.unit)}</td></tr></tbody></table></div>`;
+		const planned = c.planned.length ? `<div class="pfb-note">${__('Planned')}: ${c.planned.map(w => pfb_link('Work Order', w)).join(', ')}</div>` : '';
+		const untagged = !c.project && c.kind === 'batch'
+			? `<div class="pfb-note">${__('Stock in this stage that carries no batch (project) tag, for example Fresh Frozen re-graded by a Conversion Entry. It keeps the column total equal to Stock Balance.')}</div>` : '';
+		const acts = `<div class="pfb-acts"><button class="mg-btn primary" data-act="sb">${__('Open Stock Balance')}</button>
+			${c.project ? `<button class="mg-btn" data-act="project">${__('Open Project')}</button><button class="mg-btn" data-act="export">${__('Export batch')}</button>` : ''}</div>`;
+		const batch = c.project ? `<h4 class="pfb-h">${__('Whole batch')}</h4><div class="pfb-batch"><div class="mg-loading">${__('Loading…')}</div></div>` : '';
+		this.dw.querySelector('.pfb-dbody').innerHTML = `<div class="mg-kpis pfb-dk">${kpis.join('')}</div>${untagged}${strains}${planned}${acts}${batch}`;
+		if (c.project) {
+			if (this.detail && this.detail.card.project === c.project && !refresh) this.render_batch();
+			else this.load_batch(c.project);
+		}
+	}
+
+	async load_batch(project) {
 		const seq = (this._dseq = (this._dseq || 0) + 1);
 		try {
 			const r = await frappe.call({ method: PFB_M + 'get_batch_detail', args: { project } });
 			if (seq !== this._dseq || !this.drawer_open()) return;
 			this.detail = r.message;
-			this.render_detail();
+			this.render_batch();
 		} catch (e) {
-			if (!quiet) this.dw.querySelector('.pfb-dbody').innerHTML = '<div class="mg-empty">' + __('This batch could not be loaded.') + '</div>';
+			const box = this.dw.querySelector('.pfb-batch');
+			if (box) box.innerHTML = '<div class="mg-empty">' + __('This batch could not be loaded.') + '</div>';
 		}
 	}
 
-	render_detail() {
+	// the batch totals of the spec: FF received, sent to wash / lab, hash and rosin back
+	render_batch() {
+		const box = this.dw.querySelector('.pfb-batch');
+		if (!box || !this.detail) return;
 		const d = this.detail, c = d.card, lab = c.type === 'Lab';
-		this.dw.querySelector('#pfb-d-title').textContent = c.project_name;
-		this.dw.querySelector('.pfb-dsub').innerHTML = [
-			pfb_esc(c.project), lab ? __('Lab') : __('In-house'), '<b>' + pfb_esc(__(c.stage_label)) + '</b>',
-			__('first receipt {0}', [pfb_date(c.first_receipt)]), __('last movement {0}', [pfb_date(c.last_move)]),
-			c.project_status ? __('Project {0}', [pfb_esc(__(c.project_status))]) : '',
-		].filter(Boolean).join(' · ');
-
-		const kpi = (label, value, sub, cls) => `<div class="mg-kpi ${cls || ''}"><div class="mg-kpi-label">${label}</div><div class="mg-kpi-value">${value}</div><div class="mg-kpi-sub">${sub || ''}</div></div>`;
-		const six = [
-			kpi(__('Received'), pfb_lbs(c.ff_received) + ' lbs', __('Fresh Frozen')),
-			kpi(__('Sent'), pfb_lbs(c.ff_sent) + ' lbs', lab ? __('to the lab') : __('to wash'), 'pfb-key'),
-			kpi(__('Balance'), pfb_lbs(c.ff_balance) + ' lbs', c.freezers.length ? c.freezers.map(f => pfb_esc(pfb_short_wh(f.warehouse)) + ' · ' + pfb_lbs(f.lbs) + ' lbs').join(', ') : __('nothing left to send')),
+		const k = [
+			this.kpi(__('FF received'), pfb_lbs(c.ff_received) + ' lbs', __('receipts, returns netted')),
+			this.kpi(__('Sent to wash'), pfb_lbs(c.ff_wash) + ' lbs', __('Manufacture entries')),
+			this.kpi(__('Sent to lab'), pfb_lbs(c.ff_lab) + ' lbs', lab ? c.at_lab.map(w => pfb_esc(pfb_short_wh(w.warehouse)) + ' ' + pfb_lbs(w.lbs) + ' lbs').join(', ') : ''),
+			this.kpi(__('FF balance'), pfb_lbs(c.ff_balance) + ' lbs', __('outside labs, as Stock Balance')),
 		];
 		if (lab) {
-			six.push(kpi(__('At lab'), pfb_lbs(c.ff_at_lab) + ' lbs', c.at_lab.map(w => pfb_esc(pfb_short_wh(w.warehouse))).join(', ') || __('nothing left at the lab')));
-			six.push(kpi(__('Lab return'), pfb_g(c.lab_return) + ' g', c.lab_yield ? __('{0} of FF sent', [pfb_pct(c.lab_yield)]) : __('no output posted yet')));
+			k.push(this.kpi(__('Lab return'), pfb_g(c.lab_return) + ' g', c.lab_yield ? __('{0} of FF sent', [pfb_pct(c.lab_yield)]) : __('no output posted yet')));
 		} else {
-			six.push(kpi(__('Hash received'), pfb_g(c.hash_received) + ' g', __('{0} yield · {1} g pressed', [pfb_pct(c.hash_yield), pfb_g(c.hash_pressed)])));
-			six.push(kpi(__('Rosin received'), pfb_g(c.rosin_received) + ' g', c.hash_pressed > 0 ? __('{0} of hash pressed', [pfb_pct(c.rosin_yield)]) : __('pressing not started')));
+			k.push(this.kpi(__('Hash received'), pfb_g(c.hash_received) + ' g', __('hash yield {0}', [pfb_pct(c.hash_yield)])));
+			k.push(this.kpi(__('Hash sent to press'), pfb_g(c.hash_pressed) + ' g', ''));
+			k.push(this.kpi(__('Rosin received'), pfb_g(c.rosin_received) + ' g', c.hash_pressed > 0 ? __('rosin yield {0}', [pfb_pct(c.rosin_yield)]) : __('pressing not started')));
 		}
-
 		const notes = [];
-		(c.warnings || []).forEach(w => notes.push(`<span class="mg-badge ${w.indexOf('Balance') === 0 ? 'bad' : 'warn'}">${pfb_esc(w)}</span>`));
-		if (c.ff_other_out > 0) notes.push(`<span class="pfb-note">${__('{0} lbs of this batch were neither washed, sent to the lab nor are still held under it: re-graded or moved without the batch tag, sold, or used under another batch. The balance follows Stock Balance for this project.', [pfb_lbs(c.ff_other_out)])}</span>`);
-		if (c.ff_other_out < 0) notes.push(`<span class="pfb-note">${__('Washed {0} lbs more than this batch still held: another batch\'s stock was used under this batch tag. The balance follows Stock Balance for this project.', [pfb_lbs(-c.ff_other_out)])}</span>`);
-
+		if (c.ff_other_out > 0) notes.push(__('{0} lbs of this batch were neither washed, sent to the lab nor are still held under it: re-graded or moved without the batch tag, sold, or used under another batch.', [pfb_lbs(c.ff_other_out)]));
+		if (c.ff_other_out < 0) notes.push(__('Washed {0} lbs more than this batch still held: another batch\'s stock was used under this batch tag.', [pfb_lbs(-c.ff_other_out)]));
 		const tabs = [['strains', __('Strains'), d.strains.length], ['received', __('Received'), d.received.length], ['sent', __('Sent'), d.sent.length], ['output', __('Output'), d.output.length]];
-		const seg = '<div class="mg-seg pfb-tabs" role="tablist">' + tabs.map(([k, l, n]) =>
-			`<button role="tab" data-tab="${k}" aria-selected="${this.tab === k}" class="${this.tab === k ? 'on' : ''}">${l} <span class="pfb-n">${n}</span></button>`).join('') + '</div>';
+		const seg = '<div class="mg-seg pfb-tabs" role="tablist">' + tabs.map(([key, l, n]) =>
+			`<button role="tab" data-tab="${key}" aria-selected="${this.tab === key}" class="${this.tab === key ? 'on' : ''}">${l} <span class="pfb-n">${n}</span></button>`).join('') + '</div>';
+		box.innerHTML = `<div class="mg-kpis pfb-dk">${k.join('')}</div>${notes.map(n => `<div class="pfb-note">${n}</div>`).join('')}
+			${seg}<div class="mg-table-wrap pfb-twrap">${this.table(this.tab, d, lab)}</div>`;
+	}
 
-		const acts = `<div class="pfb-acts">
-			<button class="mg-btn primary" data-act="open">${__('Open Project')}</button>
-			<button class="mg-btn" data-act="export">${__('Export')}</button>
-			${d.can_close ? `<button class="mg-btn good" data-act="close">${__('Close Batch')}</button>` : ''}
-		</div>`;
-
-		this.dw.querySelector('.pfb-dbody').innerHTML = `<div class="mg-kpis pfb-dk">${six.join('')}</div>
-			${notes.length ? '<div class="pfb-notes">' + notes.join('') + '</div>' : ''}
-			${seg}<div class="mg-table-wrap pfb-twrap">${this.table(this.tab, d, lab)}</div>${acts}`;
+	act(a) {
+		const o = this.open, d = this.data;
+		if (!o) return;
+		if (o.kind === 'job') {
+			const j = d.jobs.find(x => x.work_order === o.id);
+			if (!j) return;
+			if (a === 'jc' && j.job_cards[0]) window.open('/app/job-card/' + encodeURIComponent(j.job_cards[0]), '_blank');
+			if (a === 'wo') window.open('/app/work-order/' + encodeURIComponent(j.work_order), '_blank');
+			return;
+		}
+		const c = d.stock.find(x => x.id === o.id);
+		if (!c) return;
+		if (a === 'project') window.open('/app/project/' + encodeURIComponent(c.project), '_blank');
+		if (a === 'export') window.open('/api/method/' + PFB_M + 'export_batch?project=' + encodeURIComponent(c.project));
+		if (a === 'sb') {
+			const opts = { company: d.company, warehouse: c.warehouses.map(w => w.warehouse), item_code: c.strains.map(x => x.item_code) };
+			if (c.project) opts.project = [c.project];
+			this.close_drawer();
+			frappe.route_options = opts;
+			frappe.set_route('query-report', 'Stock Balance');
+		}
 	}
 
 	table(tab, d, lab) {
@@ -356,19 +509,5 @@ class ProductionFlowBoard {
 				<td>${pfb_esc(r.kind)}</td><td title="${pfb_esc(r.item_code)}">${pfb_esc(r.item_name)}</td><td>${pfb_esc(r.item_group)}</td><td class="num">${pfb_g(r.g)}</td></tr>`).join('')
 			+ Object.keys(totals).map(k => `<tr class="mg-total"><td colspan="5">${pfb_esc(k)}</td><td class="num">${pfb_g(totals[k])}</td></tr>`).join('')
 			+ '</tbody></table>';
-	}
-
-	close_batch() {
-		const c = this.detail.card;
-		frappe.confirm(
-			__('Set Project {0} ({1}) to Completed? The card stays in Completed from now on.', [pfb_esc(c.project), pfb_esc(c.project_name)]),
-			async () => {
-				try {
-					await frappe.call({ method: PFB_M + 'close_batch', args: { project: c.project }, freeze: true });
-					frappe.show_alert({ message: __('{0} closed.', [c.project]), indicator: 'green' }, 4);
-					this.refresh();
-				} catch (e) { /* frappe shows the error */ }
-			}
-		);
 	}
 }

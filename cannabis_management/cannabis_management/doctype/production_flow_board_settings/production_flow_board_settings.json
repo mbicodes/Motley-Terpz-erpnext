@@ -13,7 +13,13 @@
   "hash_item_groups",
   "column_break_groups",
   "rosin_item_groups",
-  "lab_warehouses"
+  "lab_warehouses",
+  "clocks_section",
+  "late_job_days",
+  "column_break_clocks",
+  "stock_age_days",
+  "stage_map_section",
+  "stage_map"
  ],
  "fields": [
   {
@@ -77,11 +83,46 @@
    "fieldtype": "Table MultiSelect",
    "label": "Lab Warehouses",
    "options": "Production Flow Board Warehouse"
+  },
+  {
+   "fieldname": "clocks_section",
+   "fieldtype": "Section Break",
+   "label": "Clocks"
+  },
+  {
+   "default": "3",
+   "description": "A wash or press job turns red once it has been open or waiting longer than this.",
+   "fieldname": "late_job_days",
+   "fieldtype": "Int",
+   "label": "Job Late After (days)"
+  },
+  {
+   "fieldname": "column_break_clocks",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "7",
+   "description": "The \"here X days\" chip on a stock card turns red after this.",
+   "fieldname": "stock_age_days",
+   "fieldtype": "Int",
+   "label": "Stock Age Red After (days)"
+  },
+  {
+   "description": "Each row is one board column: the stock of these item groups in these warehouses. Batch stock = one card per Project; Wash job / Press job = one card per open Work Order that uses these item groups; Tier stock = one card per item group.",
+   "fieldname": "stage_map_section",
+   "fieldtype": "Section Break",
+   "label": "Stage Map"
+  },
+  {
+   "fieldname": "stage_map",
+   "fieldtype": "Table",
+   "label": "Stage Map",
+   "options": "Production Flow Board Stage"
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 12:00:00.000000",
+ "modified": "2026-12-08 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Cannabis Management",
  "name": "Production Flow Board Settings",

@@ -1,0 +1,70 @@
+{
+ "actions": [],
+ "creation": "2026-12-08 20:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "sequence",
+  "column_name",
+  "card_type",
+  "warehouses",
+  "item_groups"
+ ],
+ "fields": [
+  {
+   "columns": 1,
+   "fieldname": "sequence",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Sequence"
+  },
+  {
+   "columns": 2,
+   "fieldname": "column_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Column",
+   "reqd": 1
+  },
+  {
+   "columns": 1,
+   "default": "Batch stock",
+   "fieldname": "card_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Card Type",
+   "options": "Batch stock\nWash job\nPress job\nTier stock",
+   "reqd": 1
+  },
+  {
+   "columns": 3,
+   "description": "One warehouse per line.",
+   "fieldname": "warehouses",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "Warehouses",
+   "reqd": 1
+  },
+  {
+   "columns": 3,
+   "description": "One item group per line; each counts with all of its sub-groups.",
+   "fieldname": "item_groups",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "Item Groups",
+   "reqd": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-08 20:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cannabis Management",
+ "name": "Production Flow Board Stage",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
