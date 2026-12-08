@@ -11,7 +11,7 @@ Response:
       "updated_at": "2026-12-02T10:00:00",
       "tiers": [
         {"name": "Tier 1 Rosin", "made_to_order": false, "notes": "...", "item_count": 29,
-         "items": [{"item_code", "name", "badge", "category", "in_stock", "made_to_order",
+         "items": [{"item_code", "name", "lot", "badge", "category", "in_stock", "made_to_order",
                     "notes", "inventory_g", "available_g", "inventory_qty", "available_qty",
                     "uom", "image"}]}
       ]
@@ -20,11 +20,13 @@ Response:
 Tiers follow the business's category sheet (CATEGORIES below) and are always
 returned, even when empty, so the storefront layout stays stable. An item shows
 only when it is enabled, "Show in Dashboard" is ticked and "Hide from Client"
-is not, and it has available stock (actual - reserved) in Main Storage - MTM.
+is not, and it has available stock (actual - reserved) in Main Storage - MTM
+(Fresh Frozen: Hemet TSBC - TSBC).
 Items with no available stock are never listed.
 """
 
 import json
+import re
 
 import frappe
 from frappe.utils import get_url, now_datetime, strip_html
@@ -34,7 +36,7 @@ from cannabis_management.api.inventory_dashboard import RESERVED_SUBQUERY
 from cannabis_management.api.live_menu import _clean_strain_name
 
 CACHE_SECONDS = 60
-WAREHOUSES = ("Main Storage - MTM",)
+WAREHOUSES = ("Main Storage - MTM",)  # default; a category may set its own "warehouses"
 
 # Storefront category -> ordered tiers, per the business's category sheet.
 #   groups:        Item Groups whose items feed the tier
@@ -67,8 +69,10 @@ CATEGORIES = {
         {"name": "Tier 2 LLR", "groups": ["LLR Tier 2"]},
         {"name": "Tier 3 LLR", "groups": ["LLR Tier 3"]},
     ]},
-    "fresh_frozen": {"title": "Fresh Frozen", "tiers": [
-        {"name": "Fresh Frozen", "groups": ["Fresh Frozen"]},
+    # Fresh Frozen is stored at Hemet, not Main Storage, and its stock sits in the
+    # SHO / BHO sub-groups (Untested and To Be Determined are not for sale yet).
+    "fresh_frozen": {"title": "Fresh Frozen", "warehouses": ("Hemet TSBC - TSBC",), "tiers": [
+        {"name": "Fresh Frozen", "groups": ["Fresh Frozen", "Fresh Frozen - SHO", "Fresh Frozen - BHO"]},
     ]},
     "edibles": {"title": "Edibles", "tiers": [
         {"name": "Gummies", "groups": ["Gummies"], "made_to_order": True},
@@ -97,6 +101,17 @@ def _image_url(path):
 def _description_note(item):
     desc = strip_html(item.description or "").strip()
     return "" if not desc or desc == (item.item_name or "").strip() else desc
+
+
+_LOT_SUFFIX = re.compile(r"_(\d+)\s*(?:[-–].*)?$")
+
+
+def _name_and_lot(item_name):
+    """'Apple Scotti_10 - FF' -> ('Apple Scotti', '10'); names without a lot pass through."""
+    m = _LOT_SUFFIX.search(item_name or "")
+    if not m:
+        return _clean_strain_name(item_name), None
+    return _clean_strain_name(item_name[: m.start()]), m.group(1)
 
 
 def _matches(item_name, needles):
@@ -134,7 +149,7 @@ def _build(category):
         GROUP BY i.item_code
         ORDER BY i.item_name
         """,
-        {"warehouses": WAREHOUSES, "groups": tuple(all_groups)},
+        {"warehouses": tuple(cfg.get("warehouses") or WAREHOUSES), "groups": tuple(all_groups)},
         as_dict=True,
     )
 
@@ -166,9 +181,11 @@ def _build(category):
             if not in_stock:
                 continue
             factor = TO_GRAMS.get((r.stock_uom or "").strip().lower())
+            name, lot = _name_and_lot(r.item_name)
             items.append({
                 "item_code": r.item_code,
-                "name": _clean_strain_name(r.item_name),
+                "name": name,
+                "lot": lot,
                 "badge": r.get("badge") or t["name"],
                 "category": r.get("strain_type") or None,
                 "in_stock": in_stock,
