@@ -369,3 +369,26 @@ html[data-theme="dark"] .mg-bg > i.mg-bg-lead {
 }
 html [data-mg-board="lead"] > .mg-bg > i.mg-bg-lead { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { html .mg-bg > i.mg-bg-lead { transition: none; } }
+
+/* ================= Smooth scrolling: glass surfaces of individual pages (2026-12-08) =================
+   Measured in Chrome: a backdrop blur on anything the page scrolls (or that the page scrolls under) is redone
+   on every scroll frame. Page CSS loads after this file, hence !important. These surfaces keep their own fill
+   without the blur; the sticky Manufacturing Process header gets a near-solid fill so rows don't show through.
+   Overlays (menus, pop-overs, drawers, toasts, dialogs) keep their blur. The Toll Hub (shadow root) sets
+   --blur: none in its own hub.css. */
+html body #page-manufacturing-process .mc-header {
+	-webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+	background: rgba(250, 250, 252, .96) !important;
+}
+html[data-theme="dark"] body #page-manufacturing-process .mc-header { background: rgba(34, 10, 72, .94) !important; }
+html body .lg-edge,
+html body .pv-stat, html body .pv-cover, html body .pv-toolbar, html body .pv-progress,
+html body .po-card,
+html body .press-plan-board .ppb-band, html body .wash-plan-board .wpb-band,
+html body .ar-glass,
+html body .wo-stat-card, html body .wo-filter-bar,
+html body .wld-kpi,
+html body .ctd-safe-mode .ctd-pending,
+html body .dr-footer {
+	-webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+}

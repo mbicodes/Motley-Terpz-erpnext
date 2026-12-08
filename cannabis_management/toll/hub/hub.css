@@ -9,7 +9,7 @@
 	--shadow-lift: 0 2px 4px rgba(20, 0, 50, .06), 0 12px 28px rgba(40, 10, 90, .14);
 	--shadow-panel: 0 1px 2px rgba(20, 0, 50, .04), 0 16px 40px rgba(40, 10, 90, .10);
 	--rim: inset 0 0 0 1px rgba(255, 255, 255, .45);
-	--blur: blur(28px) saturate(1.8);
+	--blur: none; /* was blur(28px) saturate(1.8): the KPI tiles and panels scroll, so the blur was redone on every frame */
 	--ease: cubic-bezier(.22, 1, .36, 1);
 	font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, "Segoe UI", Roboto, Arial, sans-serif;
 	color: var(--ink); font-size: 14px; line-height: 20px; -webkit-font-smoothing: antialiased;
