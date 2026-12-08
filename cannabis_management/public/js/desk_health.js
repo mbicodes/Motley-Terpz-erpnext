@@ -212,4 +212,104 @@
 	}
 
 	setTimeout(checkBoot, BOOT_TIMEOUT_MS);
+
+	// ---- real-user speed samples: how long each page takes to open, how often scrolling stutters,
+	// and which scripts block frames (Chrome's Long Animation Frames). Sent at most once a minute
+	// to desk_health.report_perf, which writes logs/desk_perf.log. Passive and cheap: nothing here
+	// runs unless the user navigates or scrolls.
+	var PERF_URL = "/api/method/cannabis_management.desk_health.report_perf";
+	var perf = { pages: [], scroll: {}, loaf: {} };
+	var perfDirty = false;
+
+	function routeKey() {
+		var r = routeStr();
+		return r ? r.split("/").slice(0, 2).join("/") : location.pathname;
+	}
+
+	function notePage(kind, route, ms) {
+		perf.pages.push({ kind: kind, route: route, ms: Math.round(ms) });
+		if (perf.pages.length > 60) perf.pages.shift();
+		perfDirty = true;
+	}
+
+	function whenSettled(cb) {
+		// after the page's own requests finish and the next frame is painted
+		setTimeout(function () {
+			if (window.frappe && frappe.after_ajax) frappe.after_ajax(function () { requestAnimationFrame(cb); });
+			else requestAnimationFrame(cb);
+		}, 30);
+	}
+
+	$(document).on("app_ready", function () {
+		whenSettled(function () { notePage("load", routeKey(), performance.now()); });
+		if (!(window.frappe && frappe.router && frappe.router.on)) return;
+		frappe.router.on("change", function () {
+			var t0 = performance.now();
+			whenSettled(function () {
+				var ms = performance.now() - t0;
+				if (ms < 30000) notePage("open", routeKey(), ms);
+			});
+		});
+	});
+
+	// scroll stutter: while the user scrolls, count frames and frames that took > 50 ms (3+ dropped)
+	var scrolling = false, lastScroll = 0;
+	document.addEventListener("scroll", function () {
+		lastScroll = performance.now();
+		if (scrolling) return;
+		scrolling = true;
+		var route = routeKey(), prev = performance.now();
+		var s = perf.scroll[route] || (perf.scroll[route] = { frames: 0, slow: 0, worst: 0 });
+		requestAnimationFrame(function tick(t) {
+			var gap = t - prev;
+			prev = t;
+			s.frames++;
+			if (gap > 50) s.slow++;
+			if (gap > s.worst) s.worst = Math.round(gap);
+			if (t - lastScroll < 300) requestAnimationFrame(tick);
+			else { scrolling = false; perfDirty = true; }
+		});
+	}, { capture: true, passive: true });
+
+	try {
+		new PerformanceObserver(function (list) {
+			var route = routeKey();
+			list.getEntries().forEach(function (e) {
+				if (e.duration < 100) return;
+				(e.scripts || []).slice().sort(function (a, b) { return b.duration - a.duration; }).slice(0, 2).forEach(function (sc) {
+					var src = String(sc.sourceURL || "").replace(location.origin, "").split("?")[0].split("/").slice(-2).join("/");
+					var key = (src || sc.invokerType || "?") + " " + (sc.sourceFunctionName || sc.invoker || "");
+					var a = perf.loaf[key] || (perf.loaf[key] = { script: short(key, 200), route: route, ms: 0, layout_ms: 0, n: 0 });
+					a.ms += sc.duration;
+					a.layout_ms += sc.forcedStyleAndLayoutDuration || 0;
+					a.n++;
+				});
+				perfDirty = true;
+			});
+		}).observe({ type: "long-animation-frame", buffered: true });
+	} catch (e) {}
+
+	function flushPerf() {
+		if (!perfDirty) return;
+		var loaf = Object.keys(perf.loaf).map(function (k) { return perf.loaf[k]; })
+			.sort(function (a, b) { return b.ms - a.ms; }).slice(0, 15)
+			.map(function (a) { return { script: a.script, route: a.route, ms: Math.round(a.ms), layout_ms: Math.round(a.layout_ms), n: a.n }; });
+		var body = { pages: perf.pages, scroll: perf.scroll, loaf: loaf };
+		perf = { pages: [], scroll: {}, loaf: {} };
+		perfDirty = false;
+		try {
+			var token = (window.frappe && (frappe.csrf_token || (frappe.boot && frappe.boot.csrf_token))) || "";
+			fetch(PERF_URL, {
+				method: "POST",
+				credentials: "same-origin",
+				keepalive: true,
+				headers: { "Content-Type": "application/json", "X-Frappe-CSRF-Token": token },
+				body: JSON.stringify({ data: body }),
+			}).catch(function () {});
+		} catch (e) {}
+	}
+	setInterval(flushPerf, 60000);
+	document.addEventListener("visibilitychange", function () {
+		if (document.visibilityState === "hidden") flushPerf();
+	});
 })();
