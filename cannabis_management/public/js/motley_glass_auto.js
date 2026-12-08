@@ -6,6 +6,7 @@
 //     leaving its cards and coloured panels as they are.
 (function () {
 	const BG = '<div class="mg-bg" aria-hidden="true"><i></i><i class="mg-bg-lead"></i></div>';
+	const QUIET = 'table, .datatable, canvas, svg, .frappe-chart, .chart-container, .mg-card, .sob-card, .page-form, .modal, .dropdown-menu, .form-grid, .mg-pop, .mg-thumb, .mg-selbtn';
 	const watched = new WeakSet();
 	let timer = null;
 
@@ -63,10 +64,20 @@
 		if (!watched.has(section)) {
 			watched.add(section);
 			let t = null;
-			// pages render after their data arrives and re-render on refresh: re-check, debounced
-			new MutationObserver(() => {
+			// changes inside these are never looked at by clear / bars / dedupe_title (tables, charts, cards, the page's
+			// filter form, menus, and this script's own thumbs and select buttons): a table refilling or a button
+			// re-labelling no longer re-runs the whole-page scan; anything added or removed around them still does
+			const inside_quiet = m => {
+				const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+				const q = el && el !== section && el.closest(QUIET);
+				return !!q && q !== section && section.contains(q);
+			};
+			// pages render after their data arrives and re-render on refresh: re-check, debounced, only while on screen
+			new MutationObserver(muts => {
+				if (muts.every(inside_quiet)) return;
 				clearTimeout(t);
 				t = setTimeout(() => {
+					if ((frappe.get_route() || [])[0] !== name) return;
 					if (!section.querySelector(':scope > .mg-bg')) section.insertAdjacentHTML('afterbegin', BG);
 					clear(section);
 					bars(section, name);
@@ -258,7 +269,7 @@
 		const p = pieces(b);
 		if (!b.classList.contains('mg-fbar') && (MG_PANEL[name] || p.fields + p.segs + p.loose > 18)) {
 			b.classList.add('mg-fpanel');
-			b.querySelectorAll('select').forEach(s => s._mgBtn && sync(s));
+			sync_many([...b.querySelectorAll('select')]);
 			return;
 		}
 		b.classList.add('mg-fbar');
@@ -292,7 +303,7 @@
 		// a text field reads as SOB's search capsule; when the page draws its own magnifier beside it, room is left for that
 		const not_search = i => { const fc = i.closest('.frappe-control[data-fieldtype]'); return (fc && !['Data', 'Link', 'Dynamic Link', 'Autocomplete'].includes(fc.dataset.fieldtype)) || /date|time|picker/i.test(i.className); };
 		b.querySelectorAll('input[type="text"], input[type="search"], input:not([type])').forEach(i => !not_search(i) && i.classList.add(i.parentElement.querySelector(':scope > svg, :scope > i, :scope > .icon, :scope > [class*="icon"]') ? 'mg-fsearch-own' : 'mg-fsearch'));
-		b.querySelectorAll('select').forEach(s => s._mgBtn && sync(s));
+		sync_many([...b.querySelectorAll('select')]);
 	}
 
 
@@ -491,9 +502,11 @@
 		return (l || '').replace(/\s+/g, ' ').trim();
 	}
 
-	function sync(sel) {
-		const btn = sel._mgBtn;
-		if (!btn) return;
+	// sync is split into a read pass (sync_read: label + value, which reads layout) and a write pass (sync_write),
+	// and the button is only rewritten when its content changed. Rewriting it every time was a DOM change, which
+	// re-ran the page scan, which re-synced every bar's buttons: a loop that kept glass pages (and the desk after
+	// leaving them) busy several times a second. sync_many does all reads first, then all writes: one layout pass.
+	function sync_read(sel) {
 		const o = sel.options[sel.selectedIndex];
 		const text = (o ? o.text : '').trim();
 		const label = label_of(sel);
@@ -501,15 +514,32 @@
 		// — in a one-row glass bar the outside label is hidden by the CSS, so the button keeps it
 		const shown_outside = sel._mgLabelShown && !sel.closest('.mg-fbar .mg-fgroup');
 		const show = label && !shown_outside && label.length <= 24 && !text.toLowerCase().includes(label.toLowerCase());
-		btn.innerHTML = (show ? '<span class="k">' + esc(label) + '</span>' : '') + '<span class="v">' + esc(text || '—') + '</span>' + CHEV;
-		btn.disabled = sel.disabled;
-		btn.classList.toggle('on', sel.selectedIndex > 0 && !!sel.value);
-		btn.title = label ? label + ': ' + text : text;
+		return {
+			html: (show ? '<span class="k">' + esc(label) + '</span>' : '') + '<span class="v">' + esc(text || '—') + '</span>' + CHEV,
+			title: label ? label + ': ' + text : text,
+			on: sel.selectedIndex > 0 && !!sel.value,
+		};
+	}
+	function sync_write(sel, st) {
+		const btn = sel._mgBtn;
+		if (btn._mgHtml !== st.html) { btn.innerHTML = st.html; btn._mgHtml = st.html; }
+		if (btn.disabled !== sel.disabled) btn.disabled = sel.disabled;
+		if (btn.classList.contains('on') !== st.on) btn.classList.toggle('on', st.on);
+		if (btn.title !== st.title) btn.title = st.title;
 		sel._mgIdx = sel.selectedIndex;
 	}
+	function sync(sel) {
+		if (sel._mgBtn) sync_write(sel, sync_read(sel));
+	}
+	function sync_many(sels) {
+		sels = sels.filter(s => s._mgBtn);
+		const st = sels.map(sync_read);
+		sels.forEach((s, i) => sync_write(s, st[i]));
+	}
 
+	// returns the select when it got a button (the caller syncs it), null when it is left as it is
 	function enhance(sel) {
-		if (sel._mgBtn || sel.multiple || sel.size > 1 || !on_glass(sel) || sel.closest('[data-mg-native], .modal, .form-grid, .grid-body, .mg-pop')) return;
+		if (sel._mgBtn || sel.multiple || sel.size > 1 || !on_glass(sel) || sel.closest('[data-mg-native], .modal, .form-grid, .grid-body, .mg-pop')) return null;
 		const btn = document.createElement('button');
 		btn.type = 'button';
 		btn.className = 'mg-selbtn';
@@ -523,13 +553,14 @@
 		Object.defineProperty(sel, 'value', { configurable: true, get() { return VALUE.get.call(this); }, set(v) { VALUE.set.call(this, v); sync(this); } });
 		sel.addEventListener('change', () => sync(sel));
 		btn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); open_pop(sel, btn); });
-		sync(sel);
+		return sel;
 	}
 
 	function scan(root) {
 		if (!root || !root.querySelectorAll) return;
-		if (root.tagName === 'SELECT') return enhance(root);
-		root.querySelectorAll('select').forEach(enhance);
+		const sels = root.tagName === 'SELECT' ? [root] : [...root.querySelectorAll('select')];
+		// insert every button first, then read all labels, then write: one layout pass instead of one per select
+		sync_many(sels.map(enhance).filter(Boolean));
 	}
 
 	function close_pop() {
@@ -602,7 +633,7 @@
 	window.addEventListener('scroll', e => { if (pop && !pop.contains(e.target)) close_pop(); }, true);
 	$(document).on('page-change', close_pop);
 	// keep the buttons true when a page changes a select from code (jQuery .val() sets option.selected directly)
-	setInterval(() => document.querySelectorAll('.mg-selbtn').forEach(b => { const s = b._mgSel; if (s && s._mgIdx !== s.selectedIndex) sync(s); }), 600);
+	setInterval(() => { if (!document.hidden) document.querySelectorAll('.mg-selbtn').forEach(b => { const s = b._mgSel; if (s && s._mgIdx !== s.selectedIndex) sync(s); }); }, 600);
 	// new markup (pages render after their data arrives; boards re-render on every change): enhance at once
 	new MutationObserver(muts => {
 		for (const m of muts) for (const n of m.addedNodes) if (n.nodeType === 1) scan(n);

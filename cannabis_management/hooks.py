@@ -13,7 +13,7 @@ web_include_js = ["/assets/cannabis_management/js/login_location.js?v=5"]
 
 app_include_js = [
     "/assets/cannabis_management/js/desk_health.js?v=3",
-    "/assets/cannabis_management/js/motley_glass_auto.js?v=14",
+    "/assets/cannabis_management/js/motley_glass_auto.js?v=15",
     "/assets/cannabis_management/js/stock_balance_custom.js",
     "/assets/cannabis_management/js/payment_calendar.js",
     "/assets/cannabis_management/js/sidebar_nav.js",

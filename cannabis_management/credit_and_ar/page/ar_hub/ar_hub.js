@@ -825,11 +825,16 @@ function bind(hub) {
 		render(hub);
 	});
 
-	m.on('input change', '[data-f]', function () {
+	// typing in the search / minimum boxes re-renders once the user pauses (150 ms), not on every keystroke:
+	// a full grid render per key made typing lag; menus, checkboxes and change events still apply at once
+	let typing = null;
+	m.on('input change', '[data-f]', function (e) {
 		const k = $(this).attr('data-f');
 		hub.f[k] = this.type === 'checkbox' ? this.checked : $(this).val();
-		if (hub.data) render(hub);
-		else sync_filter_ui(hub);
+		clearTimeout(typing);
+		const apply = () => { if (hub.data) render(hub); else sync_filter_ui(hub); };
+		if (e.type === 'input' && (this.type === 'text' || this.type === 'number' || this.type === 'search')) typing = setTimeout(apply, 150);
+		else apply();
 	});
 
 	m.on('click', '.arh-agetile[data-bucket], .arh-aging-clear[data-bucket]', function () {
