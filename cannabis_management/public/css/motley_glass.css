@@ -10,7 +10,10 @@
 	--mg-surface: #ffffff; --mg-material: rgba(255, 255, 255, .62); --mg-col: rgba(255, 255, 255, .46); --mg-ghost: rgba(255, 255, 255, .72);
 	--mg-sunken: rgba(118, 118, 128, .08); --mg-fill: rgba(118, 118, 128, .12); --mg-fill2: rgba(118, 118, 128, .2); --mg-hover: rgba(118, 118, 128, .08);
 	--mg-line: rgba(60, 60, 67, .12); --mg-line2: rgba(60, 60, 67, .22);
-	--mg-blur: blur(28px) saturate(1.8);
+	/* no backdrop blur on page surfaces (panels, KPIs, columns, tables): the page scrolls them over the
+	   backdrop, so Chrome redid the blur on every scroll frame. Menus and pop-overs keep their own blur. */
+	--mg-blur: none;
+	--mg-solid: rgba(250, 250, 252, .96); /* sticky surfaces that rows scroll under: near solid without the blur */
 	--mg-shadow-card: 0 1px 1px rgba(20, 0, 50, .04), 0 2px 10px rgba(40, 10, 90, .08);
 	--mg-shadow-lift: 0 2px 4px rgba(20, 0, 50, .06), 0 12px 28px rgba(40, 10, 90, .14);
 	--mg-shadow-panel: 0 1px 2px rgba(20, 0, 50, .04), 0 16px 40px rgba(40, 10, 90, .10);
@@ -27,7 +30,7 @@
 }
 [data-theme="dark"] {
 	--mg-ink: #f5f5f7; --mg-ink2: #d1d1d6; --mg-muted: #98989d;
-	--mg-surface: #1c1c1e; --mg-material: rgba(28, 28, 30, .62); --mg-col: rgba(28, 28, 30, .46); --mg-ghost: rgba(44, 44, 46, .72);
+	--mg-surface: #1c1c1e; --mg-material: rgba(28, 28, 30, .62); --mg-col: rgba(28, 28, 30, .46); --mg-ghost: rgba(44, 44, 46, .72); --mg-solid: rgba(36, 36, 40, .96);
 	--mg-sunken: rgba(118, 118, 128, .16); --mg-fill: rgba(118, 118, 128, .24); --mg-fill2: rgba(118, 118, 128, .32); --mg-hover: rgba(118, 118, 128, .18);
 	--mg-line: rgba(84, 84, 88, .45); --mg-line2: rgba(84, 84, 88, .7);
 	--mg-shadow-card: 0 1px 1px rgba(0, 0, 0, .3), 0 2px 10px rgba(0, 0, 0, .3);
@@ -104,7 +107,7 @@ html[data-theme="dark"] .mg-bg > i {
 	--g-fill: rgba(255, 255, 255, .5); --g-rim: rgba(255, 255, 255, .85); --g-rim-low: rgba(255, 255, 255, .22);
 	position: relative; isolation: isolate; border-radius: 22px; padding: 4px; color: #111114;
 	background: var(--g-fill);
-	-webkit-backdrop-filter: blur(10px) saturate(1.7) brightness(1.04); backdrop-filter: blur(10px) saturate(1.7) brightness(1.04);
+	-webkit-backdrop-filter: none; backdrop-filter: none;
 	box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .12), inset 0 1px 1px rgba(255, 255, 255, .28);
 }
 .mg-glass::before {
@@ -118,7 +121,7 @@ html[data-theme="dark"] .mg-bg > i {
 
 /* the toolbar: one floating capsule row of filters */
 .mg-bar { position: sticky; top: var(--mg-stick, 108px); z-index: 20; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.mg-bar > .mg-glass { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.mg-bar > .mg-glass { --g-fill: var(--mg-solid); display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .mg-bar .mg-sp { flex: 1 1 auto; }
 .mg-chip { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 14px; border: 0; border-radius: 18px; background: transparent; color: inherit;
 	font-size: 13px; font-weight: 500; white-space: nowrap; transition: background-color .16s var(--mg-ease); }
@@ -218,7 +221,7 @@ html[data-theme="dark"] .mg-bg > i {
 	box-shadow: var(--mg-shadow-panel), var(--mg-rim); max-height: calc(100vh - 260px); }
 table.mg-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
 table.mg-table th { position: sticky; top: 0; z-index: 1; text-align: left; font-size: 12px; font-weight: 600; color: var(--mg-muted); white-space: nowrap;
-	padding: 10px 12px; background: var(--mg-ghost); -webkit-backdrop-filter: var(--mg-blur); backdrop-filter: var(--mg-blur); box-shadow: inset 0 -1px 0 var(--mg-line); cursor: pointer; user-select: none; }
+	padding: 10px 12px; background: var(--mg-solid); -webkit-backdrop-filter: var(--mg-blur); backdrop-filter: var(--mg-blur); box-shadow: inset 0 -1px 0 var(--mg-line); cursor: pointer; user-select: none; }
 table.mg-table th.num, table.mg-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.mg-table th .arrow { opacity: .55; font-size: 10px; margin-left: 4px; }
 table.mg-table td { padding: 9px 12px; border-bottom: 1px solid var(--mg-line); white-space: nowrap; color: var(--mg-ink); }

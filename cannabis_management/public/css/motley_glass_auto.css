@@ -41,13 +41,14 @@ html body .page-container:not(#mg-none) .page-head .title-area {
 }
 html.lg-scrolled body .page-container:not(#mg-none) .page-head .title-area,
 html body .page-container:not(#mg-none) .page-head.drop-shadow .title-area {
-	background: rgba(255, 255, 255, .62);
-	-webkit-backdrop-filter: blur(16px) saturate(1.5); backdrop-filter: blur(16px) saturate(1.5);
+	/* the page scrolls under this pill: near solid, no blur (it was redone on every scroll frame) */
+	background: rgba(250, 250, 252, .96);
+	-webkit-backdrop-filter: none; backdrop-filter: none;
 	box-shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 6px 18px rgba(0, 0, 0, .08), inset 0 0 0 1px rgba(255, 255, 255, .6);
 }
 html[data-theme="dark"].lg-scrolled body .page-container:not(#mg-none) .page-head .title-area,
 html[data-theme="dark"] body .page-container:not(#mg-none) .page-head.drop-shadow .title-area {
-	background: rgba(28, 28, 32, .6); box-shadow: 0 6px 18px rgba(0, 0, 0, .3), inset 0 0 0 1px rgba(255, 255, 255, .1);
+	background: rgba(28, 28, 32, .94); box-shadow: 0 6px 18px rgba(0, 0, 0, .3), inset 0 0 0 1px rgba(255, 255, 255, .1);
 }
 @media (prefers-reduced-transparency: reduce) {
 	html.lg-scrolled body .page-container:not(#mg-none) .page-head .title-area { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(246, 246, 248, .96); }
@@ -62,7 +63,7 @@ html[data-theme="dark"] body .page-container:not(#mg-none) .page-head.drop-shado
 .mg-auto .page-form {
 	position: relative; isolation: isolate; margin: 6px 0 14px !important; padding: 6px 8px !important; border: 0 !important;
 	border-radius: 22px; background: rgba(255, 255, 255, .5) !important;
-	-webkit-backdrop-filter: blur(10px) saturate(1.7); backdrop-filter: blur(10px) saturate(1.7);
+	-webkit-backdrop-filter: none; backdrop-filter: none; /* no blur on page surfaces: redone on every scroll frame */
 	box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .12), inset 0 0 0 1px rgba(255, 255, 255, .6);
 }
 html[data-theme="dark"] .mg-auto .page-form { background: rgba(24, 24, 28, .44) !important; box-shadow: 0 10px 28px rgba(0, 0, 0, .3), inset 0 0 0 1px rgba(255, 255, 255, .12); }
@@ -122,7 +123,7 @@ html body .mg-auto .mg-fbar {
 	display: flex !important; flex-wrap: wrap; align-items: center; gap: 4px 6px;
 	position: relative; isolation: isolate; width: auto !important; min-height: 48px; margin: 6px 0 16px !important; padding: 6px 8px !important;
 	border: 0 !important; border-radius: 22px !important; color: #1d1d1f;
-	background: rgba(255, 255, 255, .5) !important; -webkit-backdrop-filter: blur(10px) saturate(1.7) brightness(1.04); backdrop-filter: blur(10px) saturate(1.7) brightness(1.04);
+	background: rgba(255, 255, 255, .5) !important; -webkit-backdrop-filter: none; backdrop-filter: none;
 	box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .12), inset 0 0 0 1px rgba(255, 255, 255, .6) !important;
 	font-family: var(--mg-font) !important;
 }
@@ -234,7 +235,7 @@ html body .mg-auto .mg-fbar label.mg-fgroup:not(#mg-none) { opacity: 1 !importan
 html body .mg-auto .mg-segbar:not(#mg-none) {
 	display: inline-flex !important; flex-wrap: wrap; align-items: center; gap: 2px; width: fit-content !important; max-width: 100%;
 	position: relative; isolation: isolate; padding: 4px !important; border: 0 !important; border-radius: 22px !important; color: #1d1d1f;
-	background: rgba(255, 255, 255, .5) !important; -webkit-backdrop-filter: blur(10px) saturate(1.7) brightness(1.04); backdrop-filter: blur(10px) saturate(1.7) brightness(1.04);
+	background: rgba(255, 255, 255, .5) !important; -webkit-backdrop-filter: none; backdrop-filter: none;
 	box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .12), inset 0 0 0 1px rgba(255, 255, 255, .6) !important;
 	font-family: var(--mg-font) !important;
 }
@@ -264,7 +265,7 @@ html body .mg-auto :is(.mg-segbar, .mg-fseg) > :is(button, a, .btn) :is(.badge, 
 /* ---------- a filter block laid out in several rows (.mg-fpanel): same glass, the page keeps its own layout ---------- */
 html body .mg-auto .mg-fpanel:not(#mg-none) {
 	position: relative; isolation: isolate; border: 0 !important; border-radius: 22px !important;
-	background: rgba(255, 255, 255, .5) !important; -webkit-backdrop-filter: blur(10px) saturate(1.7) brightness(1.04); backdrop-filter: blur(10px) saturate(1.7) brightness(1.04);
+	background: rgba(255, 255, 255, .5) !important; -webkit-backdrop-filter: none; backdrop-filter: none;
 	box-shadow: 0 1px 2px rgba(0, 0, 0, .06), 0 8px 24px rgba(0, 0, 0, .12), inset 0 0 0 1px rgba(255, 255, 255, .6) !important;
 	font-family: var(--mg-font) !important;
 }

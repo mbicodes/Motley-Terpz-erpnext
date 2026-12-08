@@ -3,6 +3,24 @@
 
 	if (!/^\/app(\/|$)/.test(location.pathname)) return;
 
+	// The "Not Permitted / Log in" page (the Time's up screen after the idle logout) stores the
+	// /app path in localStorage.session_last_route, and logging in sends the user back to that
+	// same path. Frappe's startup then calls set_route(session_last_route); because the address
+	// does not change, push_state never runs the router, frappe.get_route() stays null and the
+	// page stays blank until a refresh. When the stored route is the page being opened anyway,
+	// drop it before Frappe starts so the normal route runs.
+	try {
+		var lastRoute = localStorage.getItem("session_last_route");
+		if (lastRoute) {
+			var norm = function (p) {
+				p = String(p).split(/[?#]/)[0];
+				try { p = decodeURIComponent(p); } catch (e) {}
+				return p.replace(/\/+$/, "");
+			};
+			if (norm(lastRoute) === norm(location.pathname)) localStorage.removeItem("session_last_route");
+		}
+	} catch (e) {}
+
 	var BOOT_TIMEOUT_MS = 15000;
 	var STARTUP_WINDOW_MS = 30000;
 	var RELOAD_GUARD_MS = 180000;
@@ -44,12 +62,24 @@
 		} catch (e) {}
 	}
 
+	// frappe.get_route_str() throws while the router has not routed yet (route null), which is the
+	// stuck case itself, so read the route defensively
+	function routeStr() {
+		try {
+			var r = window.frappe && frappe.get_route && frappe.get_route();
+			return r ? short(r.join("/"), 200) : null;
+		} catch (e) {
+			return null;
+		}
+	}
+
 	function context() {
 		var nav = performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
 		return {
 			path: location.pathname + location.search,
 			since_load_ms: Date.now() - startedAt,
-			route: window.frappe && frappe.get_route_str ? short(frappe.get_route_str(), 200) : null,
+			route: routeStr(),
+			routed: !!(window.frappe && frappe.router && frappe.router.current_route),
 			splash_present: !!document.querySelector(".splash"),
 			container_ready: !!(window.frappe && frappe.container),
 			page_ready: pageReady(),
@@ -107,12 +137,17 @@
 
 	window.addEventListener("unhandledrejection", function (event) {
 		var reason = event.reason || {};
-		errors.push({
+		var item = {
 			message: short(reason.message || reason, 300),
 			stack: short(reason.stack, 1500),
 			at_ms: Date.now() - startedAt,
 			kind: "unhandledrejection",
-		});
+		};
+		errors.push(item);
+		// a router promise that rejects during startup leaves the page blank without any error event
+		if (item.at_ms <= STARTUP_WINDOW_MS) {
+			send("startup_error", Object.assign({ signature: "unhandledrejection: " + item.message }, item, { path: location.pathname }));
+		}
 	});
 
 	if (window.PerformanceObserver) {
@@ -140,6 +175,8 @@
 		(document.body || document.documentElement).appendChild(box);
 	}
 
+	var rerouted = false;
+
 	function checkBoot() {
 		if (!document.querySelector(".splash") && pageReady()) return;
 		if (document.visibilityState === "hidden") {
@@ -148,6 +185,15 @@
 				document.removeEventListener("visibilitychange", retry);
 				setTimeout(checkBoot, 3000);
 			});
+			return;
+		}
+
+		// the desk started but the router never routed: run it once before reloading the page
+		if (!rerouted && window.frappe && frappe.app && frappe.router && !frappe.router.current_route) {
+			rerouted = true;
+			send("stuck_boot", Object.assign(context(), { signature: "stuck_boot: never routed, rerouting" }));
+			try { frappe.router.route(); } catch (e) {}
+			setTimeout(checkBoot, 4000);
 			return;
 		}
 
