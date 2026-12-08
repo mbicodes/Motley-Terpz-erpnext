@@ -7,7 +7,7 @@ import frappe
 
 # pages that draw the glass look themselves (their own markup on the Motley Glass kit, or SOB itself)
 OWN_GLASS = {"sales-operation-board", "toll-processing-board", "toll-stock-on-hand", "toll-job-yield-summary",
-	"wash-plan-board", "press-plan-board"}
+	"wash-plan-board", "press-plan-board", "production-flow-board"}
 # pages that keep their own look: print preview / builders (their white sheet is the document itself), the setup
 # wizard, the till (Point of Sale is a full-screen cashier app, not a filter page), the workflow canvas, and
 # Insights (opens its own app at /insights)

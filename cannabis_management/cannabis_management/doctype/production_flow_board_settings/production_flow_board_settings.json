@@ -1,0 +1,118 @@
+{
+ "actions": [],
+ "creation": "2026-12-08 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "column_break_company",
+  "ff_tolerance",
+  "hash_tolerance",
+  "item_groups_section",
+  "ff_item_groups",
+  "hash_item_groups",
+  "column_break_groups",
+  "rosin_item_groups",
+  "lab_warehouses"
+ ],
+ "fields": [
+  {
+   "default": "Master Touch Manufacturing",
+   "description": "Only stock ledger rows of this company are counted.",
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company"
+  },
+  {
+   "fieldname": "column_break_company",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0.5",
+   "description": "Fresh Frozen balance at or below this counts as fully sent.",
+   "fieldname": "ff_tolerance",
+   "fieldtype": "Float",
+   "label": "Fresh Frozen Completion Tolerance (lbs)"
+  },
+  {
+   "default": "5",
+   "description": "Bubble hash balance at or below this counts as fully pressed.",
+   "fieldname": "hash_tolerance",
+   "fieldtype": "Float",
+   "label": "Hash Completion Tolerance (g)"
+  },
+  {
+   "description": "Every group listed here counts together with all of its sub-groups.",
+   "fieldname": "item_groups_section",
+   "fieldtype": "Section Break",
+   "label": "Item Buckets"
+  },
+  {
+   "fieldname": "ff_item_groups",
+   "fieldtype": "Table MultiSelect",
+   "label": "Fresh Frozen Item Groups",
+   "options": "Production Flow Board Item Group"
+  },
+  {
+   "fieldname": "hash_item_groups",
+   "fieldtype": "Table MultiSelect",
+   "label": "Hash Item Groups",
+   "options": "Production Flow Board Item Group"
+  },
+  {
+   "fieldname": "column_break_groups",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Keep re-grade groups (VRR, Food Grade, Primes) out: rosin tiered from Raw Rosin would be counted twice.",
+   "fieldname": "rosin_item_groups",
+   "fieldtype": "Table MultiSelect",
+   "label": "Rosin Item Groups",
+   "options": "Production Flow Board Item Group"
+  },
+  {
+   "description": "Fresh Frozen received into or moved to these warehouses counts as Sent to Lab, and makes the batch a Lab batch.",
+   "fieldname": "lab_warehouses",
+   "fieldtype": "Table MultiSelect",
+   "label": "Lab Warehouses",
+   "options": "Production Flow Board Warehouse"
+  }
+ ],
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-08 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cannabis Management",
+ "name": "Production Flow Board Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "read": 1,
+   "role": "Manufacturing Manager",
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "Manufacturing User"
+  },
+  {
+   "read": 1,
+   "role": "Stock Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

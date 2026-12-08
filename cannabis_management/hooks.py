@@ -101,6 +101,7 @@ after_migrate = [
     "cannabis_management.press_plan_install.install",
     "cannabis_management.toll.install.install",
     "cannabis_management.project_tracker_hooks.install",
+    "cannabis_management.production_flow_board.install",
     "cannabis_management.doc_hooks.job_card.install_custom_fields",
     "cannabis_management.api.manufacturing_process.install_custom_fields",
     "cannabis_management.doc_hooks.stock_reconciliation.install_custom_fields",
@@ -657,6 +658,7 @@ infix_route_groups = {
     "sales-operation-board": ["Sales & CRM", "Selling"],
     "wash-plan-board": ["Manufacturing & Lab", "Manufacturing"],
     "toll-processing-board": ["Manufacturing & Lab", "Manufacturing"],
+    "production-flow-board": ["Manufacturing & Lab", "Manufacturing"],
 }
 
 assistant_tools = [
