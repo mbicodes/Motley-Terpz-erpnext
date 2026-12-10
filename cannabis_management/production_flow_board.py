@@ -972,6 +972,11 @@ def get_board(filters=None):
 	for j in jobs:
 		if j.project:
 			plist[j.project] = j.project_name
+	counts = _note_counts([("Work Order", j.work_order) for j in jobs] + [_note_ref(c) for c in cards])
+	for j in jobs:
+		j["notes"] = counts.get(("Work Order", j.work_order), 0)
+	for c in cards:
+		c["notes"] = counts.get(_note_ref(c), 0)
 	return {
 		"stages": stages,
 		"stock": cards,
@@ -985,6 +990,67 @@ def get_board(filters=None):
 		"can_settings": frappe.session.user == "Administrator"
 		or bool({"System Manager", "Manufacturing Manager"} & set(frappe.get_roles())),
 	}
+
+
+# ------------------------------------------------------------------ notes
+# A card's notes are Comments on the document behind it, so they also show on that form's timeline:
+# job card -> Work Order, batch card -> Project (the note follows the batch across columns), tier card -> Item Group.
+
+NOTE_DOCTYPES = ("Work Order", "Project", "Item Group")
+NOTE_MAX_LENGTH = 1000
+
+
+def _note_ref(card):
+	if card["kind"] == "tier":
+		return ("Item Group", card["title"])
+	return ("Project", card["project"]) if card["project"] else (None, None)
+
+
+def _note_counts(refs):
+	names = defaultdict(set)
+	for dt, name in refs:
+		if dt and name:
+			names[dt].add(name)
+	out = {}
+	for dt, ns in names.items():
+		for r in frappe.get_all(
+			"Comment",
+			filters={"comment_type": "Comment", "reference_doctype": dt, "reference_name": ["in", list(ns)]},
+			fields=["reference_name", "count(name) as n"],
+			group_by="reference_name",
+		):
+			out[(dt, r.reference_name)] = r.n
+	return out
+
+
+def _check_note_ref(doctype, name):
+	_check_access()
+	if doctype not in NOTE_DOCTYPES or not name or not frappe.db.exists(doctype, name):
+		frappe.throw(_("This card has no document to keep notes on."))
+
+
+@frappe.whitelist()
+def get_notes(doctype, name):
+	_check_note_ref(doctype, name)
+	return frappe.get_all(
+		"Comment",
+		filters={"comment_type": "Comment", "reference_doctype": doctype, "reference_name": name},
+		fields=["name", "content", "comment_email", "comment_by", "creation"],
+		order_by="creation desc",
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def add_note(doctype, name, note):
+	_check_note_ref(doctype, name)
+	note = (note or "").strip()
+	if not note:
+		frappe.throw(_("Write a note first."))
+	if len(note) > NOTE_MAX_LENGTH:
+		frappe.throw(_("Keep the note under {0} characters.").format(NOTE_MAX_LENGTH))
+	# Plain text: escaped here, the Comment stores HTML.
+	frappe.get_doc(doctype, name).add_comment("Comment", frappe.utils.escape_html(note).replace("\n", "<br>"))
+	return get_notes(doctype, name)
 
 
 # ------------------------------------------------------------------ drawer

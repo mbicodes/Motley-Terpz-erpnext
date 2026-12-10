@@ -245,7 +245,7 @@ class ProductionFlowBoard {
 				? __('{0} wash jobs planned', [c.planned.length]) : __('{0} press jobs planned', [c.planned.length])}</div>` : '';
 		const badge = c.lab ? `<span class="mg-badge accent">${__('Lab')}</span>` : '';
 		return `<article class="mg-card pfb-card${c.project || c.kind === 'tier' ? '' : ' pfb-untagged'}" tabindex="0" role="button" data-s="${pfb_esc(c.id)}" aria-label="${pfb_esc(c.title + ', ' + pfb_qty(c.qty, s.unit))}">
-			<div class="pfb-top"><span class="pfb-name">${pfb_esc(c.title)}</span><span class="pfb-badges">${badge}<span class="mg-badge">${n === 1 ? __('1 strain') : __('{0} strains', [n])}</span></span></div>
+			<div class="pfb-top"><span class="pfb-name">${pfb_esc(c.title)}</span><span class="pfb-badges">${this.notes_badge(c.notes)}${badge}<span class="mg-badge">${n === 1 ? __('1 strain') : __('{0} strains', [n])}</span></span></div>
 			<div class="pfb-meta">${c.project ? pfb_esc(c.project) + ' · ' : ''}${pfb_esc(whs)}</div>
 			<div class="pfb-row"><span class="pfb-big">${pfb_qty(c.qty, s.unit)}</span>${c.since ? `<span class="pfb-clock ${old ? 'late' : 'wait'}" title="${__('Since {0}', [pfb_when(c.since)])}">${__('here {0}', [pfb_dur(age)])}</span>` : ''}</div>
 			${planned}
@@ -261,7 +261,7 @@ class ProductionFlowBoard {
 		const names = j.employees.map(e => this.emp_name[e] || e);
 		const now = j.current ? __('Now: {0}', [pfb_esc(j.current)]) : (j.status === 'run' && j.next_op ? __('Next: {0}', [pfb_esc(j.next_op)]) : '');
 		return `<article class="mg-card pfb-card pfb-job${late ? ' late' : ''}${j.status === 'done' ? ' pfb-done' : ''}" tabindex="0" role="button" data-j="${pfb_esc(j.work_order)}" aria-label="${pfb_esc(j.strain + ', ' + j.work_order)}">
-			<div class="pfb-top"><span class="pfb-name">${pfb_esc(j.strain)}</span>${chip}</div>
+			<div class="pfb-top"><span class="pfb-name">${pfb_esc(j.strain)}</span><span class="pfb-badges">${this.notes_badge(j.notes)}${chip}</span></div>
 			<div class="pfb-meta">${pfb_esc(j.work_order)} · ${pfb_esc(j.project_name || j.project)}</div>
 			<div class="pfb-row"><b class="pfb-num">${pfb_qty(j.qty, j.unit)}</b><span class="pfb-num">${j.status !== 'wait' || worked ? __('worked {0}', [pfb_dur(worked)]) : __('not started')}</span></div>
 			${now ? `<div class="pfb-row pfb-op"><span>${now}</span></div>` : ''}
@@ -288,6 +288,10 @@ class ProductionFlowBoard {
 		$dw.on('click', '.pfb-scrim, .pfb-dx', () => this.close_drawer());
 		$dw.on('click', '[data-tab]', e => { this.tab = e.currentTarget.dataset.tab; this.render_batch(); });
 		$dw.on('click', '[data-act]', e => this.act(e.currentTarget.dataset.act));
+		$dw.on('input', '.pfb-note-in', e => { this.note_draft = e.currentTarget.value; });
+		$dw.on('keydown', '.pfb-note-in', e => {
+			if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); this.add_note(); }
+		});
 		document.addEventListener('keydown', e => {
 			if (e.key === 'Escape' && this.drawer_open() && !(window.cur_dialog && cur_dialog.display)) this.close_drawer();
 		});
@@ -300,6 +304,7 @@ class ProductionFlowBoard {
 		this.return_focus = el;
 		this.open = el.dataset.j ? { kind: 'job', id: el.dataset.j } : { kind: 'stock', id: el.dataset.s };
 		this.tab = 'strains';
+		this.note_draft = '';
 		this.dw.hidden = false;
 		document.body.classList.add('pfb-noscroll');
 		requestAnimationFrame(() => this.dw.classList.add('on'));
@@ -368,7 +373,8 @@ class ProductionFlowBoard {
 		const jc = j.job_cards[0];
 		this.dw.querySelector('.pfb-dbody').innerHTML = `<div class="mg-kpis pfb-dk">${kpis.join('')}</div>${timeline}${table}
 			<div class="pfb-acts">${jc ? `<button class="mg-btn primary" data-act="jc">${__('Open Job Card')}</button>` : ''}
-			<button class="mg-btn${jc ? '' : ' primary'}" data-act="wo">${__('Open Work Order')}</button></div>`;
+			<button class="mg-btn${jc ? '' : ' primary'}" data-act="wo">${__('Open Work Order')}</button></div>${this.notes_box()}`;
+		this.load_notes(['Work Order', j.work_order]);
 	}
 
 	render_stock(c, refresh) {
@@ -394,7 +400,9 @@ class ProductionFlowBoard {
 		const acts = `<div class="pfb-acts"><button class="mg-btn primary" data-act="sb">${__('Open Stock Balance')}</button>
 			${c.project ? `<button class="mg-btn" data-act="project">${__('Open Project')}</button><button class="mg-btn" data-act="export">${__('Export batch')}</button>` : ''}</div>`;
 		const batch = c.project ? `<h4 class="pfb-h">${__('Whole batch')}</h4><div class="pfb-batch"><div class="mg-loading">${__('Loading…')}</div></div>` : '';
-		this.dw.querySelector('.pfb-dbody').innerHTML = `<div class="mg-kpis pfb-dk">${kpis.join('')}</div>${untagged}${strains}${planned}${acts}${batch}`;
+		const ref = this.note_ref(c);
+		this.dw.querySelector('.pfb-dbody').innerHTML = `<div class="mg-kpis pfb-dk">${kpis.join('')}</div>${untagged}${strains}${planned}${acts}${ref ? this.notes_box() : ''}${batch}`;
+		if (ref) this.load_notes(ref);
 		if (c.project) {
 			if (this.detail && this.detail.card.project === c.project && !refresh) this.render_batch();
 			else this.load_batch(c.project);
@@ -445,6 +453,7 @@ class ProductionFlowBoard {
 	act(a) {
 		const o = this.open, d = this.data;
 		if (!o) return;
+		if (a === 'add_note') return this.add_note();
 		if (o.kind === 'job') {
 			const j = d.jobs.find(x => x.work_order === o.id);
 			if (!j) return;
@@ -462,6 +471,74 @@ class ProductionFlowBoard {
 			this.close_drawer();
 			frappe.route_options = opts;
 			frappe.set_route('query-report', 'Stock Balance');
+		}
+	}
+
+	// ---------- notes: Comments on the Work Order (job), Project (batch) or Item Group (tier) behind the card ----------
+	note_ref(c) {
+		if (c.kind === 'tier') return ['Item Group', c.title];
+		return c.project ? ['Project', c.project] : null;
+	}
+
+	open_note_ref() {
+		const o = this.open;
+		if (!o || !this.data) return null;
+		if (o.kind === 'job') return ['Work Order', o.id];
+		const c = this.data.stock.find(x => x.id === o.id);
+		return c ? this.note_ref(c) : null;
+	}
+
+	notes_badge(n) {
+		return n ? `<span class="mg-badge pfb-nb" title="${pfb_esc(n === 1 ? __('1 note') : __('{0} notes', [n]))}">✎ ${n}</span>` : '';
+	}
+
+	notes_box() {
+		return `<h4 class="pfb-h">${__('Notes')}</h4><div class="pfb-notes-add">
+			<textarea class="mg-in pfb-note-in" rows="2" maxlength="1000" placeholder="${__('Add a note for this card')}" aria-label="${__('Note')}">${pfb_esc(this.note_draft || '')}</textarea>
+			<button class="mg-btn primary" data-act="add_note">${__('Add Note')}</button></div>
+			<div class="pfb-notes"><div class="mg-loading">${__('Loading…')}</div></div>`;
+	}
+
+	async load_notes(ref) {
+		const key = ref.join('|');
+		this._notes_key = key;
+		try {
+			const r = await frappe.call({ method: PFB_M + 'get_notes', args: { doctype: ref[0], name: ref[1] } });
+			if (this._notes_key === key) this.render_notes(r.message || []);
+		} catch (e) {
+			const box = this.dw.querySelector('.pfb-notes');
+			if (box) box.innerHTML = '<div class="mg-empty">' + __('Notes could not be loaded.') + '</div>';
+		}
+	}
+
+	render_notes(notes) {
+		const box = this.dw.querySelector('.pfb-notes');
+		if (!box) return;
+		// content is HTML (add_note or the form's comment box); DOMParser reads it as text without running it
+		box.innerHTML = notes.length ? notes.map(n => `<div class="pfb-note pfb-note-item">
+				<div>${pfb_esc(new DOMParser().parseFromString(String(n.content || '').replace(/<br\s*\/?>/gi, '\n'), 'text/html').body.textContent)}</div>
+				<small>${pfb_esc(n.comment_by || n.comment_email || '')} · ${pfb_when(n.creation)}</small></div>`).join('')
+			: `<div class="pfb-n">${__('No notes yet.')}</div>`;
+	}
+
+	async add_note() {
+		const ref = this.open_note_ref(), input = this.dw.querySelector('.pfb-note-in');
+		const note = (input && input.value || '').trim();
+		if (!ref || !note) return;
+		const btn = this.dw.querySelector('[data-act="add_note"]');
+		if (btn) btn.disabled = true;
+		try {
+			const r = await frappe.call({ method: PFB_M + 'add_note', args: { doctype: ref[0], name: ref[1], note } });
+			this.note_draft = '';
+			if (input) input.value = '';
+			this.render_notes(r.message || []);
+			// keep the card badge in step without reloading the board
+			const n = (r.message || []).length;
+			if (ref[0] === 'Work Order') (this.data.jobs.find(j => j.work_order === ref[1]) || {}).notes = n;
+			else this.data.stock.forEach(c => { const cr = this.note_ref(c); if (cr && cr[0] === ref[0] && cr[1] === ref[1]) c.notes = n; });
+			this.render();
+		} finally {
+			if (btn) btn.disabled = false;
 		}
 	}
 
