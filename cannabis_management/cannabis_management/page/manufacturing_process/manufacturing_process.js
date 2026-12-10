@@ -172,6 +172,7 @@ class ManufacturingRun {
 			const ORDER = ["Draft", "Pending", "Waiting for Bubble Hash", "Waiting for Rosin"];
 			if (ORDER.includes(s)) return ORDER.indexOf(s);
 			if (s === "Waiting for Tiering") return 5;
+			if (s === "Waiting for Brick") return 5.5;
 			if (s.startsWith("Waiting for ")) return 4;
 			if (s === "Completed") return 7;
 			return 6;
@@ -256,7 +257,7 @@ class ManufacturingRun {
 		return { status_class, status_label };
 	}
 
-	_run_stage_badge(run, tiering_pending) {
+	_run_stage_badge(run, tiering_pending, brick_pending) {
 		const mr = run.material_request;
 		if (mr.docstatus !== 1 || !run.work_orders.length || ["Stopped", "Cancelled"].includes(mr.status)) {
 			return this._run_status_badge(mr.docstatus, mr.status);
@@ -264,11 +265,12 @@ class ManufacturingRun {
 		const active_wo = run.work_orders.find(w => w.name === run.active_work_order);
 		if (active_wo) return { status_class: "in-progress", status_label: `Waiting for ${this._stage_name(active_wo)}` };
 		if (tiering_pending) return { status_class: "tiering-required", status_label: "Waiting for Tiering" };
+		if (brick_pending) return { status_class: "tiering-required", status_label: "Waiting for Brick" };
 		return { status_class: "completed", status_label: "Completed" };
 	}
 
 	_stage_status_class(label) {
-		if (label === "Waiting for Tiering") return "tiering-required";
+		if (label === "Waiting for Tiering" || label === "Waiting for Brick") return "tiering-required";
 		if (label.startsWith("Waiting for ")) return "in-progress";
 		return label.toLowerCase().replace(/\s+/g, "-");
 	}
@@ -500,7 +502,8 @@ class ManufacturingRun {
 			+ this._render_print_log_action(run));
 		const tiering_pending = run.work_orders.some(wo =>
 			(wo.job_cards || []).some(jc => jc.operation === "Rosin Pressing") && !wo.tiering_entry);
-		const badge = this._run_stage_badge(run, tiering_pending);
+		const brick_pending = run.work_orders.some(wo => wo.brick && wo.brick.ready && wo.brick.remaining > 0);
+		const badge = this._run_stage_badge(run, tiering_pending, brick_pending);
 		const picker_mr = ((this.picker_data && this.picker_data.material_requests) || []).find(m => m.name === mr_name);
 		if (picker_mr && picker_mr.stage_status !== badge.status_label) {
 			picker_mr.stage_status = badge.status_label;
@@ -509,7 +512,7 @@ class ManufacturingRun {
 		$card.find('[data-role="run-status"]')
 			.attr("class", `mc-status mc-status-${badge.status_class}`)
 			.text(badge.status_label);
-		if (run.complete && !tiering_pending && !this.toggled_by_hand.has(mr_name)) {
+		if (run.complete && !tiering_pending && !brick_pending && !this.toggled_by_hand.has(mr_name)) {
 			this.collapsed.add(mr_name);
 			this._set_card_collapsed($card, true);
 		}
@@ -886,6 +889,22 @@ class ManufacturingRun {
 			} catch (e) { frappe.msgprint(e.message || e); }
 		});
 
+		$app.on("click", '[data-action="brick_up"]', async function () {
+			const mr_name = $(this).closest(".mc-run-card").data("mr");
+			const wo_name = $(this).data("wo");
+			if (!wo_name) return;
+			try {
+				const doc = await self.api("make_brick_conversion_entry", { work_order: wo_name });
+				await new Promise(resolve => frappe.model.with_doctype("Conversion Entry Item", resolve));
+				self._open_tiering_dialog(wo_name, doc, mr_name, {
+					title: `Brick Up — ${doc.project || wo_name}`,
+					method: "create_brick_conversion",
+					done_title: "Brick Up done",
+					message: doc.brick_message,
+				});
+			} catch (e) { frappe.msgprint(e.message || e); }
+		});
+
 		$app.on("click", '[data-action="tiering_product"]', async function () {
 			const mr_name = $(this).closest(".mc-run-card").data("mr");
 			const wo_name = $(this).data("wo");
@@ -1233,6 +1252,7 @@ class ManufacturingRun {
 				? `<span class="mc-op-btn mc-step-done">Product Tiered</span>`
 				: `<button class="mc-op-btn mc-btn-pending" data-action="tiering_product" data-wo="${esc(jc.work_order)}">Tiering Product</button>`}</div>`
 			: "";
+		const brick = jc.operation === "Hash Processing" && wo.brick ? this._render_brick(wo) : "";
 
 		return `
 		<div class="mc-run-op-group">
@@ -1246,7 +1266,18 @@ class ManufacturingRun {
 			${timer_html}
 			<div class="mc-run-op-secondary-actions">${microns} ${output} ${qty}</div>
 			${tiering}
+			${brick}
 		</div>`;
+	}
+
+	_render_brick(wo) {
+		const b = wo.brick;
+		const done = (b.entries || []).map(n =>
+			`<a class="mc-op-btn mc-step-done" href="/app/conversion-entry/${encodeURIComponent(n)}" target="_blank" rel="noopener" title="${esc(n)}">Bricked</a>`).join(" ");
+		const btn = b.ready && b.remaining > 0
+			? `<button class="mc-op-btn mc-btn-pending" data-action="brick_up" data-wo="${esc(wo.name)}">Brick Up (${esc(String(flt(b.remaining, 3)))} g)</button>`
+			: "";
+		return done || btn ? `<div class="mc-run-op-complete">${done} ${btn}</div>` : "";
 	}
 
 	_output_done_label(operation) {
@@ -1254,7 +1285,7 @@ class ManufacturingRun {
 		return LABELS[operation] || "Output Created";
 	}
 
-	_open_tiering_dialog(wo_name, doc, mr_name) {
+	_open_tiering_dialog(wo_name, doc, mr_name, opts = {}) {
 		const LIST = { conversion_type: 1, raw_material_1: 2, qty_rm_1: 1, finished_good_1: 2, qty_fg_1: 1, fg_1_picture: 1, target_warehouse: 1 };
 		const company = doc.company;
 		const skip = (df) => /^micron_|_microns$/.test(df.fieldname) || /_item_group$/.test(df.fieldname);
@@ -1283,12 +1314,13 @@ class ManufacturingRun {
 		});
 
 		const d = new frappe.ui.Dialog({
-			title: `Tiering Product — ${doc.project || wo_name}`,
+			title: opts.title || `Tiering Product — ${doc.project || wo_name}`,
 			size: "extra-large",
 			fields: [
 				{
 					fieldtype: "HTML",
-					options: `<p class="text-muted small" style="margin-bottom:6px"><i class="ti ti-camera" aria-hidden="true"></i>
+					options: (opts.message ? `<p class="text-danger small" style="margin-bottom:6px">${esc(opts.message)}</p>` : "")
+						+ `<p class="text-muted small" style="margin-bottom:6px"><i class="ti ti-camera" aria-hidden="true"></i>
 						Every Finished Good needs a picture. For a row with 2 or 3 Finished Goods, open the row (pencil) to add the pictures of FG 2 / FG 3.</p>`,
 				},
 				{
@@ -1317,10 +1349,10 @@ class ManufacturingRun {
 				}
 				d.disable_primary_action();
 				try {
-					const r = await this.api("create_tiering_conversion", { work_order: wo_name, items: values.items || [] });
+					const r = await this.api(opts.method || "create_tiering_conversion", { work_order: wo_name, items: values.items || [] });
 					d.hide();
 					frappe.msgprint({
-						title: "Tiering Product done",
+						title: opts.done_title || "Tiering Product done",
 						indicator: "green",
 						message: `Conversion Entry <a href="/app/conversion-entry/${encodeURIComponent(r.conversion_entry)}">${esc(r.conversion_entry)}</a> submitted,
 							with Stock ${r.stock_entries.length === 1 ? "Entry" : "Entries"} ${r.stock_entries.map(n => `<a href="/app/stock-entry/${encodeURIComponent(n)}">${esc(n)}</a>`).join(", ")}.`,
@@ -1784,7 +1816,7 @@ class ManufacturingRun {
 				<tbody>
 				${preview.rows.map(r => `
 					<tr>
-						<td><b>${esc(r.item_name || r.item_code)}</b></td>
+						<td><b>${esc(r.item_name || r.item_code)}</b>${r.label ? `<br><span class="mc-muted">${esc(r.label)}</span>` : ""}</td>
 						<td>${esc(r.from_warehouse || "—")}</td>
 						<td>${esc(r.to_warehouse || "WIP")}</td>
 						<td style="text-align:right"><b>${flt(r.qty)} ${esc(r.uom)}</b></td>
