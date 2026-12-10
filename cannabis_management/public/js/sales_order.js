@@ -34,7 +34,15 @@ frappe.ui.form.on('Sales Order', {
 			const customer = frm.doc.customer;
 			after_party_details(frm, () => {
 				if (frm.doc.name !== docname || frm.doc.customer !== customer) return;
-				prompt_sales_person(frm);
+				frappe.call({
+					method: 'cannabis_management.overrides.sales_order_utils.get_customer_sales_team',
+					args: { customer: customer },
+				}).then((r) => {
+					if (frm.doc.name !== docname || frm.doc.customer !== customer) return;
+					const team = r.message || [];
+					if (team.length) apply_sales_team(frm, team);
+					else prompt_sales_person(frm);
+				});
 			});
 		};
 	},
@@ -65,9 +73,18 @@ function after_party_details(frm, fn, tries = 0) {
 	});
 }
 
+function apply_sales_team(frm, team) {
+	frm.clear_table('sales_team');
+	team.forEach((t) => {
+		const row = frm.add_child('sales_team');
+		row.sales_person = t.sales_person;
+		row.allocated_percentage = t.allocated_percentage;
+		row.commission_rate = t.commission_rate;
+	});
+	frm.refresh_field('sales_team');
+}
+
 function prompt_sales_person(frm) {
-	const team = (frm.doc.sales_team || []).filter((r) => r.sales_person);
-	team.sort((a, b) => (b.allocated_percentage || 0) - (a.allocated_percentage || 0));
 	const customer = frm.doc.customer;
 	const d = new frappe.ui.Dialog({
 		title: __('Sales Person'),
@@ -78,7 +95,6 @@ function prompt_sales_person(frm) {
 				fieldtype: 'Link',
 				options: 'Sales Person',
 				reqd: 1,
-				default: team.length ? team[0].sales_person : undefined,
 				get_query: () => ({ filters: { is_group: 0, enabled: 1 } }),
 			},
 		],
@@ -104,13 +120,7 @@ function prompt_sales_person(frm) {
 }
 
 function apply_sales_person(frm, sales_person) {
-	const rows = frm.doc.sales_team || [];
-	if (rows.length === 1 && rows[0].sales_person === sales_person) return;
-	frm.clear_table('sales_team');
-	const row = frm.add_child('sales_team');
-	row.sales_person = sales_person;
-	row.allocated_percentage = 100;
-	frm.refresh_field('sales_team');
+	apply_sales_team(frm, [{ sales_person: sales_person, allocated_percentage: 100 }]);
 }
 
 function apply_payment_terms_restrictions(frm) {

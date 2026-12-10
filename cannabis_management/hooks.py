@@ -259,6 +259,7 @@ doc_events = {
     },
     "Sales Invoice": {
         "before_validate": "cannabis_management.doc_hooks.sales_invoice.before_validate",
+        "before_save": "cannabis_management.overrides.sales_order_utils.refill_sales_team",
         "validate": [
             "cannabis_management.credit_and_ar.payment_entry_hooks.stamp_invoice_ledger",
             "cannabis_management.overrides.delivery_note_hooks.set_expense_head",
@@ -320,6 +321,7 @@ doc_events = {
     },
     "Sales Order": {
         "before_validate": "cannabis_management.doc_hooks.sales_invoice.before_validate",
+        "before_save": "cannabis_management.overrides.sales_order_utils.refill_sales_team",
         "validate": [
             "cannabis_management.credit_and_ar.sales_order_hooks.validate",
         ],

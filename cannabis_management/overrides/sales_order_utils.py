@@ -120,8 +120,40 @@ def add_sales_person_to_customer(customer, sales_person):
     if any(row.sales_person == sales_person for row in cust.sales_team):
         return False
 
-    allocated = 0 if cust.sales_team else 100
-    cust.append("sales_team", {"sales_person": sales_person, "allocated_percentage": allocated})
+    if cust.sales_team:
+        return False  # the Customer already has a mapping: never touch it from the order popup
+    cust.append("sales_team", {"sales_person": sales_person, "allocated_percentage": 100})
     cust.flags.ignore_permissions = True
     cust.save()
     return True
+
+
+def _customer_sales_team(customer):
+    return frappe.get_all(
+        "Sales Team",
+        filters={"parenttype": "Customer", "parentfield": "sales_team", "parent": customer},
+        fields=["sales_person", "allocated_percentage", "commission_rate"],
+        order_by="idx",
+    )
+
+
+@frappe.whitelist()
+def get_customer_sales_team(customer):
+    frappe.has_permission("Customer", "read", doc=customer, throw=True)
+    return _customer_sales_team(customer)
+
+
+def refill_sales_team(doc, method=None):
+    """before_save on Sales Order / Sales Invoice: the Customer's Sales Team mapping wins."""
+    if not doc.customer:
+        return
+    team = _customer_sales_team(doc.customer)
+    if not team:
+        return
+    current = [(r.sales_person, flt(r.allocated_percentage)) for r in doc.get("sales_team") or []]
+    if current == [(r.sales_person, flt(r.allocated_percentage)) for r in team]:
+        return
+    doc.set("sales_team", [])
+    for r in team:
+        doc.append("sales_team", r)
+    doc.calculate_contribution()  # validate already ran, so recompute allocated amounts
