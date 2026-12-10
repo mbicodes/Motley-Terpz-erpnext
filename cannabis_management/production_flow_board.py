@@ -1049,7 +1049,9 @@ def add_note(doctype, name, note):
 	if len(note) > NOTE_MAX_LENGTH:
 		frappe.throw(_("Keep the note under {0} characters.").format(NOTE_MAX_LENGTH))
 	# Plain text: escaped here, the Comment stores HTML.
-	frappe.get_doc(doctype, name).add_comment("Comment", frappe.utils.escape_html(note).replace("\n", "<br>"))
+	frappe.get_doc(doctype, name).add_comment(
+		"Comment", frappe.utils.escape_html(note).replace("\n", "<br>"), comment_by=frappe.utils.get_fullname()
+	)
 	return get_notes(doctype, name)
 
 
