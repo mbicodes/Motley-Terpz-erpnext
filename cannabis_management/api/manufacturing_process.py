@@ -562,7 +562,80 @@ def _subprime_plan(wo):
     for d in wo.required_items:
         if d.item_code in plan and not flt(d.transferred_qty) and flt(d.required_qty) != subprime:
             d.db_set("required_qty", subprime, update_modified=False)
+    _reset_press_qty(wo, subprime, bubble_items)
     return plan
+
+
+def _press_yield(wo, input_items):
+    """Expected rosin per gram of hash, from the press Work Order's own BOM (output qty / hash input qty)."""
+    if not wo.bom_no:
+        return 0.0
+    bom = frappe.db.get_value("BOM", wo.bom_no, ["quantity"], as_dict=True)
+    hash_in = flt(frappe.db.sql(
+        "select sum(stock_qty) from `tabBOM Item` where parent = %s and item_code in %s",
+        (wo.bom_no, tuple(input_items) or ("",)),
+    )[0][0])
+    return flt(bom.quantity) / hash_in if bom and hash_in else 0.0
+
+
+def _reset_press_qty(wo, subprime, input_items):
+    """The press only gets the Subprime, so its planned output is Subprime x expected yield, not full hash x yield."""
+    if flt(wo.produced_qty) or frappe.db.exists(
+        "Stock Entry", {"work_order": wo.name, "purpose": "Manufacture", "docstatus": 1}
+    ):
+        return
+    target = flt(subprime * _press_yield(wo, input_items), 4)
+    if target <= 0 or abs(flt(wo.qty) - target) < 0.0001:
+        return
+    old = flt(wo.qty)
+    wo.db_set("qty", target, update_modified=False)
+    for jc in frappe.get_all("Job Card", filters={"work_order": wo.name, "docstatus": 0}, pluck="name"):
+        frappe.db.set_value("Job Card", jc, "for_quantity", target, update_modified=False)
+    wo.add_comment("Info", f"Planned qty set from {old} to {target}: Subprime {subprime} g x expected yield.")
+
+
+PRESS_OPERATION = "Rosin Pressing"
+
+
+def press_rules(work_order):
+    """For a Rosin Pressing Work Order: limit = grams of hash it got (rosin can never be more), microns = the sizes the
+    press may record (Live Bubble presses only get the Subprime: 150u and 45u). None for every other Work Order."""
+    if not work_order or not frappe.db.exists(
+        "Work Order Operation", {"parent": work_order, "operation": PRESS_OPERATION}
+    ):
+        return None
+    wo = frappe.db.get_value(
+        "Work Order", work_order, ["material_request", "skip_transfer", "production_item"], as_dict=True
+    )
+    fg_uom = frappe.db.get_value("Item", wo.production_item, "stock_uom")
+    limit = 0.0
+    for d in frappe.get_all(
+        "Work Order Item", filters={"parent": work_order},
+        fields=["item_code", "required_qty", "transferred_qty"],
+    ):
+        if frappe.db.get_value("Item", d.item_code, "stock_uom") != fg_uom:
+            continue
+        limit += flt(d.required_qty) if wo.skip_transfer else flt(d.transferred_qty)
+    routing = frappe.db.get_value("Material Request", wo.material_request, "custom_routing") if wo.material_request else None
+    return frappe._dict(
+        limit=flt(limit, 3) if limit > 0 else None,
+        microns=list(SUBPRIME_MICRONS) if routing == LIVE_BUBBLE_ROUTING else None,
+    )
+
+
+def _check_press_microns(work_order, rows):
+    rules = press_rules(work_order)
+    if not rules:
+        return
+    if rules.microns:
+        bad = sorted({r.get("micron_size") for r in rows if r.get("micron_size") not in rules.microns})
+        if bad:
+            frappe.throw(_("A Live Bubble press only takes {0}. Remove: {1}.").format(
+                " and ".join(rules.microns), ", ".join(b or "(blank)" for b in bad)))
+    total = flt(sum(flt(r.get("grams_collected")) for r in rows), 3)
+    if rules.limit is not None and total > rules.limit + 0.0005:
+        frappe.throw(_("Rosin total {0} g is more than the {1} g of hash transferred to {2}.").format(
+            total, rules.limit, work_order))
 
 
 @frappe.whitelist()
@@ -741,6 +814,7 @@ def _job_card_full_detail(jc):
         "assigned_employee_name": _employee_name(assigned.get(jc.operation or "", "")),
         "note": notes.get(jc.operation or "", ""),
         "is_micron_op": jc.operation in MICRON_OPERATIONS,
+        "press_rules": press_rules(jc.work_order) if jc.operation == PRESS_OPERATION else None,
     }
 
 
@@ -981,6 +1055,8 @@ def save_micron_data(job_card, rows):
         rows = json.loads(rows)
 
     jc = frappe.get_doc("Job Card", job_card)
+    if jc.operation == PRESS_OPERATION:
+        _check_press_microns(jc.work_order, rows)
 
     jc.set("custom_micron_collection_detail", [])
 
@@ -1020,6 +1096,8 @@ def complete_job_card(job_card, completed_qty=None, posting_datetime=None):
     if jc.operation in MICRON_OUTPUT_OPERATIONS:
         if not micron_rows:
             frappe.throw(_("Enter the Microns for {0} first.").format(jc.operation))
+        if jc.operation == PRESS_OPERATION:
+            _check_press_microns(jc.work_order, [r.as_dict() for r in micron_rows])
         completed_qty = sum(flt(r.grams_collected) for r in micron_rows)
 
     if completed_qty is not None and jc.time_logs:
@@ -1476,6 +1554,7 @@ def _conversion_counts(conversion_type):
 
 @frappe.whitelist()
 def create_tiering_conversion(work_order, items):
+    _lock_work_order(work_order)
     wo, ce = _new_tiering_entry(work_order)
     return _submit_conversion(ce, items, {src.item_code: src for src in _tiering_sources(wo)})
 
@@ -1536,16 +1615,54 @@ def _submit_conversion(ce, items, own):
     }
 
 
+def _prime_qty(hash_wo):
+    """Live Bubble prime: every micron that does not go to the press (120u - 73u)."""
+    return flt(sum(flt(r.grams_collected) for r in _micron_rows(hash_wo) if r.micron_size not in SUBPRIME_MICRONS), 3)
+
+
+BRICK_GROUP = "Hash Bricks"
+BRICK_SUFFIX = {LIVE_BUBBLE_ROUTING: "Live Hash Brick", CURED_BUBBLE_ROUTING: "Cured Hash Brick"}
+
+
+def _strain(item_name):
+    """'GMO - Bubble Hash' -> 'GMO' (the same '<Strain> - <product>' naming tiering uses for '<Strain> - T1')."""
+    name = (item_name or "").strip()
+    return name.rpartition(" - ")[0].strip() if " - " in name else name
+
+
+def _find_brick_item(item_code, item_name, routing):
+    """The strain's brick in Hash Bricks: '<Strain> - Live/Cured Hash Brick', else '<Strain> - Hash Brick', else any
+    '<Strain> - ...Brick'. Falls back to the hash item's Brick Item field. None when nothing matches."""
+    strain = _strain(item_name)
+    if strain and not strain.upper().startswith("TEMPLATE"):
+        rows = frappe.get_all(
+            "Item",
+            filters={"item_group": BRICK_GROUP, "disabled": 0, "has_variants": 0,
+                     "item_name": ["like", f"{strain} - %brick%"]},
+            fields=["name", "item_name"],
+            order_by="creation asc",
+        )
+        want = [f"{strain} - {BRICK_SUFFIX.get(routing, '')}".lower(), f"{strain} - hash brick".lower()]
+        for target in want:
+            hit = next((r.name for r in rows if r.item_name.strip().lower() == target), None)
+            if hit:
+                return hit
+        if rows:
+            return rows[0].name
+    return frappe.db.get_value("Item", item_code, "brick_item") or None
+
+
 def _brick_state(hash_wo, routing):
-    """Brick Up on a bubble run's Hash Processing Work Order. Ready: Cured once Bubble Hash is made; Live once the
-    Subprime has gone to the Rosin stage. remaining = output - Subprime - already bricked, capped by stock."""
+    """Brick Up on a bubble run's Hash Processing Work Order, ready as soon as Bubble Hash is made.
+    Grams to brick: Live = prime microns (120u - 73u) only; Cured = everything made. Less what is already bricked,
+    capped by stock."""
     entries = frappe.get_all(
         "Conversion Entry",
         filters={"custom_work_order": hash_wo, "docstatus": 1, "conversion_purpose": BRICK},
         pluck="name",
         order_by="creation asc",
     )
-    state = frappe._dict(ready=False, remaining=0.0, produced=0.0, entries=entries,
+    state = frappe._dict(ready=False, remaining=0.0, produced=0.0, entries=entries, brickable=0.0,
                          item_code=None, item_name=None, warehouse=None, brick_item=None)
     produced = _produced_rows(hash_wo)
     if not produced:
@@ -1553,24 +1670,15 @@ def _brick_state(hash_wo, routing):
     # shortcut: one bubble item per run ("one item, all microns" in the spec); upgrade if microns get their own SKUs
     src = produced[0]
     state.update(item_code=src.item_code, item_name=src.item_name, warehouse=src.warehouse, produced=src.produced_qty,
-                 brick_item=frappe.db.get_value("Item", src.item_code, "brick_item"))
-    subprime = 0.0
-    if routing == LIVE_BUBBLE_ROUTING:
-        mr = frappe.db.get_value("Work Order", hash_wo, "material_request")
-        state.ready = bool(frappe.db.exists("Work Order", {
-            "material_request": mr, "docstatus": 1, "name": ["!=", hash_wo],
-            "material_transferred_for_manufacturing": [">", 0],
-        }))
-        subprime = _subprime_qty(hash_wo)
-    else:
-        state.ready = True
+                 ready=True, brick_item=_find_brick_item(src.item_code, src.item_name, routing))
+    state.brickable = min(_prime_qty(hash_wo), src.produced_qty) if routing == LIVE_BUBBLE_ROUTING else src.produced_qty
     bricked = flt(frappe.db.sql(
         """select sum(qty_rm_1) from `tabConversion Entry Item`
         where parenttype = 'Conversion Entry' and parent in %s and raw_material_1 = %s""",
         (entries or [""], src.item_code),
     )[0][0])
     available = flt(frappe.db.get_value("Bin", {"item_code": src.item_code, "warehouse": src.warehouse}, "actual_qty"))
-    state.remaining = flt(max(0.0, min(src.produced_qty - subprime - bricked, available)), 3)
+    state.remaining = flt(max(0.0, min(state.brickable - bricked, available)), 3)
     return state
 
 
@@ -1587,8 +1695,7 @@ def _brick_source(work_order):
         frappe.throw(_("Brick Up is only for the Hash Processing stage of a Live or Cured Bubble run."))
     state = _brick_state(wo.name, routing)
     if not state.ready:
-        frappe.throw(_("Send the Subprime to the Rosin stage first.") if routing == LIVE_BUBBLE_ROUTING
-                     else _("Create Bubble Hash first."))
+        frappe.throw(_("Create Bubble Hash first."))
     if state.remaining <= 0:
         frappe.throw(_("Nothing left to brick from {0}.").format(wo.name))
     return wo, state
@@ -1610,12 +1717,15 @@ def make_brick_conversion_entry(work_order):
     })
     out = ce.as_dict()
     if not state.brick_item:
-        out["brick_message"] = _("Set Brick Item on {0} or pick the brick SKU.").format(state.item_name or state.item_code)
+        routing = frappe.db.get_value("Material Request", wo.material_request, "custom_routing")
+        out["brick_message"] = _("No brick item found for {0} in {1}. Pick the brick SKU (e.g. \"{2} - {3}\").").format(
+            _strain(state.item_name) or state.item_code, BRICK_GROUP, _strain(state.item_name), BRICK_SUFFIX.get(routing, "Hash Brick"))
     return out
 
 
 @frappe.whitelist()
 def create_brick_conversion(work_order, items):
+    _lock_work_order(work_order)
     wo, state = _brick_source(work_order)
     own = {state.item_code: frappe._dict(tier_qty=state.remaining, produced_qty=state.produced)}
     return _submit_conversion(_new_conversion_entry(wo, BRICK), items, own)
@@ -1663,6 +1773,37 @@ def tiering_pictures(conversion_entries):
                 "picture": r.get("fg_{0}_picture".format(n)) or "",
             })
     return out
+
+
+def _lock_work_order(work_order):
+    """Serialise Tiering / Brick Up per Work Order: a second click or tab waits here, then sees the first entry."""
+    frappe.db.sql("select name from `tabWork Order` where name = %s for update", work_order)
+
+
+def guard_duplicate_conversion(doc, method=None):
+    """before_submit of a Conversion Entry linked to a Work Order (page or desk): no second tiering of the same
+    rosin, and no brick beyond the grams still left to brick."""
+    if not doc.get("custom_work_order"):
+        return
+    _lock_work_order(doc.custom_work_order)
+    if doc.get("conversion_purpose") == BRICK:
+        routing = frappe.db.get_value(
+            "Material Request", frappe.db.get_value("Work Order", doc.custom_work_order, "material_request"), "custom_routing")
+        state = _brick_state(doc.custom_work_order, routing)
+        used = flt(sum(flt(r.qty_rm_1) for r in doc.items if r.raw_material_1 == state.item_code), 3)
+        if used > state.remaining + 0.0005:
+            frappe.throw(_("{0} g of {1} already bricked or not left: only {2} g can still be bricked from {3}{4}.").format(
+                used, state.item_code, state.remaining, doc.custom_work_order,
+                _(" (bricked in {0})").format(", ".join(state.entries)) if state.entries else ""), title=_("Brick Up"))
+        return
+    if not frappe.db.exists("Work Order Operation", {"parent": doc.custom_work_order, "operation": TIERING_OPERATION}):
+        return
+    filters = {"custom_work_order": doc.custom_work_order, "docstatus": 1, "conversion_purpose": ["!=", BRICK]}
+    if doc.name:
+        filters["name"] = ["!=", doc.name]
+    done = frappe.db.get_value("Conversion Entry", filters, "name")
+    if done:
+        frappe.throw(_("{0} has already been tiered in {1}.").format(doc.custom_work_order, done), title=_("Tiering"))
 
 
 def submit_tiering_stock_entries(doc, method=None):

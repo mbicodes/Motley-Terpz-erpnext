@@ -1,4 +1,5 @@
 import frappe
+from frappe import _
 from frappe.utils import flt
 
 STANDARD_OP_COST_DESC = "Operating Cost as per Work Order / BOM"
@@ -281,3 +282,26 @@ def carry_produced_qty_to_sibling_work_order(doc, method=None):
                 f"Required qty of {wo.production_item} set to {flt(wo.produced_qty)}, "
                 f"the produced qty of completed Work Order {wo.name}.",
             )
+
+
+def block_rosin_above_hash(doc, method=None):
+    """A Rosin Pressing Manufacture entry may not put out more rosin than the hash it consumes."""
+    if doc.purpose != "Manufacture" or not doc.work_order:
+        return
+    if not frappe.db.exists("Work Order Operation", {"parent": doc.work_order, "operation": "Rosin Pressing"}):
+        return
+    finished = [d for d in doc.items if d.is_finished_item]
+    if not finished:
+        return
+    fg_uoms = {d.stock_uom for d in finished}
+    consumed = sum(
+        flt(d.transfer_qty) for d in doc.items
+        if d.s_warehouse and not d.t_warehouse and not d.is_finished_item and d.stock_uom in fg_uoms
+    )
+    output = sum(flt(d.transfer_qty) for d in finished)
+    if consumed and output > consumed + 0.0005:
+        frappe.throw(
+            _("Rosin output {0} g is more than the {1} g of hash consumed. Correct the press Microns.").format(
+                flt(output, 3), flt(consumed, 3)),
+            title=_("Rosin above hash"),
+        )

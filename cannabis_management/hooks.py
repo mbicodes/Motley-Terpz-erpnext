@@ -299,6 +299,7 @@ doc_events = {
             "cannabis_management.cannabis_management.custom.stock_entry.validate",
             "cannabis_management.doc_hooks.stock_entry.sync_row_uom_with_item",
             "cannabis_management.doc_hooks.stock_entry.populate_micron_finished_goods",
+            "cannabis_management.doc_hooks.stock_entry.block_rosin_above_hash",
             "cannabis_management.doc_hooks.stock_entry.set_operating_cost_accounts",
         ],
         "before_submit": [
@@ -440,6 +441,7 @@ doc_events = {
         "on_change": "cannabis_management.doc_hooks.press_plan_sync.job_card_sync",
     },
     "Conversion Entry": {
+        "before_submit": "cannabis_management.api.manufacturing_process.guard_duplicate_conversion",
         "on_submit": [
             "cannabis_management.api.manufacturing_process.submit_tiering_stock_entries",
         ],

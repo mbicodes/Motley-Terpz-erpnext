@@ -1664,7 +1664,9 @@ class ManufacturingRun {
 		const run = this.runs[mr_name];
 		const tiers = run ? run.work_orders.flatMap(wo => wo.tiering_pictures || []) : [];
 		const read_only = jc.docstatus !== 0;
-		const sizes = ["150u", "120u - 73u", "45u"];
+		const rules = jc.press_rules || {};
+		const sizes = rules.microns || ["150u", "120u - 73u", "45u"];
+		const limit = rules.limit == null ? null : flt(rules.limit);
 		const rows = (jc.micron_rows || []).map(r => ({ ...r }));
 		if (!read_only) {
 			sizes.filter(s => !rows.some(r => r.micron_size === s))
@@ -1684,14 +1686,15 @@ class ManufacturingRun {
 					data: rows.map((r, i) => ({ ...r, name: frappe.utils.get_random(10), idx: i + 1 })),
 					fields: [
 						{ fieldtype: "Link", fieldname: "item", label: "Item", options: "Item", in_list_view: 1, columns: 2, read_only },
-						{ fieldtype: "Select", fieldname: "micron_size", label: "Micron Size", options: "\n150u\n120u - 73u\n45u", in_list_view: 1, reqd: 1, columns: 2, read_only },
+						{ fieldtype: "Select", fieldname: "micron_size", label: "Micron Size", options: "\n" + sizes.join("\n"), in_list_view: 1, reqd: 1, columns: 2, read_only },
 						{ fieldtype: "Float", fieldname: "grams_collected", label: "Grams Collected", in_list_view: 1, reqd: 1, columns: 1, read_only },
 						{ fieldtype: "Select", fieldname: "quality_grade", label: "Quality Grade", options: "\nFull Melt\n4-Star\n3-Star\n2-Star\nFood Grade", in_list_view: 1, columns: 2, read_only },
 						{ fieldtype: "Link", fieldname: "collected_by", label: "Collected By", options: "Employee", in_list_view: 1, columns: 2, read_only },
 						{ fieldtype: "Data", fieldname: "notes", label: "Notes", in_list_view: 1, columns: 1, read_only },
 					],
 				},
-				{ fieldtype: "Float", fieldname: "total_quantity", label: "Total Quantity", read_only: 1 },
+				{ fieldtype: "Float", fieldname: "total_quantity", label: "Total Quantity", read_only: 1,
+					description: limit != null ? `Hash transferred to this press: ${limit} g. Rosin total cannot be more.` : "" },
 				read_only ? { fieldtype: "HTML", options: '<p class="text-muted small">This Job Card is submitted — micron data is read-only.</p>' } : null,
 				tiers.length ? { fieldtype: "HTML", fieldname: "tier_pictures", options: this._render_tier_pictures_table(tiers) } : null,
 			].filter(Boolean),
@@ -1712,6 +1715,16 @@ class ManufacturingRun {
 				const bad = rows.findIndex(r => !r.micron_size || !r.grams_collected);
 				if (bad !== -1) {
 					frappe.msgprint(`Row ${bad + 1}: Micron Size and Grams Collected are required.`);
+					return;
+				}
+				const wrong = rules.microns ? rows.findIndex(r => !sizes.includes(r.micron_size)) : -1;
+				if (wrong !== -1) {
+					frappe.msgprint(`Row ${wrong + 1}: this press only takes ${sizes.join(" and ")}.`);
+					return;
+				}
+				const total = rows.reduce((t, r) => t + flt(r.grams_collected), 0);
+				if (limit != null && total > limit + 0.0005) {
+					frappe.msgprint(`Rosin total ${flt(total, 3)} g is more than the ${limit} g of hash transferred to this press.`);
 					return;
 				}
 				try {
