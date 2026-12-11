@@ -48,8 +48,8 @@ doctype_js = {
     "Purchase Receipt": "public/js/purchase_receipt.js",
     "Purchase Invoice": "public/js/purchase_invoice.js",
     "Delivery Note": "public/js/delivery_note.js",
-    "Sales Invoice": "public/js/sales_invoice.js",
-    "Sales Order": ["public/js/sales_order.js", "public/js/credit_and_ar/sales_order_credit.js"],
+    "Sales Invoice": ["public/js/sales_invoice.js", "public/js/sales_team_button.js"],
+    "Sales Order": ["public/js/sales_order.js", "public/js/credit_and_ar/sales_order_credit.js", "public/js/sales_team_button.js"],
     "Payment Entry": [
         "public/js/credit_and_ar/payment_entry_credit.js",
         "public/js/cash_tracking_post.js",

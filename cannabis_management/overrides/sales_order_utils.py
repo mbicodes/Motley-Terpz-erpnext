@@ -147,6 +147,8 @@ def refill_sales_team(doc, method=None):
     """before_save on Sales Order / Sales Invoice: the Customer's Sales Team mapping wins."""
     if not doc.customer:
         return
+    if doc.get("custom_sales_team_locked"):
+        return  # edited by hand from the Sales Team button: keep it
     team = _customer_sales_team(doc.customer)
     if not team:
         return
@@ -157,3 +159,86 @@ def refill_sales_team(doc, method=None):
     for r in team:
         doc.append("sales_team", r)
     doc.calculate_contribution()  # validate already ran, so recompute allocated amounts
+
+
+SALES_TEAM_DOCTYPES = ("Sales Order", "Sales Invoice")
+
+
+def _commission_base(doc):
+    return flt(doc.get("amount_eligible_for_commission") or doc.get("base_net_total"))
+
+
+@frappe.whitelist()
+def get_sales_team(doctype, name):
+    if doctype not in SALES_TEAM_DOCTYPES:
+        frappe.throw(_("Not allowed."))
+    doc = frappe.get_doc(doctype, name)
+    doc.check_permission("read")
+    return {
+        "rows": [
+            {"sales_person": r.sales_person, "allocated_percentage": r.allocated_percentage,
+             "allocated_amount": r.allocated_amount, "commission_rate": r.commission_rate, "incentives": r.incentives}
+            for r in doc.get("sales_team") or []
+        ],
+        "base": _commission_base(doc),
+        "can_edit": doc.docstatus < 2 and frappe.has_permission(doctype, "write", doc=doc),
+        "docstatus": doc.docstatus,
+    }
+
+
+@frappe.whitelist(methods=["POST"])
+def update_sales_team(doctype, name, rows):
+    """Replace the Sales Team (Sales Contributions and Incentives) of a Sales Order / Sales Invoice,
+    also after submit. Writes the child rows directly so no other field of the document changes."""
+    if doctype not in SALES_TEAM_DOCTYPES:
+        frappe.throw(_("Not allowed."))
+    doc = frappe.get_doc(doctype, name)
+    if doc.docstatus == 2:
+        frappe.throw(_("A cancelled {0} cannot be changed.").format(doctype))
+    if not frappe.has_permission(doctype, "write", doc=doc):
+        frappe.throw(_("You are not allowed to change the Sales Team of {0}.").format(name), frappe.PermissionError)
+
+    rows = frappe.parse_json(rows) or []
+    clean, seen = [], set()
+    for i, r in enumerate(rows, 1):
+        sp = (r.get("sales_person") or "").strip()
+        pct = flt(r.get("allocated_percentage"))
+        if not sp and not pct:
+            continue
+        if not sp:
+            frappe.throw(_("Row {0}: select a Sales Person.").format(i))
+        if sp in seen:
+            frappe.throw(_("Row {0}: {1} is listed twice.").format(i, sp))
+        seen.add(sp)
+        info = frappe.db.get_value("Sales Person", sp, ["enabled", "is_group", "commission_rate"], as_dict=True)
+        if not info or not info.enabled or info.is_group:
+            frappe.throw(_("Row {0}: {1} is not an enabled Sales Person.").format(i, sp))
+        if pct <= 0:
+            frappe.throw(_("Row {0}: Contribution (%) must be more than zero.").format(i))
+        clean.append((sp, pct, info.commission_rate))
+    if clean and abs(sum(p for _sp, p, _c in clean) - 100) > 0.01:
+        frappe.throw(_("Total Contribution (%) must be 100. It is {0}.").format(sum(p for _sp, p, _c in clean)))
+
+    before = ", ".join(f"{r.sales_person} {flt(r.allocated_percentage):g}%" for r in doc.get("sales_team") or []) or "—"
+    base = _commission_base(doc)
+    frappe.db.delete("Sales Team", {"parenttype": doctype, "parent": name, "parentfield": "sales_team"})
+    for idx, (sp, pct, rate) in enumerate(clean, 1):
+        amount = flt(base * pct / 100.0, 2)
+        child = frappe.get_doc({
+            "doctype": "Sales Team",
+            "parenttype": doctype, "parent": name, "parentfield": "sales_team", "idx": idx,
+            "docstatus": doc.docstatus,
+            "sales_person": sp,
+            "contact_no": frappe.db.get_value("Sales Person", sp, "contact_no") if frappe.get_meta("Sales Person").has_field("contact_no") else None,
+            "allocated_percentage": pct,
+            "allocated_amount": amount,
+            "commission_rate": rate,
+            "incentives": flt(amount * flt(rate) / 100.0, 2),
+        })
+        child.db_insert()
+    if frappe.get_meta(doctype).has_field("custom_sales_team_locked"):
+        frappe.db.set_value(doctype, name, "custom_sales_team_locked", 1, update_modified=False)
+    after = ", ".join(f"{sp} {pct:g}%" for sp, pct, _c in clean) or "—"
+    doc.add_comment("Info", _("Sales Team changed from {0} to {1}.").format(before, after))
+    frappe.clear_document_cache(doctype, name)
+    return {"message": _("Sales Team updated: {0}").format(after)}
