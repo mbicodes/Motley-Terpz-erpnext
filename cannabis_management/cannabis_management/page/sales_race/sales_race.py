@@ -9,6 +9,11 @@ EMOJIS = ["🏎", "🚙", "🛻", "🚜", "🏍", "🛵", "🚐", "🦖", "🐢"
 DEFAULT_CONFIG = {"reps": []}
 UNASSIGNED = "No rep assigned"
 
+
+def _hidden(sp):
+    # Nikki is kept out of the race entirely: her reps row, her share of sales and of collections.
+    return "nikki" in (sp or "").lower()
+
 LINES = [
     {"key": "packaged_goods", "label": "Packaged Goods", "company": "Motley Terpz", "item_groups": ["Packaged goods"]},
     {"key": "rosin", "label": "Rosin", "company": "Motley Terpz", "item_groups": ["Rosins", "Rosin"]},
@@ -82,6 +87,7 @@ def get_config():
     config = _get_config()
     if not config["reps"]:
         config["reps"] = _seed_reps()
+    config["reps"] = [r for r in config["reps"] if not _hidden(r.get("sales_person"))]
     return {"config": config, "can_edit": _can_edit()}
 
 
@@ -150,6 +156,7 @@ def _shares(team):
     scale = 100 / total if total > 100 else 1
     out = [(t.sales_person, flt(t.allocated_percentage) * scale / 100) for t in team]
     rest = 1 - sum(s for _, s in out)
+    out = [(sp, s) for sp, s in out if not _hidden(sp)]
     if rest > 1e-9:
         out.append((None, rest))
     return out
