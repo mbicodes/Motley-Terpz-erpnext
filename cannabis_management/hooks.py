@@ -127,6 +127,9 @@ permission_query_conditions = {
     "Motley Cash Tracking":   "cannabis_management.cash_management.permissions.motley_cash_tracking_query",
     "TSBC Cash Tracking":     "cannabis_management.cash_management.permissions.tsbc_cash_tracking_query",
     "Safe Cash Tracking":     "cannabis_management.cash_management.permissions.safe_cash_tracking_query",
+    "Loan Tracking":          "cannabis_management.cash_management.permissions.loan_tracking_query",
+    "Loan Repayment":         "cannabis_management.cash_management.permissions.loan_repayment_query",
+    "Loan Expense":           "cannabis_management.cash_management.permissions.loan_expense_query",
     "Sales Pipeline Deal":    "cannabis_management.sales_ops.deal_query_conditions",
     "Sales Pipeline Account": "cannabis_management.sales_ops.account_query_conditions",
 }
@@ -139,6 +142,9 @@ has_permission = {
     "Motley Cash Tracking":   "cannabis_management.cash_management.permissions.motley_cash_tracking_has_permission",
     "TSBC Cash Tracking":     "cannabis_management.cash_management.permissions.tsbc_cash_tracking_has_permission",
     "Safe Cash Tracking":     "cannabis_management.cash_management.permissions.safe_cash_tracking_has_permission",
+    "Loan Tracking":          "cannabis_management.cash_management.permissions.loan_tracking_has_permission",
+    "Loan Repayment":         "cannabis_management.cash_management.permissions.loan_repayment_has_permission",
+    "Loan Expense":           "cannabis_management.cash_management.permissions.loan_expense_has_permission",
     "Sales Pipeline Deal":     "cannabis_management.sales_ops.deal_has_permission",
     "Sales Pipeline Account":  "cannabis_management.sales_ops.account_has_permission",
     "Sales Pipeline Settings": "cannabis_management.sales_ops.settings_has_permission",
@@ -241,6 +247,15 @@ doc_events = {
         "before_cancel": "cannabis_management.cash_management.utils.cash_utils.restrict_cancel",
     },
     "Safe Cash Tracking": {
+        "before_cancel": "cannabis_management.cash_management.utils.cash_utils.restrict_cancel",
+    },
+    "Loan Tracking": {
+        "before_cancel": "cannabis_management.cash_management.utils.cash_utils.restrict_cancel",
+    },
+    "Loan Repayment": {
+        "before_cancel": "cannabis_management.cash_management.utils.cash_utils.restrict_cancel",
+    },
+    "Loan Expense": {
         "before_cancel": "cannabis_management.cash_management.utils.cash_utils.restrict_cancel",
     },
     "Personal Cash Tracking": {

@@ -325,3 +325,40 @@ def docshare_validate(doc, method=None):
             indicator="orange",
             alert=True,
         )
+
+
+LOAN_TRACKER_ROLE = "Loan Tracker"
+
+
+def sees_all_loans(user=None):
+    """Loans are visible only to Administrator and users given the Loan Tracker role."""
+    user = user or frappe.session.user
+    return user == "Administrator" or LOAN_TRACKER_ROLE in frappe.get_roles(user)
+
+
+def can_create_loan(user=None):
+    return sees_all_loans(user)
+
+
+def loan_tracking_query(user):
+    return "" if sees_all_loans(user) else "1=0"
+
+
+def loan_tracking_has_permission(doc, ptype="read", user=None):
+    return sees_all_loans(user)
+
+
+def loan_repayment_query(user):
+    return "" if sees_all_loans(user) else "1=0"
+
+
+def loan_repayment_has_permission(doc, ptype="read", user=None):
+    return sees_all_loans(user)
+
+
+def loan_expense_query(user):
+    return "" if sees_all_loans(user) else "1=0"
+
+
+def loan_expense_has_permission(doc, ptype="read", user=None):
+    return sees_all_loans(user)

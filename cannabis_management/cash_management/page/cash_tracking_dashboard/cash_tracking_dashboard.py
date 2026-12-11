@@ -96,6 +96,7 @@ def get_persons():
             "allow_tsbc": True,
             "allow_safe": True,
             "reimbursement_queue": True,
+            **_loan_access(),
         }
 
     own = _own_person()
@@ -118,6 +119,7 @@ def get_persons():
         "allow_safe": _can_view_safe(visible) or _reimb_queue(),
         "can_create_safe": can_use_safe(),
         "reimbursement_queue": _reimb_queue(),
+        **_loan_access(),
     }
 
 
@@ -307,3 +309,119 @@ def set_processed(tracker, name, processed):
         "processed": processed,
         "processed_by": frappe.session.user if processed else None,
     }
+
+
+def _loan_access():
+    from cannabis_management.cash_management.permissions import can_create_loan, sees_all_loans
+
+    user = frappe.session.user
+    all_loans = sees_all_loans(user)
+    return {"allow_loans": all_loans, "all_loans": all_loans, "can_create_loan": can_create_loan(user)}
+
+
+@frappe.whitelist()
+def get_loans(status=None):
+    access = _loan_access()
+    if not access["allow_loans"]:
+        return {"loans": [], "pending": [], **access}
+    filters = {"docstatus": ["<", 2]}
+    if not access["all_loans"]:
+        filters["user"] = frappe.session.user
+    loans = frappe.get_all(
+        "Loan Tracking",
+        filters=filters,
+        fields=["name", "loan_type", "party_name", "cash_tracker_person", "business", "loan_date",
+                "principal_amount", "monthly_principal", "monthly_interest", "monthly_payment", "months_to_pay",
+                "interest_amount", "total_amount", "repaid_amount", "pending_amount",
+                "outstanding_amount", "status", "docstatus", "notes", "safe_entry", "repay_from", "repay_from_details",
+                "spent_amount", "available_amount"],
+        order_by="loan_date desc, creation desc",
+        ignore_permissions=True,
+    )
+    names = [l.name for l in loans]
+    reps = frappe.get_all(
+        "Loan Repayment",
+        filters={"loan": ["in", names or [""]]},
+        fields=["name", "loan", "request_date", "amount", "status", "docstatus", "requested_by", "owner",
+                "approved_by", "safe_entry", "notes", "rejection_reason", "repay_from", "repay_from_details"],
+        order_by="request_date desc, creation desc",
+        ignore_permissions=True,
+    )
+    from cannabis_management.cash_management.doctype.loan_repayment.loan_repayment import can_act
+
+    by_loan = {}
+    for r in reps:
+        r["requested_by_name"] = frappe.utils.get_fullname(r.requested_by or r.owner)
+        r["can_act"] = r.status == "Pending Approval" and r.docstatus == 0 and can_act(r)
+        by_loan.setdefault(r.loan, []).append(r)
+    exps = {}
+    for e in frappe.get_all(
+        "Loan Expense",
+        filters={"loan": ["in", names or [""]], "docstatus": ["<", 2]},
+        fields=["name", "loan", "expense_date", "amount", "description", "vendor", "category", "paid_from",
+                "paid_from_details", "safe_entry", "receipt", "docstatus"],
+        order_by="expense_date desc, creation desc",
+        ignore_permissions=True,
+    ):
+        exps.setdefault(e.loan, []).append(e)
+    for l in loans:
+        l["repayments"] = by_loan.get(l.name, [])
+        l["expenses"] = exps.get(l.name, [])
+    return {"loans": loans, "pending": get_pending_loan_repayments(), **access}
+
+
+@frappe.whitelist()
+def get_pending_loan_repayments():
+    from cannabis_management.cash_management.doctype.loan_repayment.loan_repayment import can_act
+    from cannabis_management.cash_management.permissions import sees_all_loans
+
+    if not sees_all_loans():
+        return []
+    rows = frappe.get_all(
+        "Loan Repayment",
+        filters={"status": "Pending Approval", "docstatus": 0},
+        fields=["name", "loan", "loan_type", "party_name", "business", "request_date as date", "amount",
+                "modified", "requested_by", "owner", "notes", "repay_from", "repay_from_details"],
+        order_by="request_date asc",
+        ignore_permissions=True,
+    )
+    today = frappe.utils.getdate()
+    for r in rows:
+        r["days_pending"] = (today - r.pop("modified").date()).days
+        r["can_act"] = can_act(frappe._dict(r))
+        r["requested_by_name"] = frappe.utils.get_fullname(r.requested_by or r.owner)
+        r.pop("owner")
+    return rows
+
+
+LOAN_INPUT_FIELDS = ("loan_type", "party_name", "cash_tracker_person", "loan_date", "business", "principal_amount",
+                     "monthly_principal", "monthly_interest", "repay_from", "repay_from_details", "through_safe",
+                     "notes")
+
+
+def _require_loans():
+    from cannabis_management.cash_management.permissions import sees_all_loans
+
+    if not sees_all_loans():
+        frappe.throw("Not permitted.", frappe.PermissionError)
+
+
+@frappe.whitelist(methods=["POST"])
+def create_loan(values, submit=0):
+    _require_loans()
+    values = frappe.parse_json(values) or {}
+    doc = frappe.get_doc({"doctype": "Loan Tracking", **{k: values.get(k) for k in LOAN_INPUT_FIELDS if k in values}})
+    doc.insert()
+    if frappe.utils.cint(submit):
+        doc.submit()
+    return {"name": doc.name, "status": frappe.db.get_value("Loan Tracking", doc.name, "status")}
+
+
+@frappe.whitelist(methods=["POST"])
+def submit_loan(name):
+    _require_loans()
+    doc = frappe.get_doc("Loan Tracking", name)
+    if doc.docstatus != 0:
+        frappe.throw("This loan is already submitted.")
+    doc.submit()
+    return {"name": doc.name, "status": frappe.db.get_value("Loan Tracking", doc.name, "status")}

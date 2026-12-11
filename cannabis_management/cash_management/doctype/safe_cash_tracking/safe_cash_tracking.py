@@ -26,6 +26,13 @@ class SafeCashTracking(Document):
                 )
             )
 
+        if (self.get("loan_entry") or self.get("loan_repayment") or self.get("loan_expense")) and not frappe.flags.get("from_loan_tracking"):
+            frappe.throw(
+                frappe._("This entry was created by {0}. Cancel that instead.").format(
+                    self.get("loan_expense") or self.get("loan_repayment") or self.get("loan_entry")
+                )
+            )
+
     def validate_safe_allowed(self):
         from cannabis_management.cash_management.permissions import (
             can_use_safe,

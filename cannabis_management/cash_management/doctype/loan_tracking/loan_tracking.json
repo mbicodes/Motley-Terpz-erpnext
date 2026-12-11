@@ -1,0 +1,323 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "format:LOAN-{YYYY}-{#####}",
+ "creation": "2026-12-10 12:00:00.000000",
+ "description": "",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "loan_type",
+  "party_name",
+  "cash_tracker_person",
+  "user",
+  "column_break_1",
+  "loan_date",
+  "business",
+  "loan_setup_section",
+  "principal_amount",
+  "monthly_principal",
+  "monthly_interest",
+  "column_break_setup",
+  "monthly_payment",
+  "months_to_pay",
+  "interest_amount",
+  "total_amount",
+  "safe_section",
+  "through_safe",
+  "safe_person",
+  "repay_from",
+  "repay_from_details",
+  "column_break_safe",
+  "safe_entry",
+  "balance_section",
+  "repaid_amount",
+  "pending_amount",
+  "spent_amount",
+  "available_amount",
+  "column_break_bal",
+  "outstanding_amount",
+  "status",
+  "notes_section",
+  "notes",
+  "receipt",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "loan_type",
+   "fieldtype": "Select",
+   "options": "\nLoan Taken\nLoan Given",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Loan Taken = someone lent money to the business. Loan Given = the business lent money to someone.",
+   "label": "Loan Type"
+  },
+  {
+   "fieldname": "party_name",
+   "fieldtype": "Data",
+   "label": "Lender / Borrower",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "cash_tracker_person",
+   "fieldtype": "Link",
+   "options": "Cash Tracker Person",
+   "label": "Cash Tracker Person",
+   "description": "Set this if the lender / borrower uses Cash Tracking, so they can see the loan and request repayment.",
+   "ignore_user_permissions": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1,
+   "fetch_from": "cash_tracker_person.user",
+   "ignore_user_permissions": 1,
+   "label": "User"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break",
+   "label": "Column Break 1"
+  },
+  {
+   "fieldname": "loan_date",
+   "fieldtype": "Date",
+   "reqd": 1,
+   "default": "Today",
+   "in_list_view": 1,
+   "label": "Loan Date"
+  },
+  {
+   "fieldname": "business",
+   "fieldtype": "Link",
+   "options": "Company",
+   "reqd": 1,
+   "in_standard_filter": 1,
+   "label": "Business"
+  },
+  {
+   "fieldname": "loan_setup_section",
+   "fieldtype": "Section Break",
+   "label": "Loan Setup"
+  },
+  {
+   "fieldname": "principal_amount",
+   "fieldtype": "Currency",
+   "label": "Loan Amount",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "monthly_principal",
+   "fieldtype": "Currency",
+   "label": "Monthly Principal",
+   "reqd": 1
+  },
+  {
+   "fieldname": "monthly_interest",
+   "fieldtype": "Currency",
+   "label": "Monthly Interest"
+  },
+  {
+   "fieldname": "column_break_setup",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "monthly_payment",
+   "fieldtype": "Currency",
+   "label": "Monthly Payment",
+   "read_only": 1,
+   "description": "Monthly Principal + Monthly Interest",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "months_to_pay",
+   "fieldtype": "Int",
+   "label": "Kitne months mein loan pay ho jayega",
+   "read_only": 1,
+   "description": "Loan Amount \u00f7 Monthly Principal (rounded up)"
+  },
+  {
+   "fieldname": "interest_amount",
+   "fieldtype": "Currency",
+   "label": "Total Interest",
+   "description": "Monthly Interest \u00d7 months",
+   "read_only": 1
+  },
+  {
+   "fieldname": "total_amount",
+   "fieldtype": "Currency",
+   "label": "Total Payable",
+   "read_only": 1,
+   "description": "Loan Amount + Total Interest"
+  },
+  {
+   "fieldname": "safe_section",
+   "fieldtype": "Section Break",
+   "label": "Cash & Repayment"
+  },
+  {
+   "fieldname": "through_safe",
+   "fieldtype": "Check",
+   "label": "Cash Through Safe",
+   "default": "1",
+   "description": "On submit, post the loan cash to the Safe: Loan Taken = Money In, Loan Given = Money Out."
+  },
+  {
+   "fieldname": "safe_person",
+   "fieldtype": "Link",
+   "options": "Cash Tracker Person",
+   "label": "Safe",
+   "depends_on": "eval:doc.through_safe",
+   "ignore_user_permissions": 1
+  },
+  {
+   "fieldname": "repay_from",
+   "fieldtype": "Select",
+   "options": "Safe\nBank\nMotley Cash\nTSBC Cash\nPersonal\nOther",
+   "default": "Safe",
+   "label": "Repay From / Receive Into",
+   "reqd": 1,
+   "description": "Loan Taken: where the repayments will be paid from. Loan Given: where the recovered money will come in. Only Safe posts a Safe entry."
+  },
+  {
+   "fieldname": "repay_from_details",
+   "fieldtype": "Data",
+   "label": "Repay From Details",
+   "description": "e.g. bank name / account, or person",
+   "depends_on": "eval:doc.repay_from && doc.repay_from!='Safe'"
+  },
+  {
+   "fieldname": "column_break_safe",
+   "fieldtype": "Column Break",
+   "label": "Column Break Safe"
+  },
+  {
+   "fieldname": "safe_entry",
+   "fieldtype": "Link",
+   "options": "Safe Cash Tracking",
+   "read_only": 1,
+   "no_copy": 1,
+   "label": "Safe Entry"
+  },
+  {
+   "fieldname": "balance_section",
+   "fieldtype": "Section Break",
+   "label": "Balance"
+  },
+  {
+   "fieldname": "repaid_amount",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "no_copy": 1,
+   "label": "Repaid / Recovered"
+  },
+  {
+   "fieldname": "pending_amount",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "no_copy": 1,
+   "label": "Requested (Pending Approval)"
+  },
+  {
+   "fieldname": "spent_amount",
+   "fieldtype": "Currency",
+   "label": "Spent from Loan",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "available_amount",
+   "fieldtype": "Currency",
+   "label": "Available to Spend",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_bal",
+   "fieldtype": "Column Break",
+   "label": "Column Break Bal"
+  },
+  {
+   "fieldname": "outstanding_amount",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1,
+   "label": "Outstanding Amount"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "options": "Draft\nOpen\nPartially Repaid\nRepaid\nCancelled",
+   "default": "Draft",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status"
+  },
+  {
+   "fieldname": "notes_section",
+   "fieldtype": "Section Break",
+   "label": "Notes"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "reqd": 1,
+   "label": "Notes"
+  },
+  {
+   "fieldname": "receipt",
+   "fieldtype": "Attach",
+   "label": "Receipt"
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "options": "Loan Tracking",
+   "read_only": 1,
+   "no_copy": 1,
+   "print_hide": 1,
+   "label": "Amended From"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-12-10 16:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cash Management",
+ "name": "Loan Tracking",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "print": 1,
+   "report": 1,
+   "export": 1,
+   "email": 1,
+   "share": 1,
+   "create": 1,
+   "write": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 1,
+   "delete": 1,
+   "role": "Loan Tracker"
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1,
+ "title_field": "party_name",
+ "show_title_field_in_link": 0
+}

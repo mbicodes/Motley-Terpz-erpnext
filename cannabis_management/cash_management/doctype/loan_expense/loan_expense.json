@@ -1,0 +1,174 @@
+{
+ "actions": [],
+ "autoname": "format:LEX-{YYYY}-{#####}",
+ "creation": "2026-12-10 16:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "description": "Something bought / paid for with money from a loan.",
+ "field_order": [
+  "loan",
+  "party_name",
+  "business",
+  "column_break_1",
+  "expense_date",
+  "amount",
+  "details_section",
+  "description",
+  "vendor",
+  "category",
+  "column_break_2",
+  "paid_from",
+  "paid_from_details",
+  "safe_person",
+  "safe_entry",
+  "receipt",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "loan",
+   "fieldtype": "Link",
+   "options": "Loan Tracking",
+   "label": "Loan",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "party_name",
+   "fieldtype": "Data",
+   "label": "Lender",
+   "read_only": 1,
+   "fetch_from": "loan.party_name"
+  },
+  {
+   "fieldname": "business",
+   "fieldtype": "Link",
+   "options": "Company",
+   "label": "Company",
+   "read_only": 1,
+   "fetch_from": "loan.business"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "expense_date",
+   "fieldtype": "Date",
+   "label": "Date",
+   "reqd": 1,
+   "default": "Today",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Amount",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "details_section",
+   "fieldtype": "Section Break",
+   "label": "What was bought"
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Item / Description",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "vendor",
+   "fieldtype": "Data",
+   "label": "Vendor / Paid To"
+  },
+  {
+   "fieldname": "category",
+   "fieldtype": "Select",
+   "options": "\nMotley - Hardware\nClient - Hardware\nClient Payment Towards Invoice\nFresh Frozen Procurement\nTolling Partner Payment\nMotley - Packaging\nLab Testing\nPayroll\nLab Consumables\nMarketing\nSeeds/Clones for Farm\nRent\nLab Setup\nLab Supplies\nCollecting OLD AR\nReimbursement\nLoan\nOther",
+   "label": "Category"
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "paid_from",
+   "fieldtype": "Select",
+   "options": "Safe\nBank\nMotley Cash\nTSBC Cash\nPersonal\nOther",
+   "label": "Paid From",
+   "reqd": 1,
+   "default": "Safe",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "paid_from_details",
+   "fieldtype": "Data",
+   "label": "Paid From Details",
+   "depends_on": "eval:doc.paid_from!='Safe'"
+  },
+  {
+   "fieldname": "safe_person",
+   "fieldtype": "Link",
+   "options": "Cash Tracker Person",
+   "label": "Safe",
+   "depends_on": "eval:doc.paid_from=='Safe'",
+   "ignore_user_permissions": 1
+  },
+  {
+   "fieldname": "safe_entry",
+   "fieldtype": "Link",
+   "options": "Safe Cash Tracking",
+   "label": "Safe Entry",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "receipt",
+   "fieldtype": "Attach",
+   "label": "Receipt"
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "options": "Loan Expense",
+   "label": "Amended From",
+   "read_only": 1,
+   "no_copy": 1,
+   "print_hide": 1
+  }
+ ],
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-12-10 16:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cash Management",
+ "name": "Loan Expense",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "print": 1,
+   "report": 1,
+   "export": 1,
+   "email": 1,
+   "share": 1,
+   "create": 1,
+   "write": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 1,
+   "delete": 1,
+   "role": "Loan Tracker"
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1,
+ "title_field": "description"
+}

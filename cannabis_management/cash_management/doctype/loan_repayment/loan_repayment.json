@@ -1,0 +1,229 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "format:LRP-{YYYY}-{#####}",
+ "creation": "2026-12-10 12:00:00.000000",
+ "description": "A request to repay (Loan Taken) or recover (Loan Given) part of a loan through the Safe. Approved from the Safe panel.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "loan",
+  "loan_type",
+  "party_name",
+  "business",
+  "loan_outstanding",
+  "column_break_1",
+  "request_date",
+  "amount",
+  "repay_from",
+  "repay_from_details",
+  "status",
+  "requested_by",
+  "notes",
+  "receipt",
+  "approval_section",
+  "safe_person",
+  "safe_entry",
+  "rejection_reason",
+  "column_break_ap",
+  "approved_by",
+  "approved_on",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "loan",
+   "fieldtype": "Link",
+   "options": "Loan Tracking",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "ignore_user_permissions": 1,
+   "label": "Loan"
+  },
+  {
+   "fieldname": "loan_type",
+   "fieldtype": "Data",
+   "read_only": 1,
+   "fetch_from": "loan.loan_type",
+   "in_list_view": 1,
+   "label": "Loan Type"
+  },
+  {
+   "fieldname": "party_name",
+   "fieldtype": "Data",
+   "label": "Lender / Borrower",
+   "read_only": 1,
+   "fetch_from": "loan.party_name",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "business",
+   "fieldtype": "Link",
+   "options": "Company",
+   "read_only": 1,
+   "fetch_from": "loan.business",
+   "label": "Business"
+  },
+  {
+   "fieldname": "loan_outstanding",
+   "fieldtype": "Currency",
+   "read_only": 1,
+   "fetch_from": "loan.outstanding_amount",
+   "label": "Loan Outstanding"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break",
+   "label": "Column Break 1"
+  },
+  {
+   "fieldname": "request_date",
+   "fieldtype": "Date",
+   "reqd": 1,
+   "default": "Today",
+   "label": "Request Date"
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "reqd": 1,
+   "in_list_view": 1,
+   "label": "Amount"
+  },
+  {
+   "fieldname": "repay_from",
+   "fieldtype": "Select",
+   "options": "Safe\nBank\nMotley Cash\nTSBC Cash\nPersonal\nOther",
+   "label": "Repay From / Receive Into",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "repay_from_details",
+   "fieldtype": "Data",
+   "label": "Repay From Details",
+   "depends_on": "eval:doc.repay_from && doc.repay_from!='Safe'"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "options": "Pending Approval\nApproved\nRejected\nCancelled",
+   "default": "Pending Approval",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status"
+  },
+  {
+   "fieldname": "requested_by",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1,
+   "no_copy": 1,
+   "ignore_user_permissions": 1,
+   "label": "Requested By"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
+  },
+  {
+   "fieldname": "receipt",
+   "fieldtype": "Attach",
+   "label": "Receipt"
+  },
+  {
+   "fieldname": "approval_section",
+   "fieldtype": "Section Break",
+   "label": "Approval"
+  },
+  {
+   "fieldname": "safe_person",
+   "fieldtype": "Link",
+   "options": "Cash Tracker Person",
+   "label": "Safe",
+   "ignore_user_permissions": 1,
+   "depends_on": "eval:doc.repay_from=='Safe'"
+  },
+  {
+   "fieldname": "safe_entry",
+   "fieldtype": "Link",
+   "options": "Safe Cash Tracking",
+   "read_only": 1,
+   "no_copy": 1,
+   "label": "Safe Entry"
+  },
+  {
+   "fieldname": "rejection_reason",
+   "fieldtype": "Small Text",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.rejection_reason",
+   "label": "Rejection Reason"
+  },
+  {
+   "fieldname": "column_break_ap",
+   "fieldtype": "Column Break",
+   "label": "Column Break Ap"
+  },
+  {
+   "fieldname": "approved_by",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1,
+   "no_copy": 1,
+   "ignore_user_permissions": 1,
+   "label": "Approved By"
+  },
+  {
+   "fieldname": "approved_on",
+   "fieldtype": "Datetime",
+   "read_only": 1,
+   "no_copy": 1,
+   "label": "Approved On"
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "options": "Loan Repayment",
+   "read_only": 1,
+   "no_copy": 1,
+   "print_hide": 1,
+   "label": "Amended From"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-12-10 15:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cash Management",
+ "name": "Loan Repayment",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "print": 1,
+   "report": 1,
+   "export": 1,
+   "email": 1,
+   "share": 1,
+   "create": 1,
+   "write": 1,
+   "submit": 1,
+   "cancel": 1,
+   "amend": 1,
+   "delete": 1,
+   "role": "Loan Tracker"
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1,
+ "title_field": "party_name",
+ "show_title_field_in_link": 0
+}
