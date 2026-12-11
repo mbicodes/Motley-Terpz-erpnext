@@ -13,89 +13,66 @@ def create_work_orders_from_mr(material_request):
     if mr.material_request_type != "Manufacture":
         frappe.throw(_("Material Request type must be Manufacture."))
 
-    boms = frappe.get_all(
-        "BOM",
-        filters={
-            "custom_material_request": mr.name,
-            "docstatus": 1,
-            "is_active": 1,
-        },
-        fields=["name", "item", "quantity", "uom"],
-        order_by="creation asc",
-    )
+    if not mr.get("custom_finished_goods"):
+        frappe.throw(_("Material Request has no Finished Goods rows."))
 
-    if not boms:
-        fg_items = [row.item for row in mr.custom_finished_goods if row.item]
-        if fg_items:
-            boms = frappe.get_all(
-                "BOM",
-                filters={
-                    "item": ["in", fg_items],
-                    "docstatus": 1,
-                    "is_active": 1,
-                },
-                fields=["name", "item", "quantity", "uom"],
-                order_by="creation asc",
-            )
+    from cannabis_management.doc_hooks.material_request import _create_boms_from_mr
 
-    if not boms:
-        from cannabis_management.doc_hooks.material_request import _create_boms_from_mr
-        _create_boms_from_mr(mr)
+    # one entry per Finished Goods row, each carrying that run's BOM
+    plan = _create_boms_from_mr(mr)
 
-        boms = frappe.get_all(
-            "BOM",
-            filters={
-                "custom_material_request": mr.name,
-                "docstatus": 1,
-                "is_active": 1,
-            },
-            fields=["name", "item", "quantity", "uom"],
-            order_by="creation asc",
-        )
-
-    if not boms:
+    if not any(e["bom"] for e in plan):
         frappe.throw(
             _("No active BOMs could be created or found for this Material Request.")
         )
 
-    existing_wo_boms = set(frappe.get_all(
+    existing_wos = frappe.get_all(
         "Work Order",
         filters={"material_request": mr.name, "docstatus": ["!=", 2]},
-        pluck="bom_no",
-    ))
-
-    fg_map = {}
-    for row in mr.custom_finished_goods:
-        fg_map[row.item] = {
-            "grams": flt(row.finished_qty_grams),
-            "pounds": flt(row.finished_qty_pounds),
-            "source_warehouse": row.get("source_warehouse"),
-            "wip_warehouse": row.get("wip_warehouse"),
-            "target_warehouse": row.get("target_warehouse"),
-        }
+        fields=["name", "bom_no", "production_item", "fg_warehouse"],
+        order_by="creation asc",
+    )
 
     default_fg_warehouse = frappe.db.get_single_value(
         "Manufacturing Settings", "default_fg_warehouse"
     ) or ""
 
-    n_ops = 1
-    if mr.custom_routing:
-        routing_doc = frappe.get_doc("Routing", mr.custom_routing)
-        n_ops = len(routing_doc.operations) or 1
-
     created = []
-    bom_index = 0
+    prev_target = None
 
-    for bom in boms:
-        if bom.name in existing_wo_boms:
+    for entry in plan:
+        row = entry["fg_row"]
+        step = entry["step"]
+        bom_name = entry["bom"]
+
+        if step == 0:
+            prev_target = None
+
+        if not bom_name:
             frappe.msgprint(
-                _("Work Order already exists for BOM {0} — skipping.").format(bom.name),
+                _("Finished Goods row {0}: no BOM yet — Work Order not created.").format(row.idx),
                 alert=True,
             )
+            prev_target = row.get("target_warehouse") or default_fg_warehouse
             continue
 
-        fg_info = fg_map.get(bom.item, {})
-        qty = fg_info.get("grams") or bom.quantity
+        match = next(
+            (w for w in existing_wos if w.bom_no == bom_name and w.production_item == row.item),
+            None,
+        )
+        if match:
+            existing_wos.remove(match)
+            frappe.msgprint(
+                _("Work Order {0} already exists for Finished Goods row {1} — skipping.").format(
+                    match.name, row.idx
+                ),
+                alert=True,
+            )
+            prev_target = match.fg_warehouse or row.get("target_warehouse") or default_fg_warehouse
+            continue
+
+        bom = frappe.db.get_value("BOM", bom_name, ["name", "item", "quantity", "uom"], as_dict=True)
+        qty = flt(row.finished_qty_grams) or bom.quantity
 
         wo = frappe.new_doc("Work Order")
         wo.production_item = bom.item
@@ -108,14 +85,15 @@ def create_work_orders_from_mr(material_request):
         wo.use_multi_level_bom = 0
         wo.skip_transfer = 0
 
-        if bom_index % n_ops == 0:
-            wo.source_warehouse = fg_info.get("source_warehouse") or mr.set_warehouse or ""
+        if step == 0:
+            wo.source_warehouse = row.get("source_warehouse") or mr.set_warehouse or ""
         else:
-            wo.source_warehouse = fg_info.get("source_warehouse") or default_fg_warehouse
-        wo.wip_warehouse = fg_info.get("wip_warehouse") or ""
-        wo.fg_warehouse = fg_info.get("target_warehouse") or ""
-
-        bom_index += 1
+            # later steps consume what the previous step produced
+            wo.source_warehouse = (
+                row.get("source_warehouse") or prev_target or default_fg_warehouse
+            )
+        wo.wip_warehouse = row.get("wip_warehouse") or ""
+        wo.fg_warehouse = row.get("target_warehouse") or ""
 
         bom_doc = frappe.get_doc("BOM", bom.name)
 
@@ -153,6 +131,7 @@ def create_work_orders_from_mr(material_request):
         wo.submit()
 
         created.append(wo.name)
+        prev_target = wo.fg_warehouse or default_fg_warehouse
 
         frappe.msgprint(
             _("Work Order <b>{0}</b> created for {1} ({2} {3})").format(

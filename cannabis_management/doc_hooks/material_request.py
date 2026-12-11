@@ -22,6 +22,11 @@ def on_submit(doc, method=None):
 
 
 def _create_boms_from_mr(doc):
+    """Resolve (or create) exactly one BOM per Finished Goods row.
+
+    Returns a list in FG-row order: {"fg_row", "rm_row", "step", "bom"}.
+    bom is None when the row is not ready (no item / yield) or its chain broke.
+    """
     if not doc.custom_routing:
         frappe.throw(_("Routing is required for Manufacture requests."))
 
@@ -43,6 +48,7 @@ def _create_boms_from_mr(doc):
         )
 
     fg_rows = list(doc.custom_finished_goods)
+    plan = []
 
     for rm_idx, rm_row in enumerate(doc.items):
         rm_item_code = rm_row.item_code
@@ -54,10 +60,16 @@ def _create_boms_from_mr(doc):
         input_uom = rm_uom
 
         for op_idx, fg_row in enumerate(fg_slice):
+            entry = {"fg_row": fg_row, "rm_row": rm_row, "step": op_idx, "bom": None}
+            plan.append(entry)
+
             fg_item = fg_row.item
             routing_op = routing_ops[op_idx]
             operation = routing_op.operation
             yield_pct = flt(fg_row.expected_yield_)
+
+            if not input_item:
+                continue
 
             if not fg_item or not yield_pct:
                 frappe.msgprint(
@@ -66,6 +78,11 @@ def _create_boms_from_mr(doc):
                     ),
                     alert=True,
                 )
+                if not fg_item:
+                    input_item = None
+                else:
+                    input_item = fg_item
+                    input_uom = frappe.db.get_value("Item", fg_item, "stock_uom") or "Gram"
                 continue
 
             fg_uom = frappe.db.get_value("Item", fg_item, "stock_uom") or "Gram"
@@ -79,14 +96,9 @@ def _create_boms_from_mr(doc):
             workstation_type = routing_op.workstation_type or ""
             workstation = getattr(routing_op, "workstation", "") or ""
 
-            existing_bom = _find_existing_bom(fg_item, input_item)
+            existing_bom = _find_existing_bom(fg_item, input_item, operation, bom_rm_qty, doc.name)
             if existing_bom:
-                frappe.msgprint(
-                    _("BOM <b>{0}</b> already exists for {1} ← {2} — reusing.").format(
-                        existing_bom, fg_item, input_item
-                    ),
-                    alert=True,
-                )
+                entry["bom"] = existing_bom
                 input_item = fg_item
                 input_uom = fg_uom
                 continue
@@ -118,6 +130,7 @@ def _create_boms_from_mr(doc):
             bom.flags.ignore_permissions = True
             bom.insert()
             bom.submit()
+            entry["bom"] = bom.name
 
             frappe.msgprint(
                 _("BOM <b>{0}</b>: {1} → {2} ({3})").format(
@@ -129,17 +142,26 @@ def _create_boms_from_mr(doc):
             input_item = fg_item
             input_uom = fg_uom
 
+    return plan
 
-def _find_existing_bom(fg_item, rm_item):
-    result = frappe.db.sql("""
+
+def _find_existing_bom(fg_item, rm_item, operation, rm_qty, material_request=None):
+    """Every run gets its own BOM. Only a BOM already created for THIS Material
+    Request (same output, input, yield qty and operation) is reused, so submit
+    followed by Release does not create it twice."""
+    if not material_request:
+        return None
+    rows = frappe.db.sql("""
         SELECT b.name
         FROM `tabBOM` b
-        INNER JOIN `tabBOM Item` bi ON bi.parent = b.name
-        WHERE b.item       = %s
-          AND bi.item_code = %s
-          AND b.docstatus  = 1
-          AND b.is_active  = 1
-        ORDER BY b.modified DESC
+        WHERE b.item = %(fg)s AND b.docstatus = 1 AND b.is_active = 1
+          AND b.custom_material_request = %(mr)s
+          AND EXISTS (SELECT 1 FROM `tabBOM Item` bi WHERE bi.parent = b.name
+                      AND bi.item_code = %(rm)s
+                      AND ABS(bi.qty - %(qty)s) <= GREATEST(ABS(%(qty)s) * 0.000001, 0.0000001))
+          AND EXISTS (SELECT 1 FROM `tabBOM Operation` bo WHERE bo.parent = b.name
+                      AND bo.operation = %(op)s)
+        ORDER BY b.creation DESC
         LIMIT 1
-    """, (fg_item, rm_item))
-    return result[0][0] if result else None
+    """, {"fg": fg_item, "rm": rm_item, "qty": flt(rm_qty), "op": operation, "mr": material_request})
+    return rows[0][0] if rows else None
