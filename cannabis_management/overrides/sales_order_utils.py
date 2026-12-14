@@ -219,6 +219,10 @@ def update_sales_team(doctype, name, rows):
     if clean and abs(sum(p for _sp, p, _c in clean) - 100) > 0.01:
         frappe.throw(_("Total Contribution (%) must be 100. It is {0}.").format(sum(p for _sp, p, _c in clean)))
 
+    commission = doctype == "Sales Invoice" and doc.docstatus == 1
+    if commission:
+        from cannabis_management.cannabis_management.page.commission_dashboard import commission_dashboard as _cd
+        _cd.before_sales_team_change(name, [(sp, pct) for sp, pct, _c in clean])
     before = ", ".join(f"{r.sales_person} {flt(r.allocated_percentage):g}%" for r in doc.get("sales_team") or []) or "—"
     base = _commission_base(doc)
     frappe.db.delete("Sales Team", {"parenttype": doctype, "parent": name, "parentfield": "sales_team"})
@@ -241,4 +245,6 @@ def update_sales_team(doctype, name, rows):
     after = ", ".join(f"{sp} {pct:g}%" for sp, pct, _c in clean) or "—"
     doc.add_comment("Info", _("Sales Team changed from {0} to {1}.").format(before, after))
     frappe.clear_document_cache(doctype, name)
+    if commission:
+        _cd.after_sales_team_change(name)
     return {"message": _("Sales Team updated: {0}").format(after)}

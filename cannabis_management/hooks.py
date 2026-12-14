@@ -84,6 +84,7 @@ boot_session = [
 before_migrate = ["cannabis_management.compat.install_frappe_shims"]
 
 after_migrate = [
+    "cannabis_management.cannabis_management.page.commission_dashboard.commission_dashboard.install",
     "cannabis_management.crm_bridge.install",
     "cannabis_management.workspace_cleanup.remove_unwanted_workspaces",
     "cannabis_management.workspace_cleanup.ensure_ar_weekly_review_stub",
@@ -130,11 +131,13 @@ permission_query_conditions = {
     "Loan Tracking":          "cannabis_management.cash_management.permissions.loan_tracking_query",
     "Loan Repayment":         "cannabis_management.cash_management.permissions.loan_repayment_query",
     "Loan Expense":           "cannabis_management.cash_management.permissions.loan_expense_query",
+    "Sales Commission Entry": "cannabis_management.cannabis_management.page.commission_dashboard.commission_dashboard.entry_query_conditions",
     "Sales Pipeline Deal":    "cannabis_management.sales_ops.deal_query_conditions",
     "Sales Pipeline Account": "cannabis_management.sales_ops.account_query_conditions",
 }
 
 has_permission = {
+    "Sales Commission Entry": "cannabis_management.cannabis_management.page.commission_dashboard.commission_dashboard.entry_has_permission",
     "Cash Tracker Person": "cannabis_management.cash_management.permissions.cash_tracker_person_has_permission",
     "Customer":      "cannabis_management.permissions.customer_has_permission",
     "Sales Invoice": "cannabis_management.permissions.sales_invoice_has_permission",
@@ -288,11 +291,14 @@ doc_events = {
             "cannabis_management.credit_and_ar.hold_engine.on_sales_invoice_submit",
             "cannabis_management.credit_and_ar.sales_invoice_hooks.on_submit",
             "cannabis_management.credit_and_ar.collections_engine.realtime_on_change",
+            "cannabis_management.cannabis_management.page.commission_dashboard.commission_dashboard.on_invoice_submit",
         ],
         "on_cancel": [
             "cannabis_management.credit_and_ar.sales_invoice_hooks.on_cancel",
             "cannabis_management.credit_and_ar.collections_engine.realtime_on_change",
+            "cannabis_management.cannabis_management.page.commission_dashboard.commission_dashboard.on_invoice_cancel",
         ],
+        "on_update_after_submit": "cannabis_management.cannabis_management.page.commission_dashboard.commission_dashboard.on_invoice_update_after_submit",
     },
     "Quotation": {
         "validate": [
