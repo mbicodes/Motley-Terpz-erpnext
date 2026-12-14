@@ -301,6 +301,9 @@ doc_events = {
         ],
         "on_update_after_submit": "cannabis_management.cannabis_management.page.commission_dashboard.commission_dashboard.on_invoice_update_after_submit",
     },
+    "Item Group": {
+        "after_insert": "cannabis_management.doc_hooks.item_group_accounts.after_insert",
+    },
     "Quotation": {
         "validate": [
             "cannabis_management.overrides.quotation_approval.validate",
