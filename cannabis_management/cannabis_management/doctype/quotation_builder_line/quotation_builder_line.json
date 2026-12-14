@@ -1,0 +1,263 @@
+{
+ "actions": [],
+ "creation": "2026-12-14 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "sku_label",
+  "material",
+  "product_type",
+  "item",
+  "qty",
+  "fill_grams",
+  "hardware_cost",
+  "packaging_cost",
+  "hardware_entered",
+  "packaging_entered",
+  "extra_touches",
+  "coa_cost",
+  "loss_pct",
+  "margin_pct",
+  "other_cost",
+  "calc_section",
+  "gross_grams",
+  "eligible_grams",
+  "base_cost_per_gram",
+  "discount_per_gram",
+  "material_unit",
+  "labor_unit",
+  "coa_unit",
+  "other_unit",
+  "unit_cost",
+  "unit_price",
+  "line_total",
+  "line_cost",
+  "line_profit",
+  "line_margin",
+  "line_status"
+ ],
+ "fields": [
+  {
+   "fieldname": "sku_label",
+   "fieldtype": "Data",
+   "label": "SKU",
+   "in_list_view": 1,
+   "columns": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "material",
+   "fieldtype": "Data",
+   "label": "Material / Tier",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "product_type",
+   "fieldtype": "Data",
+   "label": "Product Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "item",
+   "fieldtype": "Link",
+   "label": "Quotation Item",
+   "options": "Item",
+   "read_only": 1
+  },
+  {
+   "fieldname": "qty",
+   "fieldtype": "Int",
+   "label": "Units",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "fill_grams",
+   "fieldtype": "Float",
+   "label": "Fill (g)",
+   "default": "1",
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "hardware_cost",
+   "fieldtype": "Currency",
+   "label": "Hardware / Jar per Unit",
+   "precision": "4"
+  },
+  {
+   "fieldname": "packaging_cost",
+   "fieldtype": "Currency",
+   "label": "Packaging per Unit",
+   "precision": "4"
+  },
+  {
+   "fieldname": "hardware_entered",
+   "fieldtype": "Check",
+   "label": "Hardware Entered",
+   "hidden": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "packaging_entered",
+   "fieldtype": "Check",
+   "label": "Packaging Entered",
+   "hidden": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "extra_touches",
+   "fieldtype": "Int",
+   "label": "Extra Touches",
+   "default": "0"
+  },
+  {
+   "fieldname": "coa_cost",
+   "fieldtype": "Currency",
+   "label": "COA Cost (SKU)"
+  },
+  {
+   "fieldname": "loss_pct",
+   "fieldtype": "Percent",
+   "label": "Material Loss %"
+  },
+  {
+   "fieldname": "margin_pct",
+   "fieldtype": "Percent",
+   "label": "Target Margin %"
+  },
+  {
+   "fieldname": "other_cost",
+   "fieldtype": "Currency",
+   "label": "Other Cost per Unit",
+   "precision": "4"
+  },
+  {
+   "fieldname": "calc_section",
+   "fieldtype": "Section Break",
+   "label": "Calculated"
+  },
+  {
+   "fieldname": "gross_grams",
+   "fieldtype": "Float",
+   "label": "Gross Raw Grams",
+   "read_only": 1
+  },
+  {
+   "fieldname": "eligible_grams",
+   "fieldtype": "Float",
+   "label": "Eligible Raw Grams",
+   "read_only": 1
+  },
+  {
+   "fieldname": "base_cost_per_gram",
+   "fieldtype": "Currency",
+   "label": "Base Cost / g",
+   "read_only": 1,
+   "precision": "4"
+  },
+  {
+   "fieldname": "discount_per_gram",
+   "fieldtype": "Currency",
+   "label": "Discount / g",
+   "read_only": 1,
+   "precision": "4"
+  },
+  {
+   "fieldname": "material_unit",
+   "fieldtype": "Currency",
+   "label": "Material / Unit",
+   "read_only": 1,
+   "precision": "4"
+  },
+  {
+   "fieldname": "labor_unit",
+   "fieldtype": "Currency",
+   "label": "Labor / Unit",
+   "read_only": 1,
+   "precision": "4"
+  },
+  {
+   "fieldname": "coa_unit",
+   "fieldtype": "Currency",
+   "label": "COA / Unit",
+   "read_only": 1,
+   "precision": "4"
+  },
+  {
+   "fieldname": "other_unit",
+   "fieldtype": "Currency",
+   "label": "Overhead + Freight / Unit",
+   "read_only": 1,
+   "precision": "4"
+  },
+  {
+   "fieldname": "unit_cost",
+   "fieldtype": "Currency",
+   "label": "Total Cost / Unit",
+   "read_only": 1,
+   "precision": "4"
+  },
+  {
+   "fieldname": "unit_price",
+   "fieldtype": "Currency",
+   "label": "Price / Unit",
+   "in_list_view": 1,
+   "columns": 1,
+   "read_only": 1,
+   "precision": "2"
+  },
+  {
+   "fieldname": "line_total",
+   "fieldtype": "Currency",
+   "label": "Line Total",
+   "in_list_view": 1,
+   "columns": 1,
+   "read_only": 1,
+   "precision": "2"
+  },
+  {
+   "fieldname": "line_cost",
+   "fieldtype": "Currency",
+   "label": "Line Cost",
+   "read_only": 1,
+   "precision": "4"
+  },
+  {
+   "fieldname": "line_profit",
+   "fieldtype": "Currency",
+   "label": "Line Profit",
+   "read_only": 1,
+   "precision": "4"
+  },
+  {
+   "fieldname": "line_margin",
+   "fieldtype": "Percent",
+   "label": "Line Margin %",
+   "read_only": 1
+  },
+  {
+   "fieldname": "line_status",
+   "fieldtype": "Data",
+   "label": "Line Status",
+   "in_list_view": 1,
+   "columns": 2,
+   "read_only": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-14 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cannabis Management",
+ "name": "Quotation Builder Line",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "istable": 1,
+ "editable_grid": 1
+}

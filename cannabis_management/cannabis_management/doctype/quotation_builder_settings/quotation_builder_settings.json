@@ -1,0 +1,226 @@
+{
+ "actions": [],
+ "creation": "2026-12-14 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "costs_section",
+  "company",
+  "default_coa_cost",
+  "bucket_fill_cap_cost",
+  "vape_fill_cap_cost",
+  "labor_per_touch",
+  "min_touches",
+  "col_1",
+  "bucket_margin",
+  "vape_margin",
+  "default_loss",
+  "overhead_per_unit",
+  "discount_section",
+  "discount_enabled",
+  "discount_threshold_g",
+  "discount_comparison",
+  "col_2",
+  "discount_per_gram",
+  "discount_scope",
+  "quote_section",
+  "default_terms",
+  "validity_days",
+  "footer_note",
+  "col_3",
+  "approver_role",
+  "print_format",
+  "materials_section",
+  "materials"
+ ],
+ "fields": [
+  {
+   "fieldname": "costs_section",
+   "fieldtype": "Section Break",
+   "label": "Costs"
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company",
+   "default": "Master Touch Manufacturing"
+  },
+  {
+   "fieldname": "default_coa_cost",
+   "fieldtype": "Currency",
+   "label": "Default COA Cost per SKU",
+   "default": "400"
+  },
+  {
+   "fieldname": "bucket_fill_cap_cost",
+   "fieldtype": "Currency",
+   "label": "Bucket Fill / Cap Cost",
+   "default": "1.05"
+  },
+  {
+   "fieldname": "vape_fill_cap_cost",
+   "fieldtype": "Currency",
+   "label": "Vape Fill / Cap Cost",
+   "default": "0.92"
+  },
+  {
+   "fieldname": "labor_per_touch",
+   "fieldtype": "Currency",
+   "label": "Labor per Extra Touch",
+   "default": "0.10"
+  },
+  {
+   "fieldname": "min_touches",
+   "fieldtype": "Int",
+   "label": "Minimum Sticker Touches",
+   "default": "2"
+  },
+  {
+   "fieldname": "col_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "bucket_margin",
+   "fieldtype": "Percent",
+   "label": "Bucket Target Margin",
+   "default": "42"
+  },
+  {
+   "fieldname": "vape_margin",
+   "fieldtype": "Percent",
+   "label": "Vape Target Margin",
+   "default": "30"
+  },
+  {
+   "fieldname": "default_loss",
+   "fieldtype": "Percent",
+   "label": "Default Material Loss",
+   "default": "0"
+  },
+  {
+   "fieldname": "overhead_per_unit",
+   "fieldtype": "Currency",
+   "label": "Overhead per Unit",
+   "default": "0"
+  },
+  {
+   "fieldname": "discount_section",
+   "fieldtype": "Section Break",
+   "label": "Volume Discount"
+  },
+  {
+   "fieldname": "discount_enabled",
+   "fieldtype": "Check",
+   "label": "Discount Enabled",
+   "default": "0"
+  },
+  {
+   "fieldname": "discount_threshold_g",
+   "fieldtype": "Float",
+   "label": "Discount Threshold (g)",
+   "default": "1000"
+  },
+  {
+   "fieldname": "discount_comparison",
+   "fieldtype": "Select",
+   "label": "Threshold Comparison",
+   "options": ">\n>=",
+   "default": ">"
+  },
+  {
+   "fieldname": "col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "discount_per_gram",
+   "fieldtype": "Currency",
+   "label": "Discount per Eligible Gram",
+   "default": "0"
+  },
+  {
+   "fieldname": "discount_scope",
+   "fieldtype": "Select",
+   "label": "Discount Scope",
+   "options": "Per Line\nPer Material\nWhole Quote",
+   "default": "Per Material"
+  },
+  {
+   "fieldname": "quote_section",
+   "fieldtype": "Section Break",
+   "label": "Quote Defaults"
+  },
+  {
+   "fieldname": "default_terms",
+   "fieldtype": "Small Text",
+   "label": "Default Terms",
+   "default": "Deposit Due on Acceptance"
+  },
+  {
+   "fieldname": "validity_days",
+   "fieldtype": "Int",
+   "label": "Default Validity (Days)",
+   "default": "30"
+  },
+  {
+   "fieldname": "footer_note",
+   "fieldtype": "Small Text",
+   "label": "Quote Footer Note",
+   "default": "After approval, select your strains at the lab or during a sample visit."
+  },
+  {
+   "fieldname": "col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "approver_role",
+   "fieldtype": "Link",
+   "label": "Approver Role",
+   "options": "Role",
+   "default": "Sales Manager"
+  },
+  {
+   "fieldname": "print_format",
+   "fieldtype": "Link",
+   "label": "Quotation Print Format",
+   "options": "Print Format",
+   "default": "White Label Quote"
+  },
+  {
+   "fieldname": "materials_section",
+   "fieldtype": "Section Break",
+   "label": "Materials"
+  },
+  {
+   "fieldname": "materials",
+   "fieldtype": "Table",
+   "label": "Materials",
+   "options": "Quotation Builder Material"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-14 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cannabis Management",
+ "name": "Quotation Builder Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "issingle": 1,
+ "track_changes": 1
+}

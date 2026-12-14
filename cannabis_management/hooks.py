@@ -85,6 +85,7 @@ before_migrate = ["cannabis_management.compat.install_frappe_shims"]
 
 after_migrate = [
     "cannabis_management.cannabis_management.page.commission_dashboard.commission_dashboard.install",
+    "cannabis_management.api.quotation_builder.install",
     "cannabis_management.crm_bridge.install",
     "cannabis_management.workspace_cleanup.remove_unwanted_workspaces",
     "cannabis_management.workspace_cleanup.ensure_ar_weekly_review_stub",
