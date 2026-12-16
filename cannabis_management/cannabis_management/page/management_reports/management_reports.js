@@ -45,7 +45,8 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
     var hashRep = (frappe.get_route()[1] || '').toUpperCase();
     var rep0 = hashRep === 'TSBC' ? 'TSBC' : 'MTM';
     addFilter({ fieldname: 'report', label: 'Company', fieldtype: 'Select', options: ['MTM', 'TSBC'], default: rep0, change: function () {
-        f.from_month.set_value(defFrom(f.report.get_value()));
+        if (state.data && state.data.report === rep()) return;
+        f.from_month.set_value(defFrom(rep()));
         f.cost_center.set_value('');
         state.tab = 'pl';
         drawTabs();
@@ -64,10 +65,13 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
     addFilter({ fieldname: 'show_zero', label: 'Show zero rows', fieldtype: 'Check', default: 1, change: render });
     addFilter({ fieldname: 'auto', label: 'Auto-refresh', fieldtype: 'Check', default: 1 });
 
-    function company() { return f.report.get_value() === 'TSBC' ? 'TSBC Ranch' : 'Master Touch Manufacturing'; }
+    // set_value is async: until it settles get_value() is empty, so fall back to the defaults
+    function rep() { return f.report.get_value() || rep0; }
+    function company() { return rep() === 'TSBC' ? 'TSBC Ranch' : 'Master Touch Manufacturing'; }
     function args() {
         return {
-            report: f.report.get_value(), from_month: f.from_month.get_value(), to_month: f.to_month.get_value(),
+            report: rep(), from_month: f.from_month.get_value() || defFrom(rep()),
+            to_month: f.to_month.get_value() || lastMonth.format('YYYY-MM-DD'),
             exclude_ic: f.exclude_ic.get_value() ? 1 : 0, compare: f.compare.get_value() ? 1 : 0,
             cost_center: f.cost_center.get_value() || '', customer: f.customer.get_value() || '',
             customer_group: f.customer_group.get_value() || '', item_group: f.item_group.get_value() || '',
@@ -86,7 +90,7 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
 
     // ------------------------------------------------------------ tabs
     function drawTabs() {
-        var t = TABS[f.report.get_value()];
+        var t = TABS[rep()];
         if (!t.some(function (x) { return x[0] === state.tab; })) state.tab = 'pl';
         $root.find('.mr-tabs').html(t.map(function (x) {
             return '<button data-tab="' + x[0] + '" class="' + (x[0] === state.tab ? 'active' : '') + '">' + esc(x[1]) + '</button>';
@@ -143,7 +147,7 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
 
     function render() {
         if (!state.data) return;
-        if (state.data.report !== f.report.get_value()) return;
+        if (state.data.report !== rep()) return;
         var fn = { pl: renderPL, notes: renderNotes, dash: renderDash, analysis: renderAnalysis, costing: renderCosting,
             vc: state.data.report === 'MTM' ? renderVcMtm : renderVcTsbc, sp: renderSP, hpl: renderHPL }[state.tab];
         fn();
@@ -649,14 +653,14 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
 
     // ------------------------------------------------------------ dialogs
     function showAudit() {
-        frappe.call({ method: API + 'get_audit', args: { report: f.report.get_value() } }).then(function (r) {
+        frappe.call({ method: API + 'get_audit', args: { report: rep() } }).then(function (r) {
             var rows = r.message || [];
             var html = rows.length ? '<table class="table table-sm mr-audit"><thead><tr><th>When</th><th>User</th><th>Row</th><th>Field</th><th>Old</th><th>New</th></tr></thead><tbody>' +
                 rows.map(function (x) {
                     return '<tr><td>' + esc(frappe.datetime.str_to_user(x.when)) + '</td><td>' + esc(x.user) + '</td><td>' + esc(x.row) + ' <span class="text-muted">(' +
                         esc(x.section) + ')</span></td><td>' + esc(x.field) + '</td><td>' + esc(x.old) + '</td><td>' + esc(x.new) + '</td></tr>';
                 }).join('') + '</tbody></table>' : '<p class="text-muted">No edits yet. The figures are as loaded from the workbook.</p>';
-            var dlg = new frappe.ui.Dialog({ title: __('Variable Cost change log – {0}', [f.report.get_value()]), size: 'extra-large',
+            var dlg = new frappe.ui.Dialog({ title: __('Variable Cost change log – {0}', [rep()]), size: 'extra-large',
                 fields: [{ fieldtype: 'HTML', fieldname: 'h', options: html }] });
             dlg.show();
         });
