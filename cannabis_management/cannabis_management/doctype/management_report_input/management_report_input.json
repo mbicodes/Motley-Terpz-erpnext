@@ -1,0 +1,170 @@
+{
+ "doctype": "DocType",
+ "name": "Management Report Input",
+ "module": "Cannabis Management",
+ "custom": 0,
+ "istable": 0,
+ "autoname": "hash",
+ "track_changes": 1,
+ "engine": "InnoDB",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "title_field": "label",
+ "creation": "2026-12-16 18:00:00.000000",
+ "modified": "2026-12-16 18:00:00.000000",
+ "modified_by": "Administrator",
+ "owner": "Administrator",
+ "description": "Typed figures of the MTM / TSBC management workbooks (Variable Cost). Edit them from /app/management-reports; every edit is kept in the version log.",
+ "field_order": [
+  "report",
+  "section",
+  "sort_order",
+  "label",
+  "unit",
+  "ref",
+  "column_break_v",
+  "v1",
+  "v2",
+  "v3",
+  "v4",
+  "v5",
+  "v6",
+  "section_break_d",
+  "date_from",
+  "date_to",
+  "notes"
+ ],
+ "fields": [
+  {
+   "fieldname": "report",
+   "label": "Report",
+   "fieldtype": "Select",
+   "options": "MTM\nTSBC",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "section",
+   "label": "Section",
+   "fieldtype": "Data",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "MTM: sku, process, chain, qty. TSBC: harvest, harvest_cost."
+  },
+  {
+   "fieldname": "sort_order",
+   "label": "Sort Order",
+   "fieldtype": "Int"
+  },
+  {
+   "fieldname": "label",
+   "label": "Label",
+   "fieldtype": "Data",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "unit",
+   "label": "Unit / Input",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "ref",
+   "label": "Reference",
+   "fieldtype": "Data"
+  },
+  {
+   "fieldname": "column_break_v",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "v1",
+   "label": "Value 1",
+   "fieldtype": "Float",
+   "precision": "9"
+  },
+  {
+   "fieldname": "v2",
+   "label": "Value 2",
+   "fieldtype": "Float",
+   "precision": "9"
+  },
+  {
+   "fieldname": "v3",
+   "label": "Value 3",
+   "fieldtype": "Float",
+   "precision": "9"
+  },
+  {
+   "fieldname": "v4",
+   "label": "Value 4",
+   "fieldtype": "Float",
+   "precision": "9"
+  },
+  {
+   "fieldname": "v5",
+   "label": "Value 5",
+   "fieldtype": "Float",
+   "precision": "9"
+  },
+  {
+   "fieldname": "v6",
+   "label": "Value 6",
+   "fieldtype": "Float",
+   "precision": "9"
+  },
+  {
+   "fieldname": "section_break_d",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "date_from",
+   "label": "From Date",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "date_to",
+   "label": "To Date",
+   "fieldtype": "Date"
+  },
+  {
+   "fieldname": "notes",
+   "label": "Notes",
+   "fieldtype": "Small Text"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Accounts User",
+   "read": 1,
+   "write": 0,
+   "create": 0,
+   "delete": 0,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  }
+ ],
+ "states": []
+}

@@ -1,0 +1,704 @@
+frappe.pages['management-reports'].on_page_load = function (wrapper) {
+    var page = frappe.ui.make_app_page({ parent: wrapper, title: 'MTM & TSBC Management Reports', single_column: true });
+    wrapper.page = page;
+    var API = 'cannabis_management.api.management_reports.';
+    var TABS = {
+        MTM: [['pl', 'P&L MTM'], ['notes', 'Notes'], ['dash', 'Dashboard'], ['analysis', 'Analysis'],
+            ['costing', 'Costing & Break-even'], ['vc', 'Variable Cost']],
+        TSBC: [['pl', 'P&L TSBC'], ['notes', 'Notes'], ['dash', 'Dashboard'], ['analysis', 'Analysis'],
+            ['sp', 'SP & Cost Analysis'], ['hpl', 'TSBC Profit & Loss'], ['vc', 'Variable Cost']],
+    };
+    var state = { tab: 'pl', data: null, seq: 0, sub: 'month' };
+
+    page.main.html(
+        '<div class="mr-root">' +
+        '<div class="mr-sub">Live from the ERP: P&L from the General Ledger, Amount Paid from submitted Sales Invoices. ' +
+        'Variable Cost figures are typed inputs (editable, every change logged).</div>' +
+        '<div class="mr-filters"></div><div class="mr-status"></div><div class="mr-tabs"></div><div class="mr-body"></div></div>');
+    var $root = page.main.find('.mr-root'), $body = $root.find('.mr-body');
+
+    // ------------------------------------------------------------ formatting
+    function esc(s) { return frappe.utils.escape_html(s == null ? '' : String(s)); }
+    function num(n, dp) {
+        if (n == null || n === '') return '–';
+        n = Number(n) || 0;
+        dp = dp || 0;
+        if (Math.abs(n) < (dp ? Math.pow(10, -dp) / 2 : 0.5)) return '–';
+        var s = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp });
+        return n < 0 ? '(' + s + ')' : s;
+    }
+    function pct(n) { return n == null ? '–' : (Number(n) * 100).toFixed(1) + '%'; }
+    function sum(a) { return (a || []).reduce(function (x, y) { return x + (Number(y) || 0); }, 0); }
+    function zero(v) { return !(v || []).some(function (x) { return Math.abs(Number(x) || 0) > 0.005; }); }
+
+    // ------------------------------------------------------------ filters
+    var today = frappe.datetime.str_to_obj(frappe.datetime.get_today());
+    var lastMonth = moment(today).subtract(1, 'month').startOf('month');
+    var f = {};
+    function addFilter(df) {
+        var $f = $('<div class="mr-filter"></div>').appendTo($root.find('.mr-filters'));
+        if (df.fieldtype === 'Check') $f.addClass('mr-check');
+        f[df.fieldname] = frappe.ui.form.make_control({ parent: $f, df: df, render_input: true });
+        if (df.default != null) f[df.fieldname].set_value(df.default);
+    }
+    function defFrom(rep) { return moment(lastMonth).month(rep === 'MTM' ? 5 : 0).format('YYYY-MM-DD'); }
+    var hashRep = (frappe.get_route()[1] || '').toUpperCase();
+    var rep0 = hashRep === 'TSBC' ? 'TSBC' : 'MTM';
+    addFilter({ fieldname: 'report', label: 'Company', fieldtype: 'Select', options: ['MTM', 'TSBC'], default: rep0, change: function () {
+        f.from_month.set_value(defFrom(f.report.get_value()));
+        f.cost_center.set_value('');
+        state.tab = 'pl';
+        drawTabs();
+        load();
+    } });
+    addFilter({ fieldname: 'from_month', label: 'From Month', fieldtype: 'Date', default: defFrom(rep0), change: load });
+    addFilter({ fieldname: 'to_month', label: 'To Month', fieldtype: 'Date', default: lastMonth.format('YYYY-MM-DD'), change: load });
+    addFilter({ fieldname: 'notes_month', label: 'Notes Month', fieldtype: 'Select', options: [''], change: render });
+    addFilter({ fieldname: 'cost_center', label: 'Cost Center', fieldtype: 'Link', options: 'Cost Center', change: load,
+        get_query: function () { return { filters: { company: company() } }; } });
+    addFilter({ fieldname: 'customer', label: 'Customer', fieldtype: 'Link', options: 'Customer', change: load });
+    addFilter({ fieldname: 'customer_group', label: 'Customer Group', fieldtype: 'Link', options: 'Customer Group', change: load });
+    addFilter({ fieldname: 'item_group', label: 'Item Group', fieldtype: 'Link', options: 'Item Group', change: load });
+    addFilter({ fieldname: 'exclude_ic', label: 'Exclude Inter-Company', fieldtype: 'Check', default: 0, change: load });
+    addFilter({ fieldname: 'compare', label: 'Compare with previous period', fieldtype: 'Check', default: 0, change: load });
+    addFilter({ fieldname: 'show_zero', label: 'Show zero rows', fieldtype: 'Check', default: 1, change: render });
+    addFilter({ fieldname: 'auto', label: 'Auto-refresh', fieldtype: 'Check', default: 1 });
+
+    function company() { return f.report.get_value() === 'TSBC' ? 'TSBC Ranch' : 'Master Touch Manufacturing'; }
+    function args() {
+        return {
+            report: f.report.get_value(), from_month: f.from_month.get_value(), to_month: f.to_month.get_value(),
+            exclude_ic: f.exclude_ic.get_value() ? 1 : 0, compare: f.compare.get_value() ? 1 : 0,
+            cost_center: f.cost_center.get_value() || '', customer: f.customer.get_value() || '',
+            customer_group: f.customer_group.get_value() || '', item_group: f.item_group.get_value() || '',
+        };
+    }
+
+    page.set_primary_action(__('Export to Excel'), function () {
+        var a = args();
+        a.notes_month = f.notes_month.get_value();
+        window.open('/api/method/' + API + 'export_xlsx?' + $.param(a));
+    }, 'download');
+    page.add_inner_button(__('Print / PDF'), function () { window.print(); });
+    page.add_inner_button(__('Refresh'), function () { load(true); });
+    page.add_inner_button(__('Change Log'), showAudit);
+    page.add_inner_button(__('Accountant Checks'), showChecks);
+
+    // ------------------------------------------------------------ tabs
+    function drawTabs() {
+        var t = TABS[f.report.get_value()];
+        if (!t.some(function (x) { return x[0] === state.tab; })) state.tab = 'pl';
+        $root.find('.mr-tabs').html(t.map(function (x) {
+            return '<button data-tab="' + x[0] + '" class="' + (x[0] === state.tab ? 'active' : '') + '">' + esc(x[1]) + '</button>';
+        }).join(''));
+    }
+    $root.on('click', '.mr-tabs button', function () {
+        state.tab = $(this).data('tab');
+        $root.find('.mr-tabs button').removeClass('active');
+        $(this).addClass('active');
+        render();
+    });
+    drawTabs();
+
+    // ------------------------------------------------------------ load
+    function load(nocache) {
+        var a = args();
+        if (!a.from_month || !a.to_month) return;
+        a.nocache = nocache === true ? 1 : 0;
+        var seq = ++state.seq;
+        if (!state.data) $body.html('<div class="mr-empty">Loading…</div>');
+        $root.addClass('mr-loading');
+        frappe.call({ method: API + 'get_data', args: a }).then(function (r) {
+            if (seq !== state.seq) return;
+            $root.removeClass('mr-loading');
+            state.data = r.message;
+            var opts = state.data.months.map(function (m) { return m.label; }).reverse(), keep = f.notes_month.get_value();
+            f.notes_month.df.options = opts;
+            f.notes_month.refresh();
+            f.notes_month.set_value(opts.indexOf(keep) >= 0 ? keep : opts[0]);
+            status();
+            render();
+        }, function () { $root.removeClass('mr-loading'); $body.html('<div class="mr-empty">Could not load the report.</div>'); });
+    }
+
+    function status() {
+        var d = state.data, c = d.checks, bad = [];
+        if (Math.abs(c.np_diff) > 1) bad.push('Net profit differs from ERP P&L by ' + num(c.np_diff));
+        if (c.missing.length) bad.push(c.missing.length + ' layout account(s) missing in ERP');
+        if (Math.abs(d.notes.check_ytd) > 0) bad.push('Notes do not agree to the P&L');
+        var ok = '<span class="mr-ok">✓ Net profit agrees to ERP P&L</span>';
+        var extra = c.extras.length ? ' · <a class="mr-link" data-act="checks">' + c.extras.length + ' ERP account(s) not in the Excel layout (shown with *)</a>' : '';
+        $root.find('.mr-status').html(
+            (bad.length ? '<span class="mr-bad">' + esc(bad.join(' · ')) + '</span>' : ok) + extra +
+            ' · <span class="muted">' + esc(d.company) + ' · ' + (d.cached ? 'cached, ' : '') + 'built ' +
+            esc(frappe.datetime.prettyDate(d.built_at)) + '</span>');
+    }
+    $root.on('click', '[data-act=checks]', showChecks);
+
+    function monthIdx() {
+        var d = state.data, lbl = f.notes_month.get_value();
+        for (var i = 0; i < d.months.length; i++) if (d.months[i].label === lbl) return i;
+        return d.months.length - 1;
+    }
+
+    function render() {
+        if (!state.data) return;
+        if (state.data.report !== f.report.get_value()) return;
+        var fn = { pl: renderPL, notes: renderNotes, dash: renderDash, analysis: renderAnalysis, costing: renderCosting,
+            vc: state.data.report === 'MTM' ? renderVcMtm : renderVcTsbc, sp: renderSP, hpl: renderHPL }[state.tab];
+        fn();
+    }
+
+    // ------------------------------------------------------------ drill-down
+    var drill = {};
+    function dkey(o) { var k = 'd' + Object.keys(drill).length; drill[k] = o; return k; }
+    $root.on('click', '[data-drill]', function () {
+        var o = drill[$(this).data('drill')], d = state.data;
+        if (!o) return;
+        var from = o.m != null ? d.months[o.m].start : d.months[0].start, to = o.m != null ? d.months[o.m].end : d.months[d.months.length - 1].end;
+        if (o.accounts) {
+            frappe.route_options = { company: d.company, from_date: from, to_date: to, account: o.accounts, group_by: 'Group by Voucher (Consolidated)' };
+            if (f.cost_center.get_value()) frappe.route_options.cost_center = [f.cost_center.get_value()];
+            frappe.set_route('query-report', 'General Ledger');
+        } else if (o.si) {
+            frappe.route_options = { company: d.company, docstatus: 1, posting_date: ['between', [from, to]] };
+            if (o.customer) frappe.route_options.customer = o.customer;
+            frappe.set_route('List', 'Sales Invoice');
+        }
+    });
+
+    function card(title, sub, html, cls) {
+        return '<div class="mr-card ' + (cls || '') + '"><div class="mr-title">' + esc(title) + '</div>' +
+            (sub ? '<div class="mr-subtitle">' + esc(sub) + '</div>' : '') + html + '</div>';
+    }
+    function period() { var m = state.data.months; return m[0].label + ' - ' + m[m.length - 1].label; }
+
+    // ------------------------------------------------------------ P&L
+    function renderPL() {
+        drill = {};
+        var d = state.data, n = d.months.length, showZero = f.show_zero.get_value(), prev = d.prev, h = [];
+        var cols = n + 2 + (prev ? 2 : 0);
+        function pv(key, ytd) {
+            if (!prev) return '';
+            var p = prev.values[key];
+            var ch = p ? (ytd - p) / Math.abs(p) : null;
+            return '<td class="prev">' + num(p) + '</td><td class="prev">' + (ch == null ? '–' : pct(ch)) + '</td>';
+        }
+        function line(label, vals, cls, opts) {
+            opts = opts || {};
+            var ytd = opts.ytd != null ? opts.ytd : sum(vals);
+            h.push('<tr class="' + (cls || '') + '"><td class="lbl">' + label + '</td>' + vals.map(function (v, i) {
+                return opts.acc ? '<td><a data-drill="' + dkey({ accounts: opts.acc, m: i }) + '">' + (opts.fmt || num)(v) + '</a></td>' :
+                    opts.si ? '<td><a data-drill="' + dkey({ si: 1, m: i }) + '">' + (opts.fmt || num)(v) + '</a></td>' :
+                    '<td>' + (opts.fmt || num)(v) + '</td>';
+            }).join('') + '<td class="ytd">' + (opts.acc ? '<a data-drill="' + dkey({ accounts: opts.acc }) + '">' + num(ytd) + '</a>' :
+                (opts.fmt || num)(ytd)) + '</td>' + (opts.pkey ? pv(opts.pkey, ytd) : (prev ? '<td></td><td></td>' : '')) + '</tr>');
+        }
+        function head(label) {
+            h.push('<tr class="head"><td class="lbl">' + esc(label) + '</td>' + d.months.map(function (m) { return '<td>' + esc(m.label) + '</td>'; }).join('') +
+                '<td>YTD</td>' + (prev ? '<td>' + esc(prev.label) + '</td><td>Change</td>' : '') + '</tr>');
+        }
+        function gap() { h.push('<tr class="gap"><td colspan="' + cols + '"></td></tr>'); }
+        h.push('<table class="mr-table"><tbody>');
+        var L = d.pl.lines;
+        d.pl.sections.forEach(function (s) {
+            head(s.title);
+            s.groups.forEach(function (g) {
+                line(esc(g.label), g.values, 'group', { pkey: 'g:' + g.key });
+                g.rows.forEach(function (r) {
+                    if (!showZero && zero(r.values)) return;
+                    var lbl = esc(r.label) + (r.extra ? ' <span class="mr-flag" title="ERP account not in the Excel layout">*</span>' : '') +
+                        (r.spread ? ' <span class="mr-flag" title="Spread evenly over the months, as in the workbook">÷</span>' : '');
+                    line(lbl, r.values, 'item' + (r.extra ? ' extra' : ''), { acc: r.accounts, pkey: r.key });
+                });
+            });
+            line(esc(s.total_label), s.values, 'total', { pkey: 's:' + s.key });
+            gap();
+            if (s.key === 'cogs') { line('Gross Profit / (Loss)', L.gp, 'grand', { pkey: 'l:gp' }); gap(); }
+        });
+        line('Net Profit', L.np, 'grand', { pkey: 'l:np' });
+        gap();
+        var by = {}; d.pl.sections.forEach(function (s) { by[s.key] = s; });
+        var rev = by.rev.values;
+        function ratio(a, b) { return a.map(function (v, i) { return b[i] ? v / b[i] : null; }); }
+        line('Gross Profit Margin', ratio(L.gp, rev), 'ratio', { fmt: pct, ytd: sum(rev) ? sum(L.gp) / sum(rev) : null });
+        line('Net Profit Margin', ratio(L.np, rev), 'ratio', { fmt: pct, ytd: sum(rev) ? sum(L.np) / sum(rev) : null });
+        if (d.pl.ratios.indexOf('opex') >= 0)
+            line('OpEx % of Revenue', ratio(by.opex.values, rev), 'ratio', { fmt: pct, ytd: sum(rev) ? by.opex.ytd / sum(rev) : null });
+        gap();
+        var ar = d.ar;
+        line(esc(ar.labels.paid), ar.paid, 'item', { si: 1 });
+        line(esc(ar.labels.out), ar.out, 'item');
+        line(esc(ar.labels.pct), ar.pct, 'ratio', { fmt: pct, ytd: ar.ytd_pct });
+        line('Check: net profit − ERP Profit for the year', d.months.map(function () { return 0; }), 'check',
+            { ytd: d.checks.np_diff });
+        h.push('</tbody></table>');
+        $body.html(card(d.title, 'Income Statement · ' + period() + (d.filters.exclude_ic ? ' · inter-company excluded' : '') +
+            (d.filters.cost_center ? ' · ' + d.filters.cost_center : ''),
+            '<div class="mr-scroll">' + h.join('') + '</div><div class="mr-foot">Click any amount to open the General Ledger. ' +
+            '* = ERP account not in the workbook layout, placed under its parent group so the total agrees to the ERP P&L. ' +
+            '÷ = spread evenly over the months (as the workbook does for Contractor).</div>'));
+    }
+
+    // ------------------------------------------------------------ Notes
+    function renderNotes() {
+        var d = state.data, nt = d.notes, i = monthIdx(), m = d.months[i], h = [];
+        var hdr = '<tr><th class="lbl"></th><th class="note">Note</th><th>' + esc(period()) + '</th><th>' + esc(m.label) + '</th></tr>' +
+            '<tr><th class="lbl"></th><th></th><th class="cur">Year to date</th><th class="cur">Month</th></tr>';
+        h.push('<table class="mr-table mr-notes"><thead>' + hdr + '</thead><tbody>');
+        nt.summary.forEach(function (s) {
+            h.push('<tr class="' + s.kind + '"><td class="lbl">' + esc(s.label) + '</td><td class="note">' + esc(s.note) + '</td><td>' +
+                num(s.ytd) + '</td><td>' + num(s.values[i]) + '</td></tr>');
+        });
+        var rev = nt.summary[0], gpl = nt.summary[2], npl = nt.summary[nt.summary.length - 1];
+        h.push('<tr class="ratio"><td class="lbl">Gross profit margin</td><td></td><td>' + pct(rev.ytd ? gpl.ytd / rev.ytd : 0) + '</td><td>' +
+            pct(rev.values[i] ? gpl.values[i] / rev.values[i] : 0) + '</td></tr>');
+        h.push('<tr class="ratio"><td class="lbl">Net profit margin</td><td></td><td>' + pct(rev.ytd ? npl.ytd / rev.ytd : 0) + '</td><td>' +
+            pct(rev.values[i] ? npl.values[i] / rev.values[i] : 0) + '</td></tr>');
+        h.push('<tr class="check"><td class="lbl">Check: net profit agrees to P&L ' + esc(d.report) + ' tab</td><td></td><td>' +
+            nt.check_ytd + '</td><td>' + nt.check[i] + '</td></tr></tbody></table>');
+        var parts = [card(d.title + ' (' + d.report + ')', 'Statement of profit or loss', h.join(''), 'mr-narrow')];
+        nt.notes.forEach(function (x) {
+            var g = ['<table class="mr-table mr-notes"><thead><tr><th class="lbl">' + esc(x.no + '. ' + x.title) + '</th><th>' + esc(period()) +
+                '</th><th>' + esc(m.label) + '</th></tr><tr><th></th><th class="cur">Year to date</th><th class="cur">Month</th></tr></thead><tbody>'];
+            x.parts.forEach(function (p) {
+                g.push('<tr class="group"><td class="lbl">' + esc(p.sub) + '</td><td></td><td></td></tr>');
+                p.blocks.forEach(function (b) {
+                    if (b.head) g.push('<tr class="subhead"><td class="lbl">' + esc(b.head) + '</td><td></td><td></td></tr>');
+                    b.rows.forEach(function (r) {
+                        if (!f.show_zero.get_value() && Math.abs(r.ytd) < 0.005) return;
+                        g.push('<tr class="item"><td class="lbl">' + esc(r.label) + (r.extra ? ' <span class="mr-flag">*</span>' : '') +
+                            '</td><td><a data-drill="' + dkey({ accounts: r.accounts }) + '">' + num(r.ytd) + '</a></td><td><a data-drill="' +
+                            dkey({ accounts: r.accounts, m: i }) + '">' + num(r.values[i]) + '</a></td></tr>');
+                    });
+                });
+                g.push('<tr class="sub"><td class="lbl"></td><td>' + num(p.ytd) + '</td><td>' + num(p.total[i]) + '</td></tr>');
+                if (p.foot) g.push('<tr class="foot"><td class="lbl" colspan="3">' + esc(p.foot) + '</td></tr>');
+            });
+            g.push('</tbody></table>');
+            parts.push(card(d.title + ' (' + d.report + ')', 'Notes to the accounts', g.join(''), 'mr-narrow'));
+        });
+        $body.html(parts.join('<div style="height:14px"></div>'));
+    }
+
+    // ------------------------------------------------------------ Dashboard
+    function renderDash() {
+        var d = state.data, by = {}, L = d.pl.lines, labels = d.months.map(function (m) { return m.label; });
+        d.pl.sections.forEach(function (s) { by[s.key] = s; });
+        var rev = by.rev.ytd, gp = sum(L.gp), np = sum(L.np), paid = sum(d.ar.paid), out = sum(d.ar.out);
+        var ic = d.pl.sections[0].groups.reduce(function (a, g) {
+            return a + g.rows.filter(function (r) { return d.ic_accounts.indexOf(r.key) >= 0; }).reduce(function (x, r) { return x + r.ytd; }, 0);
+        }, 0);
+        function kpi(label, val, sub, cls) {
+            return '<div class="mr-kpi ' + (cls || '') + '"><div class="k-l">' + esc(label) + '</div><div class="k-v">' + val + '</div>' +
+                (sub ? '<div class="k-s">' + sub + '</div>' : '') + '</div>';
+        }
+        var k = [
+            kpi('Revenue', '$' + num(rev), esc(period())),
+            kpi('Gross profit', '$' + num(gp), 'margin ' + pct(rev ? gp / rev : 0), gp < 0 ? 'neg' : ''),
+            kpi('Operating expenses', '$' + num(by.opex.ytd), pct(rev ? by.opex.ytd / rev : 0) + ' of revenue'),
+            kpi('Net profit', '$' + num(np), 'margin ' + pct(rev ? np / rev : 0), np < 0 ? 'neg' : 'pos'),
+            kpi('Collected (third party)', '$' + num(paid), 'on invoices of the period'),
+            kpi('Outstanding', '$' + num(out), pct(d.ar.ytd_pct) + ' of sales', out > 0 ? 'warn' : ''),
+            kpi('Inter-company revenue', '$' + num(ic), d.filters.exclude_ic ? 'excluded' : pct(rev ? ic / rev : 0) + ' of revenue'),
+        ];
+        var top = [];
+        d.pl.sections.forEach(function (s) {
+            if (s.key === 'rev' || s.key === 'other') return;
+            s.groups.forEach(function (g) { g.rows.forEach(function (r) { top.push(r); }); });
+        });
+        top.sort(function (a, b) { return Math.abs(b.ytd) - Math.abs(a.ytd); });
+        var revRows = [];
+        by.rev.groups.forEach(function (g) { g.rows.forEach(function (r) { if (Math.abs(r.ytd) > 0.5) revRows.push(r); }); });
+        revRows.sort(function (a, b) { return b.ytd - a.ytd; });
+        $body.html('<div class="mr-kpis">' + k.join('') + '</div>' +
+            '<div class="mr-grid">' +
+            card('Revenue, cost of sales and net profit', 'by month', '<div class="mr-chart" id="mr-c1"></div>') +
+            card('Margins', 'gross and net profit as % of revenue', '<div class="mr-chart" id="mr-c2"></div>') +
+            card('Revenue mix', esc(period()), '<div class="mr-chart" id="mr-c3"></div>') +
+            card('Collections', 'paid vs outstanding on the month\'s third-party invoices', '<div class="mr-chart" id="mr-c4"></div>') +
+            '</div>' +
+            card('Largest costs', esc(period()), '<table class="mr-table mr-small"><tbody>' + top.slice(0, 12).map(function (r) {
+                return '<tr class="item"><td class="lbl">' + esc(r.label) + '</td><td><a data-drill="' + dkey({ accounts: r.accounts }) + '">' + num(r.ytd) +
+                    '</a></td><td>' + pct(rev ? r.ytd / rev : 0) + '</td></tr>';
+            }).join('') + '</tbody></table>', 'mr-narrow'));
+        if (!frappe.Chart) return;
+        var rr = function (a) { return a.map(function (x) { return Math.round(x); }); };
+        new frappe.Chart('#mr-c1', { type: 'axis-mixed', height: 260, colors: ['#1f3a5f', '#94a3b8', '#16a34a'],
+            data: { labels: labels, datasets: [{ name: 'Revenue', type: 'bar', values: rr(by.rev.values) },
+                { name: 'Cost of sales', type: 'bar', values: rr(by.cogs.values) }, { name: 'Net profit', type: 'line', values: rr(L.np) }] },
+            tooltipOptions: { formatTooltipY: function (v) { return '$' + num(v); } } });
+        var r2 = function (a) { return a.map(function (v, i) { return by.rev.values[i] ? Math.round(v / by.rev.values[i] * 1000) / 10 : 0; }); };
+        new frappe.Chart('#mr-c2', { type: 'line', height: 260, colors: ['#1f3a5f', '#16a34a'],
+            data: { labels: labels, datasets: [{ name: 'Gross margin %', values: r2(L.gp) }, { name: 'Net margin %', values: r2(L.np) }] } });
+        var mix = revRows.slice(0, 9), rest = revRows.slice(9).reduce(function (a, r) { return a + r.ytd; }, 0);
+        if (rest > 0) mix = mix.concat([{ label: 'Other', ytd: rest }]);
+        if (mix.length) new frappe.Chart('#mr-c3', { type: 'percentage', height: 200,
+            data: { labels: mix.map(function (r) { return r.label; }), datasets: [{ values: mix.map(function (r) { return Math.round(r.ytd); }) }] } });
+        new frappe.Chart('#mr-c4', { type: 'bar', height: 260, colors: ['#16a34a', '#f59e0b'], barOptions: { stacked: 1 },
+            data: { labels: labels, datasets: [{ name: 'Paid', values: rr(d.ar.paid) }, { name: 'Outstanding', values: rr(d.ar.out.map(function (x) { return Math.max(x, 0); })) }] } });
+    }
+
+    // ------------------------------------------------------------ Analysis
+    function renderAnalysis() {
+        var d = state.data, a = d.analysis, subs = [['month', 'Sales & collection by month'], ['customer', 'By customer'],
+            ['group', 'By item group'], ['aging', 'Receivables aging'], ['register', 'Sales Invoices']];
+        var h = ['<div class="mr-subtabs">' + subs.map(function (s) {
+            return '<button data-sub="' + s[0] + '" class="' + (state.sub === s[0] ? 'active' : '') + '">' + esc(s[1]) + '</button>';
+        }).join('') + '</div>'];
+        var t = [];
+        function tbl(head, rows, foot) {
+            t.push('<table class="mr-table mr-list"><thead><tr>' + head.map(function (x, i) { return '<th' + (i ? '' : ' class="lbl"') + '>' + esc(x) + '</th>'; }).join('') +
+                '</tr></thead><tbody>' + rows.join('') + (foot || '') + '</tbody></table>');
+        }
+        var excl = d.filters.exclude_ic ? 'inter-company customers excluded' : 'all customers';
+        if (state.sub === 'month') {
+            var tot = { invoices: 0, sales: 0, returns: 0, billed: 0, paid: 0, outstanding: 0 };
+            tbl(['Month', 'Invoices', 'Net sales', 'Returns', 'Billed', 'Paid', 'Outstanding', 'Collected %'], a.by_month.map(function (r) {
+                Object.keys(tot).forEach(function (k) { tot[k] += Number(r[k]) || 0; });
+                var mm = moment(r.ym + '-01');
+                return '<tr class="item"><td class="lbl">' + esc(mm.format('MMM YYYY')) + '</td><td>' + r.invoices + '</td><td>' + num(r.sales) + '</td><td>' +
+                    num(r.returns) + '</td><td>' + num(r.billed) + '</td><td>' + num(r.paid) + '</td><td>' + num(r.outstanding) + '</td><td>' +
+                    pct(r.billed ? r.paid / r.billed : 0) + '</td></tr>';
+            }), '<tr class="total"><td class="lbl">Total</td><td>' + tot.invoices + '</td><td>' + num(tot.sales) + '</td><td>' + num(tot.returns) +
+                '</td><td>' + num(tot.billed) + '</td><td>' + num(tot.paid) + '</td><td>' + num(tot.outstanding) + '</td><td>' +
+                pct(tot.billed ? tot.paid / tot.billed : 0) + '</td></tr>');
+        } else if (state.sub === 'customer') {
+            var net = sum(a.customers.map(function (r) { return r.net; }));
+            tbl(['Customer', 'Group', 'Invoices', 'Net sales', 'Share', 'Paid', 'Outstanding', 'Last invoice'], a.customers.map(function (r) {
+                return '<tr class="item"><td class="lbl"><a data-drill="' + dkey({ si: 1, customer: r.customer }) + '">' + esc(r.customer_name || r.customer) +
+                    '</a>' + (r.internal ? ' <span class="mr-flag">IC</span>' : '') + '</td><td class="txt">' + esc(r.customer_group) + '</td><td>' + r.invoices +
+                    '</td><td>' + num(r.net) + '</td><td>' + pct(net ? r.net / net : 0) + '</td><td>' + num(r.paid) + '</td><td>' + num(r.outstanding) +
+                    '</td><td class="txt">' + esc(frappe.datetime.str_to_user(r.last_date)) + '</td></tr>';
+            }));
+        } else if (state.sub === 'group') {
+            tbl(['Item group', 'UOM', 'Qty', 'Net amount', 'Avg rate', 'Invoices'], a.item_groups.map(function (r) {
+                return '<tr class="item"><td class="lbl">' + esc(r.item_group) + '</td><td class="txt">' + esc(r.stock_uom) + '</td><td>' + num(r.qty, 2) +
+                    '</td><td>' + num(r.amount) + '</td><td>' + num(r.rate, 2) + '</td><td>' + r.invoices + '</td></tr>';
+            }));
+        } else if (state.sub === 'aging') {
+            var b = a.aging_buckets, tt = {};
+            tbl(['Customer'].concat(b).concat(['Total']), a.aging.map(function (r) {
+                b.concat(['total']).forEach(function (k) { tt[k] = (tt[k] || 0) + r[k]; });
+                return '<tr class="item"><td class="lbl"><a data-drill="' + dkey({ si: 1, customer: r.customer }) + '">' + esc(r.customer) + '</a></td>' +
+                    b.map(function (k) { return '<td>' + num(r[k]) + '</td>'; }).join('') + '<td class="ytd">' + num(r.total) + '</td></tr>';
+            }), '<tr class="total"><td class="lbl">Total</td>' + b.map(function (k) { return '<td>' + num(tt[k]) + '</td>'; }).join('') +
+                '<td>' + num(tt.total) + '</td></tr>');
+        } else {
+            t.push('<input class="form-control mr-search" placeholder="Search invoice, customer, status…">');
+            tbl(['Invoice', 'Date', 'Customer', 'Status', 'Due', 'Return against', 'Net', 'Tax / freight', 'Total', 'Paid', 'Outstanding', 'Days overdue'],
+                a.register.map(function (r) {
+                    return '<tr class="item" data-q="' + esc((r.name + ' ' + r.customer + ' ' + r.status).toLowerCase()) + '"><td class="lbl"><a href="/app/sales-invoice/' +
+                        encodeURIComponent(r.name) + '">' + esc(r.name) + '</a></td><td class="txt">' + esc(frappe.datetime.str_to_user(r.posting_date)) +
+                        '</td><td class="txt">' + esc(r.customer) + '</td><td class="txt">' + esc(r.status) + '</td><td class="txt">' +
+                        esc(r.due_date ? frappe.datetime.str_to_user(r.due_date) : '') + '</td><td class="txt">' + esc(r.return_against || '') + '</td><td>' +
+                        num(r.net, 2) + '</td><td>' + num(r.freight, 2) + '</td><td>' + num(r.total, 2) + '</td><td>' + num(r.paid, 2) + '</td><td>' +
+                        num(r.outstanding, 2) + '</td><td>' + (r.overdue || '') + '</td></tr>';
+                }));
+            if (a.register.length >= 500) t.push('<div class="mr-foot">Latest 500 invoices shown; Export to Excel has the same list.</div>');
+        }
+        $body.html(card(d.title + ' – Analysis', period() + ' · submitted invoices only (drafts and cancelled excluded) · ' + excl +
+            (d.filters.customer ? ' · ' + d.filters.customer : '') + (d.filters.customer_group ? ' · ' + d.filters.customer_group : '') +
+            (d.filters.item_group ? ' · invoices with ' + d.filters.item_group : ''), h.join('') + '<div class="mr-scroll">' + t.join('') + '</div>'));
+    }
+    $root.on('click', '.mr-subtabs button', function () { state.sub = $(this).data('sub'); renderAnalysis(); });
+    $root.on('input', '.mr-search', function () {
+        var q = $(this).val().toLowerCase();
+        $root.find('tr[data-q]').each(function () { $(this).toggle(!q || $(this).data('q').indexOf(q) >= 0); });
+    });
+
+    // ------------------------------------------------------------ editing helpers
+    function canEdit() { return state.data && state.data.can_edit; }
+    function inp(name, field, val, type, cls) {
+        if (!canEdit()) return type === 'text' ? esc(val) : num(val, 4);
+        return '<input class="mr-in ' + (cls || '') + '" data-name="' + esc(name) + '" data-field="' + field + '" type="' + (type || 'number') +
+            '" step="any" value="' + esc(val == null ? '' : val) + '">';
+    }
+    $root.on('change', '.mr-in', function () {
+        var $i = $(this);
+        $i.addClass('saving');
+        frappe.call({ method: API + 'save_input', args: { name: $i.data('name'), field: $i.data('field'), value: $i.val() } }).then(function () {
+            frappe.show_alert({ message: __('Saved – reports recalculated'), indicator: 'green' }, 3);
+            load(true);
+        }, function () { $i.removeClass('saving').addClass('error'); });
+    });
+    $root.on('change', '.mr-qty', function () {
+        var $i = $(this), v = $i.val();
+        frappe.call({ method: API + 'save_qty_override', args: { product: $i.data('product'), qty: v, use: v === '' ? 0 : 1 } }).then(function () {
+            frappe.show_alert({ message: __('Quantity saved'), indicator: 'green' }, 3);
+            load(true);
+        });
+    });
+    $root.on('click', '[data-add]', function () {
+        var sec = $(this).data('add');
+        frappe.prompt({ fieldname: 'label', label: __('Label'), fieldtype: 'Data', reqd: 1 }, function (v) {
+            frappe.call({ method: API + 'add_input', args: { report: state.data.report, section: sec, label: v.label } }).then(function () { load(true); });
+        }, __('Add row'));
+    });
+    $root.on('click', '[data-del]', function () {
+        var name = $(this).data('del');
+        frappe.confirm(__('Delete this row? Reports that use it will recalculate.'), function () {
+            frappe.call({ method: API + 'delete_input', args: { name: name } }).then(function () { load(true); });
+        });
+    });
+    function del(name) { return canEdit() ? '<a class="mr-del" data-del="' + esc(name) + '" title="Delete">×</a>' : ''; }
+    function addBtn(sec, label) { return canEdit() ? '<button class="btn btn-xs btn-default mr-add" data-add="' + sec + '">+ ' + esc(label) + '</button>' : ''; }
+
+    // ------------------------------------------------------------ MTM Costing & Break-even
+    function renderCosting() {
+        var d = state.data, c = d.costing, fx = c.fixed, h = [];
+        function fxRows(title, rows) {
+            h.push('<tr class="group"><td class="lbl">' + esc(title) + '</td><td></td><td></td></tr>');
+            rows.forEach(function (r) {
+                if (!f.show_zero.get_value() && Math.abs(r[1]) < 0.5) return;
+                h.push('<tr class="item"><td class="lbl">' + esc(r[0]) + '</td><td>' + num(r[1]) + '</td><td>' + pct(fx.total ? r[1] / fx.total : 0) + '</td></tr>');
+            });
+            var t = sum(rows.map(function (r) { return r[1]; }));
+            h.push('<tr class="sub"><td class="lbl">Total ' + esc(title.toLowerCase()) + '</td><td>' + num(t) + '</td><td>' + pct(fx.total ? t / fx.total : 0) + '</td></tr>');
+        }
+        h.push('<table class="mr-table"><thead><tr><th class="lbl">1. Fixed costs (from P&L MTM)</th><th>YTD ($)</th><th>% of total</th></tr></thead><tbody>');
+        fxRows('Payroll & management', fx.payroll);
+        fxRows('Facility & set-up', fx.facility);
+        fxRows('Other fixed expenses', fx.other);
+        h.push('<tr class="grand"><td class="lbl">Total fixed costs</td><td>' + num(fx.total) + '</td><td>100%</td></tr>');
+        h.push('<tr class="check"><td class="lbl">Check: fixed costs + overheads in the box − P&L total operating expenses</td><td>' +
+            num(c.checks.fixed_plus_box_vs_opex, 2) + '</td><td></td></tr></tbody></table>');
+        var box = '<table class="mr-table"><thead><tr><th class="lbl">Overheads absorbed into product cost – not in fixed costs</th><th>YTD ($)</th></tr></thead><tbody>' +
+            c.box.map(function (r) { return '<tr class="item"><td class="lbl">' + esc(r[0]) + '</td><td>' + num(r[1]) + '</td></tr>'; }).join('') +
+            '<tr class="sub"><td class="lbl">Total overheads absorbed</td><td>' + num(c.box_total) + '</td></tr>' +
+            '<tr class="item"><td class="lbl">Absorption rate = total ÷ revenue of the products below</td><td>' + pct(c.oh_rate) + '</td></tr></tbody></table>' +
+            '<div class="mr-foot">These operating expenses are charged to every product in proportion to its average selling price and included in its variable cost, ' +
+            'so they are left out of fixed costs. Outside lab processing and decarb loss (P&L "Others") are charged directly to live resin / VRR in the Variable Cost Report.</div>';
+        var p = ['<table class="mr-table mr-list"><thead><tr><th class="lbl">Product</th><th>Unit</th><th>Qty sold</th><th>Revenue ($)</th><th>Avg selling price</th>' +
+            '<th>Material & direct</th><th>Overhead absorbed</th><th>Variable cost</th><th>Total variable</th><th>Fixed cost / unit</th>' +
+            '<th>Break-even price</th><th>Profit / unit</th><th>Margin %</th></tr></thead><tbody>'];
+        c.products.forEach(function (r) {
+            var q = canEdit() ? '<input class="mr-in mr-qty' + (r.override ? ' typed' : '') + '" data-product="' + esc(r.label) + '" type="number" step="any" ' +
+                'placeholder="' + esc(r.erp_qty) + '" value="' + (r.override ? r.qty : '') + '" title="Blank = ERP quantity (' + r.erp_qty + ')">' : num(r.qty, 2);
+            p.push('<tr class="item' + (r.margin < 0 ? ' loss' : '') + '"><td class="lbl">' + esc(r.label) +
+                (r.other_uom ? ' <span class="mr-flag" title="Not counted (other UOM): ' + esc(r.other_uom) + '">uom</span>' : '') + '</td><td class="txt">' + r.unit +
+                '</td><td>' + q + '</td><td><a data-drill="' + dkey({ accounts: [r.account] }) + '">' + num(r.revenue) + '</a></td><td>' + num(r.asp, 2) +
+                '</td><td>' + num(r.material, 4) + '</td><td>' + num(r.overhead, 4) + '</td><td>' + num(r.variable, 4) + '</td><td>' + num(r.total_variable) +
+                '</td><td>' + num(r.fixed, 4) + '</td><td><b>' + num(r.breakeven, 2) + '</b></td><td>' + num(r.profit, 2) + '</td><td>' + pct(r.margin) + '</td></tr>');
+        });
+        p.push('<tr class="total"><td class="lbl">Total</td><td></td><td></td><td>' + num(c.total_revenue) + '</td><td colspan="4"></td><td>' + num(c.total_variable) +
+            '</td><td colspan="4"></td></tr>');
+        p.push('<tr class="item"><td class="lbl">Fixed cost absorption rate (% of selling price)</td><td colspan="12" class="txt">' + pct(c.fx_rate) +
+            ' — total fixed costs ÷ revenue of these products. Fixed cost per unit = average selling price × this rate.</td></tr>');
+        p.push('<tr class="item"><td class="lbl">Overhead absorption rate (% of selling price)</td><td colspan="12" class="txt">' + pct(c.oh_rate) + '</td></tr>');
+        p.push('<tr class="check"><td class="lbl">Check: overheads absorbed − overheads in the box</td><td colspan="12" class="txt">' +
+            (c.checks.overheads_absorbed == null ? 'a product with revenue has no quantity' : num(c.checks.overheads_absorbed, 2)) + '</td></tr>');
+        p.push('<tr class="check"><td class="lbl">Check: fixed costs absorbed − total fixed costs</td><td colspan="12" class="txt">' +
+            (c.checks.fixed_absorbed == null ? 'a product with revenue has no quantity' : num(c.checks.fixed_absorbed, 2)) + '</td></tr></tbody></table>');
+        var s = c.summary, rv = s.revenue || 1;
+        var ps = '<table class="mr-table"><thead><tr><th class="lbl">3. Profit summary for the products above</th><th>YTD ($)</th><th>% of revenue</th></tr></thead><tbody>' +
+            [['Revenue', s.revenue, 'item'], ['Less: material & direct costs', s.material, 'item'], ['Less: overheads absorbed (box)', s.overheads, 'item'],
+                ['Contribution margin', s.contribution, 'sub'], ['Less: fixed costs', s.fixed, 'item'], ['Profit / (loss)', s.profit, 'grand']].map(function (r) {
+                return '<tr class="' + r[2] + '"><td class="lbl">' + r[0] + '</td><td>' + num(r[1]) + '</td><td>' + pct(r[1] / rv) + '</td></tr>';
+            }).join('') + '<tr class="item"><td class="lbl">Break-even revenue (fixed costs ÷ contribution margin %)</td><td>' + num(s.breakeven_revenue) +
+            '</td><td></td></tr></tbody></table><div class="mr-foot">This differs from net profit on P&L MTM because material is at its Variable Cost Report rate, ' +
+            'not at the ERP stock value. Liquid Live Resin includes LLR Tier 1/2/3; VRR includes VRR Tier 1/2. Not costed: Copacking and Hardware sold on its own. ' +
+            'Qty sold = submitted Sales Invoice quantity in the product\'s unit (blank box = ERP quantity; type a figure to override).</div>';
+        $body.html(card(d.title, 'Product Costing & Break-even Report | ' + period() + ' (YTD)',
+            '<div class="mr-two">' + '<div>' + h.join('') + '</div><div>' + box + '</div></div>' +
+            '<h5 class="mr-h">2. Cost per unit and break-even selling price by product</h5><div class="mr-scroll">' + p.join('') + '</div>' +
+            '<div class="mr-narrow-in">' + ps + '</div>'));
+    }
+
+    // ------------------------------------------------------------ MTM Variable Cost
+    function renderVcMtm() {
+        var d = state.data, c = d.costing, h = [];
+        h.push('<table class="mr-table mr-list"><thead><tr><th class="lbl">SKU</th><th>Unit</th><th>Material ($/unit)</th><th>Hardware ($/unit)</th>' +
+            '<th>Outside lab ($/unit)</th><th>Decarb loss ($/unit)</th><th>MATERIAL & DIRECT COST ($/unit)</th><th class="lbl">How it is made</th>' +
+            '<th>lb fresh frozen extracted / unit</th><th>g refined / unit</th><th></th></tr></thead><tbody>');
+        c.skus.forEach(function (s) {
+            h.push('<tr class="item"><td class="lbl">' + inp(s.name, 'label', s.label, 'text', 'w-lbl') + '</td><td>' + inp(s.name, 'unit', s.unit, 'text', 'w-unit') +
+                '</td><td>' + inp(s.name, 'v1', s.material) + '</td><td>' + inp(s.name, 'v2', s.hardware) + '</td><td>' + num(s.lab, 4) + '</td><td>' +
+                num(s.decarb, 4) + '</td><td><b>' + num(s.cost, 4) + '</b></td><td class="lbl">' + inp(s.name, 'notes', s.notes, 'text', 'w-note') +
+                '</td><td>' + inp(s.name, 'v3', s.lb_ff) + '</td><td>' + inp(s.name, 'v4', s.g_refined) + '</td><td>' + del(s.name) + '</td></tr>');
+        });
+        h.push('</tbody></table>' + addBtn('sku', 'SKU'));
+        var r = ['<table class="mr-table mr-list"><thead><tr><th class="lbl">Cost</th><th>P&L YTD ($)</th><th>Adjustment ($)</th><th>Used ($)</th>' +
+            '<th>Volume (ERP)</th><th>Volume unit</th><th>Rate ($ per unit)</th></tr></thead><tbody>'];
+        c.rates.forEach(function (x) {
+            r.push('<tr class="item"><td class="lbl">' + esc(x.label) + '</td><td><a data-drill="' + dkey({ accounts: [x.account] }) + '">' + num(x.pl, 2) +
+                '</a></td><td>' + inp(x.name, 'v1', x.adjustment) + '</td><td>' + num(x.used, 2) + '</td><td>' + inp(x.name, 'v2', x.volume) + '</td><td class="txt">' +
+                esc(x.unit) + '</td><td><b>' + num(x.rate, 4) + '</b></td></tr>' + (x.notes ? '<tr class="foot"><td class="lbl" colspan="7">' + esc(x.notes) + '</td></tr>' : ''));
+        });
+        r.push('</tbody></table>');
+        var ch = ['<table class="mr-table mr-list"><thead><tr><th class="lbl">Step</th><th class="lbl">Input</th><th>Input qty</th><th>Input cost ($/unit)</th>' +
+            '<th>Extra purchase ($)</th><th>Input cost ($)</th><th>Direct cost ($)</th><th>Total cost ($)</th><th>Output qty</th><th>Cost / output</th></tr></thead><tbody>'];
+        c.chain.forEach(function (x) {
+            ch.push('<tr class="item"><td class="lbl">' + esc(x.label) + '</td><td class="lbl">' + inp(x.name, 'unit', x.input, 'text', 'w-note') + '</td><td>' +
+                inp(x.name, 'v1', x.qty) + '</td><td>' + (x.ref === 'chain' ? num(x.unit_cost, 4) + ' <span class="mr-flag" title="cost per output of the step above">↑</span>' :
+                    inp(x.name, 'v2', x.raw_cost)) + '</td><td>' + inp(x.name, 'v3', x.extra) + '</td><td>' + num(x.input_cost) + '</td><td>' +
+                (x.ref === 'lab' ? num(x.direct) : inp(x.name, 'v4', x.direct)) + '</td><td>' + num(x.total) + '</td><td>' + inp(x.name, 'v5', x.output) +
+                '</td><td><b>' + num(x.out_cost, 4) + '</b></td></tr>');
+        });
+        ch.push('</tbody></table><div class="mr-foot">In-house route only. The SKU costs in section 1 also blend stock bought in and Motley Terpz stock.</div>');
+        $body.html(card(d.title, 'Variable Cost Report – material and direct cost per unit by SKU | ' + period() +
+            (canEdit() ? ' · edit any white box; Costing & Break-even recalculates' : ' · read only'),
+            '<h5 class="mr-h">1. Material and direct cost per unit</h5><div class="mr-scroll">' + h.join('') + '</div>' +
+            '<h5 class="mr-h">2. Direct processing costs from the P&L (COGS section)</h5><div class="mr-scroll">' + r.join('') + '</div>' +
+            '<h5 class="mr-h">3. Main chain (material only): fresh frozen → bubble hash → rosin → tiers</h5><div class="mr-scroll">' + ch.join('') + '</div>'));
+    }
+
+    // ------------------------------------------------------------ TSBC SP & Cost Analysis
+    function renderSP() {
+        var d = state.data, hv = d.harvest, h = [];
+        h.push('<table class="mr-table mr-list"><thead><tr><th class="lbl">Harvest</th><th>Period</th><th>LBS harvested</th><th>Variable cost</th>' +
+            '<th>Variable / lb</th><th>Fixed allocated</th><th>Fixed / lb</th><th>Break-even cost / lb</th><th>Avg selling price / lb</th>' +
+            '<th>Margin / lb</th><th>Margin %</th></tr></thead><tbody>');
+        hv.sp.forEach(function (s) {
+            h.push('<tr class="item' + (s.margin_lb < 0 ? ' loss' : '') + '"><td class="lbl">' + esc(s.label) + '</td><td class="txt">' + esc(s.period) + '</td><td>' +
+                num(s.lbs, 2) + '</td><td>' + num(s.variable) + '</td><td>' + num(s.variable_lb, 4) + '</td><td>' + num(s.fixed) + '</td><td>' +
+                num(s.fixed_lb, 4) + '</td><td><b>' + num(s.cost_lb, 4) + '</b></td><td>' + num(s.asp, 2) + '</td><td>' + num(s.margin_lb, 2) + '</td><td>' +
+                pct(s.margin_pct) + '</td></tr>');
+        });
+        h.push('<tr class="total"><td class="lbl">All harvests</td><td></td><td>' + num(hv.total_lbs, 2) + '</td><td>' + num(sum(hv.var_total)) + '</td><td>' +
+            num(hv.weighted_variable_lb, 4) + '</td><td>' + num(hv.fixed_total) + '</td><td colspan="5"></td></tr></tbody></table>');
+        var heads = hv.sp.length ? hv.sp[0].heads.map(function (x) { return x.label; }) : [];
+        var g = ['<table class="mr-table mr-list"><thead><tr><th class="lbl">Cost head</th>' + hv.sp.map(function (s) {
+            return '<th>' + esc(s.label) + ' total</th><th>' + esc(s.label) + ' / lb</th>';
+        }).join('') + '</tr></thead><tbody>'];
+        heads.forEach(function (lbl, i) {
+            g.push('<tr class="item"><td class="lbl">' + esc(lbl) + '</td>' + hv.sp.map(function (s) {
+                return '<td>' + num(s.heads[i].total) + '</td><td>' + num(s.heads[i].per_lb, 4) + '</td>';
+            }).join('') + '</tr>');
+        });
+        g.push('</tbody></table>');
+        $body.html(card('HARVEST SELLING PRICE AND COST ANALYSIS', 'TSBC · ' + period(),
+            '<div class="mr-scroll">' + h.join('') + '</div>' +
+            '<div class="mr-foot">Average selling price per lb = fresh frozen invoiced in the period (' + num(hv.ff_revenue) + ') ÷ LBS sold (' + num(hv.lbs_sold, 2) +
+            ') from submitted Sales Invoices' + (d.filters.exclude_ic ? ', inter-company excluded' : ', inter-company included') +
+            '. Fixed costs = P&L ' + esc(period()) + ' overheads and operating expenses, allocated by LBS harvested.</div>' +
+            '<h5 class="mr-h">Variable cost by head</h5><div class="mr-scroll">' + g.join('') + '</div>'));
+    }
+
+    // ------------------------------------------------------------ TSBC Profit & Loss (harvest)
+    function renderHPL() {
+        var d = state.data, hv = d.harvest, H = hv.harvests, h = [];
+        function row(label, ytd, vals, cls) {
+            h.push('<tr class="' + (cls || 'item') + '"><td class="lbl">' + label + '</td><td class="ytd">' + num(ytd) + '</td>' +
+                vals.map(function (v) { return '<td>' + num(v) + '</td>'; }).join('') + '</tr>');
+        }
+        h.push('<table class="mr-table"><thead><tr><th class="lbl">YTD Profit and Loss (' + esc(period()) + ')</th><th>YTD</th>' +
+            H.map(function (x) { return '<th>' + esc(x.label) + '<div class="cur">' + esc(x.period) + '</div></th>'; }).join('') + '</tr></thead><tbody>');
+        h.push('<tr class="group"><td class="lbl">Revenue</td><td></td>' + H.map(function () { return '<td></td>'; }).join('') + '</tr>');
+        row('TSBC Revenue (third-party collections, allocated by LBS)', hv.collected, hv.revenue);
+        row('Total Revenues', hv.collected, hv.revenue, 'sub');
+        h.push('<tr class="head"><td class="lbl">Variable Costs</td><td></td>' + H.map(function () { return '<td></td>'; }).join('') + '</tr>');
+        hv.var_lines.forEach(function (c) {
+            h.push('<tr class="group"><td class="lbl">' + esc(c.cls) + '</td><td></td>' + H.map(function () { return '<td></td>'; }).join('') + '</tr>');
+            c.lines.forEach(function (l) {
+                if (!f.show_zero.get_value() && zero(l.values)) return;
+                row(esc(l.label), sum(l.values), l.values);
+            });
+        });
+        row('Total COGS (variable)', sum(hv.var_total), hv.var_total, 'sub');
+        row('Gross Profit', sum(hv.gross), hv.gross, 'grand');
+        h.push('<tr class="head"><td class="lbl">Fixed Costs (allocated by LBS harvested)</td><td></td>' + H.map(function (x, i) {
+            return '<td>' + pct(hv.share[i]) + '</td>';
+        }).join('') + '</tr>');
+        hv.fixed.forEach(function (x) {
+            if (!f.show_zero.get_value() && Math.abs(x.ytd) < 0.5) return;
+            row(esc(x.label), x.ytd, x.values);
+        });
+        row('Total Operating Expenses', hv.fixed_total, hv.fixed_alloc, 'sub');
+        row('Net Profit', sum(hv.net), hv.net, 'grand');
+        h.push('</tbody></table>');
+        $body.html(card('TSBC PROFIT & LOSS', 'YTD and by harvest', '<div class="mr-scroll">' + h.join('') + '</div>' +
+            '<div class="mr-foot">Variable costs per harvest are the typed harvest figures (Variable Cost tab) plus utilities, waste and harvest transport ' +
+            'from the P&L within each harvest\'s dates; what those accounts spent outside harvest periods stays in fixed costs, so nothing is lost or counted twice. ' +
+            'Revenue = third-party collections of the period (as the workbook), shared by LBS harvested.</div>'));
+    }
+
+    // ------------------------------------------------------------ TSBC Variable Cost
+    function renderVcTsbc() {
+        var d = state.data, inputs = d.inputs, hv = inputs.filter(function (x) { return x.section === 'harvest'; }),
+            heads = inputs.filter(function (x) { return x.section === 'harvest_cost'; }), h = [];
+        function col(x) { return 'v' + (parseInt(x.ref, 10) || 1); }
+        h.push('<table class="mr-table mr-list"><thead><tr><th class="lbl">Harvest</th><th>Period (label)</th><th>From</th><th>To</th><th>LBS harvested</th><th></th></tr></thead><tbody>');
+        hv.forEach(function (x) {
+            h.push('<tr class="item"><td class="lbl">' + inp(x.name, 'label', x.label, 'text', 'w-unit') + '</td><td>' + inp(x.name, 'notes', x.notes, 'text', 'w-unit') +
+                '</td><td>' + inp(x.name, 'date_from', x.date_from, 'date') + '</td><td>' + inp(x.name, 'date_to', x.date_to, 'date') + '</td><td>' +
+                inp(x.name, 'v1', x.v1) + '</td><td>' + del(x.name) + '</td></tr>');
+        });
+        h.push('</tbody></table>' + addBtn('harvest', 'Harvest'));
+        var g = ['<table class="mr-table mr-list"><thead><tr><th class="lbl">Cost head</th>' + hv.map(function (x) {
+            return '<th>' + esc(x.label) + ' total cost</th><th>LBS</th><th>Cost / LBS</th>';
+        }).join('') + '<th></th></tr></thead><tbody>'];
+        var tot = hv.map(function () { return 0; });
+        heads.forEach(function (r) {
+            g.push('<tr class="item"><td class="lbl">' + inp(r.name, 'label', r.label, 'text', 'w-lbl') + '</td>' + hv.map(function (x, i) {
+                var v = Number(r[col(x)]) || 0;
+                tot[i] += v;
+                return '<td>' + inp(r.name, col(x), v) + '</td><td>' + num(x.v1, 2) + '</td><td>' + num(x.v1 ? v / x.v1 : 0, 4) + '</td>';
+            }).join('') + '<td>' + del(r.name) + '</td></tr>');
+        });
+        g.push('<tr class="sub"><td class="lbl">Total Cost</td>' + hv.map(function (x, i) {
+            return '<td>' + num(tot[i], 2) + '</td><td>' + num(x.v1, 2) + '</td><td><b>' + num(x.v1 ? tot[i] / x.v1 : 0, 4) + '</b></td>';
+        }).join('') + '<td></td></tr>');
+        var lbs = sum(hv.map(function (x) { return x.v1; })), all = sum(tot);
+        g.push('<tr class="grand"><td class="lbl">All harvests – weighted cost / LBS</td><td colspan="' + (hv.length * 3) + '" class="txt">' +
+            num(all) + ' ÷ ' + num(lbs, 2) + ' lbs = <b>' + num(lbs ? all / lbs : 0, 4) + '</b></td><td></td></tr></tbody></table>');
+        $body.html(card('VARIABLE COST WORKING', 'Harvest cost inputs · ' + (canEdit() ? 'edit any white box; SP & Cost Analysis and TSBC Profit & Loss recalculate' : 'read only'),
+            '<h5 class="mr-h">Harvests</h5><div class="mr-scroll">' + h.join('') + '</div><h5 class="mr-h">Cost by harvest</h5><div class="mr-scroll">' +
+            g.join('') + '</div>' + addBtn('harvest_cost', 'Cost head')));
+    }
+
+    // ------------------------------------------------------------ dialogs
+    function showAudit() {
+        frappe.call({ method: API + 'get_audit', args: { report: f.report.get_value() } }).then(function (r) {
+            var rows = r.message || [];
+            var html = rows.length ? '<table class="table table-sm mr-audit"><thead><tr><th>When</th><th>User</th><th>Row</th><th>Field</th><th>Old</th><th>New</th></tr></thead><tbody>' +
+                rows.map(function (x) {
+                    return '<tr><td>' + esc(frappe.datetime.str_to_user(x.when)) + '</td><td>' + esc(x.user) + '</td><td>' + esc(x.row) + ' <span class="text-muted">(' +
+                        esc(x.section) + ')</span></td><td>' + esc(x.field) + '</td><td>' + esc(x.old) + '</td><td>' + esc(x.new) + '</td></tr>';
+                }).join('') + '</tbody></table>' : '<p class="text-muted">No edits yet. The figures are as loaded from the workbook.</p>';
+            var dlg = new frappe.ui.Dialog({ title: __('Variable Cost change log – {0}', [f.report.get_value()]), size: 'extra-large',
+                fields: [{ fieldtype: 'HTML', fieldname: 'h', options: html }] });
+            dlg.show();
+        });
+    }
+    function showChecks() {
+        var d = state.data;
+        if (!d) return;
+        var c = d.checks, ar = c.ar, ok = function (b) { return b ? '<span class="mr-ok">✓</span>' : '<span class="mr-bad">✗</span>'; };
+        var html = '<table class="table table-sm"><tbody>' +
+            '<tr><td>' + ok(Math.abs(c.np_diff) <= 1) + ' Net profit (report) vs ERP Profit and Loss, ' + esc(period()) + '</td><td class="text-right">' + num(c.np, 2) +
+            ' vs ' + num(c.erp_np, 2) + ' (diff ' + num(c.np_diff, 2) + ')</td></tr>' +
+            '<tr><td>' + ok(Math.abs(d.notes.check_ytd) < 1) + ' Notes net profit agrees to the P&L</td><td class="text-right">' + num(d.notes.check_ytd) + '</td></tr>' +
+            '<tr><td>' + ok(Math.abs(ar.diff) <= 1) + ' Receivables: GL receivable balance vs Payment Ledger (AR ledger), today</td><td class="text-right">' +
+            num(ar.gl, 2) + ' vs ' + num(ar.ple, 2) + ' (diff ' + num(ar.diff, 2) + ')</td></tr>' +
+            '<tr><td>&nbsp;&nbsp;&nbsp;Outstanding on submitted Sales Invoices (rest = advances / journal entries)</td><td class="text-right">' + num(ar.si, 2) + '</td></tr>' +
+            (d.costing ? '<tr><td>' + ok(Math.abs(d.costing.checks.fixed_plus_box_vs_opex) <= 1) + ' Costing: fixed costs + overhead box = P&L operating expenses</td><td class="text-right">' +
+                num(d.costing.checks.fixed_plus_box_vs_opex, 2) + '</td></tr>' : '') +
+            '<tr><td>' + ok(!c.missing.length) + ' Accounts in the workbook layout that do not exist in the ERP</td><td class="text-right">' +
+            (c.missing.length ? esc(c.missing.join(', ')) : 'none') + '</td></tr></tbody></table>';
+        if (c.extras.length) {
+            html += '<h6>ERP accounts with postings that the workbook layout does not list (shown with * under their parent group)</h6><table class="table table-sm"><tbody>' +
+                c.extras.map(function (x) {
+                    return '<tr><td>' + esc(x.account) + '</td><td>' + esc(x.group) + '</td><td class="text-right">' + num(x.ytd, 2) + '</td></tr>';
+                }).join('') + '</tbody></table>';
+        }
+        new frappe.ui.Dialog({ title: __('Accountant checks – {0}', [d.company]), size: 'large', fields: [{ fieldtype: 'HTML', fieldname: 'h', options: html }] }).show();
+    }
+
+    // ------------------------------------------------------------ real time
+    var timer = null;
+    function soon() {
+        if (!f.auto.get_value()) return;
+        clearTimeout(timer);
+        timer = setTimeout(function () { if ($(wrapper).is(':visible')) load(); }, 8000);
+    }
+    ['Sales Invoice', 'Payment Entry', 'Journal Entry', 'Purchase Invoice', 'Stock Entry'].forEach(function (dt) {
+        if (frappe.realtime && frappe.realtime.doctype_subscribe) frappe.realtime.doctype_subscribe(dt);
+    });
+    frappe.realtime.on('list_update', function (msg) {
+        if (msg && ['Sales Invoice', 'Payment Entry', 'Journal Entry', 'Purchase Invoice', 'Stock Entry', 'Management Report Input'].indexOf(msg.doctype) >= 0) soon();
+    });
+    setInterval(function () { if (f.auto.get_value() && $(wrapper).is(':visible') && !document.hidden) load(); }, 5 * 60 * 1000);
+
+    load();
+};
