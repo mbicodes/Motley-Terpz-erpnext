@@ -1,10 +1,11 @@
-"""VRR Manufacturing (/app/vrr-manufacturing): rosin -> Vape Ready Rosin decarb runs.
+"""VRR Manufacturing (/app/vrr-manufacturing), Decarb tab: rosin -> Vape Ready Rosin or Food Grade oven runs.
+Filling & Packaging (vapes and jars) is in vrr_filling.py.
 
-One oven run holds one or more batches; one batch = one or more Tier 1/2/3 rosin inputs -> one VRR item.
+One oven run holds one or more batches; one batch = one or more Tier 1/2/3 rosin inputs -> one VRR or Food Grade item.
 Each batch is a standard BOM + Work Order + Job Card (operation Decarb) with two Stock Entries:
 - Start Run: Material Transfer for Manufacture, rosin -> WIP (METRC source packages are consumed here).
-- Complete Run: Manufacture. All rosin is consumed, the VRR row is the weighed output and the difference is the
-  standard Process Loss, so the full rosin cost carries into the VRR.
+- Complete Run: Manufacture. All rosin is consumed, the output row is the weighed output and the difference is the
+  standard Process Loss, so the full rosin cost carries into the output.
 Work Orders of one run share custom_oven_run_id. Start and Complete are all-or-nothing: they run in the request's one
 transaction, so an error on any batch leaves nothing behind.
 """
@@ -20,9 +21,12 @@ from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetim
 
 COMPANY = "Master Touch Manufacturing"
 OPERATION = "Decarb"
-ROUTING = "Rosin to VRR"
 DEFAULT_OVEN = "Vacuum Oven - Ai"
-VRR_GROUP = "VRR"
+# output type -> item group (and routing, item code prefix)
+OUTPUTS = {
+	"VRR": frappe._dict(group="VRR", routing="Rosin to VRR", prefix="VRR"),
+	"Food Grade": frappe._dict(group="Food Grade", routing="Rosin to Food Grade", prefix="FG"),
+}
 TIERS = ("Tier 1", "Tier 2", "Tier 3")
 TARGET_WAREHOUSE = "Main Storage - MTM"
 WIP_ACCOUNT_PARENT = "Work In Progress - MTM"
@@ -53,44 +57,57 @@ def _stamp(value):
 def get_setup():
 	"""Everything the New Oven Run dialog picks from. Served here so users need no read access to each DocType."""
 	_check(VIEW_ROLES)
+	stock = _stock(TIERS)
+	return {
+		"stock": stock,
+		"packages": _packages(TIERS),
+		"output_items": {t: _output_items(t) for t in OUTPUTS},
+		"suggestions": {t: _suggestions({r.item_code: r.item_name for r in stock}, t) for t in OUTPUTS},
+		"ovens": _ovens(),
+		"default_oven": DEFAULT_OVEN,
+		**_people(),
+		"now": _stamp(now_datetime()),
+	}
+
+
+def _stock(groups, uom=None):
+	"""Free stock per (item, warehouse) of these item groups, largest first per item."""
 	stock = frappe.db.sql(
-		"""
-		select b.item_code, i.item_name, i.item_group, b.warehouse, b.actual_qty
+		f"""
+		select b.item_code, i.item_name, i.item_group, i.stock_uom, b.warehouse, b.actual_qty
 		from tabBin b join tabItem i on i.name = b.item_code join tabWarehouse w on w.name = b.warehouse
-		where i.item_group in %(tiers)s and i.disabled = 0 and w.company = %(company)s and w.is_group = 0
-			and w.name != %(wip)s and b.actual_qty > 0
+		where i.item_group in %(groups)s and i.disabled = 0 and w.company = %(company)s and w.is_group = 0
+			and w.name != %(wip)s and b.actual_qty > 0 {"and i.stock_uom = %(uom)s" if uom else ""}
 		order by i.item_name, b.actual_qty desc
 		""",
-		{"tiers": TIERS, "company": COMPANY, "wip": _wip_warehouse()},
+		{"groups": tuple(groups), "company": COMPANY, "wip": _wip_warehouse(), "uom": uom},
 		as_dict=True,
 	)
-	reserved = _reserved({(r.item_code, r.warehouse) for r in stock})
+	reserved = _reserved({(r.item_code, r.warehouse) for r in stock}) if stock else {}
 	for r in stock:
 		r.available = flt(r.actual_qty - reserved.get((r.item_code, r.warehouse), 0), 3)
-	stock = [r for r in stock if r.available > 0]
+	return [r for r in stock if r.available > 0]
 
-	packages = frappe.db.sql(
+
+def _packages(groups):
+	return frappe.db.sql(
 		"""
 		select p.name, p.item_code, p.quantity, p.warehouse
 		from `tabMetrc Package` p join tabItem i on i.name = p.item_code
 		where p.status = 'Active' and p.quantity > 0 and i.item_group in %s
 		order by p.name
 		""",
-		(TIERS,),
+		(tuple(groups),),
 		as_dict=True,
 	)
+
+
+def _people():
 	return {
-		"stock": stock,
-		"packages": packages,
-		"vrr_items": _vrr_items(),
-		"suggestions": _suggestions({r.item_code: r.item_name for r in stock}),
-		"ovens": _ovens(),
-		"default_oven": DEFAULT_OVEN,
 		"employees": frappe.get_all(
 			"Employee", filters={"status": "Active"}, fields=["name", "employee_name"], order_by="employee_name"
 		),
 		"operator": frappe.db.get_value("Employee", {"user_id": frappe.session.user, "status": "Active"}, "name"),
-		"now": _stamp(now_datetime()),
 	}
 
 
@@ -99,10 +116,10 @@ def _ovens():
 	return ovens if DEFAULT_OVEN in ovens else [DEFAULT_OVEN, *ovens]
 
 
-def _vrr_items():
+def _output_items(output_type):
 	return frappe.get_all(
 		"Item",
-		filters={"item_group": VRR_GROUP, "disabled": 0},
+		filters={"item_group": OUTPUTS[output_type].group, "disabled": 0, "is_stock_item": 1},
 		fields=["name", "item_name"],
 		order_by="item_name",
 	)
@@ -118,20 +135,20 @@ def _reserved(pairs):
 
 
 def _strain(item_name):
-	"""'GRAPE LYFE - T2' / 'Mclaren -VRR' -> 'grapelyfe' / 'mclaren'."""
-	name = re.sub(r"\s*-?\s*\b(vrr(\s*t\d)?|t\d|tier\s*\d)\s*$", "", (item_name or "").strip(), flags=re.I)
+	"""'GRAPE LYFE - T2' / 'Mclaren -VRR' / 'Mclaren - FOOD GRADE' -> 'grapelyfe' / 'mclaren' / 'mclaren'."""
+	name = re.sub(r"\s*-?\s*\b(vrr(\s*t\d)?|food\s*grade|t\d|tier\s*\d)\s*$", "", (item_name or "").strip(), flags=re.I)
 	return re.sub(r"[^a-z0-9]", "", name.lower().replace("&", "and"))
 
 
-def _suggestions(rosins):
-	"""{rosin item: VRR item}: same strain name first, then the VRR last made from that rosin, then a close spelling."""
+def _suggestions(rosins, output_type):
+	"""{rosin item: output item}: same strain name first, then the one last made from that rosin, then a close spelling."""
 	by_strain = defaultdict(list)
-	for v in _vrr_items():
+	for v in _output_items(output_type):
 		key = _strain(v.item_name)
 		if key:
 			by_strain[key].append(v)
-	for same in by_strain.values():  # duplicates of a strain: the one named "... - VRR" first
-		same.sort(key=lambda v: "vrr" not in v.item_name.lower())
+	for same in by_strain.values():  # duplicates of a strain: the one named "... - VRR" / "... - Food Grade" first
+		same.sort(key=lambda v: output_type.lower() not in v.item_name.lower())
 	live = {v.name for same in by_strain.values() for v in same}
 	last = {}
 	if rosins:
@@ -173,28 +190,34 @@ def search_tags(txt=None):
 
 
 @frappe.whitelist()
-def create_vrr_item(strain):
-	"""New VRR item: item group VRR, UOM Gram, Moving Average, next VRR-##### code; accounts and warehouses per company
-	come from the newest VRR item."""
+def create_vrr_item(strain, output_type="VRR"):
+	"""New VRR or Food Grade item: UOM Gram, Moving Average, next VRR-##### / FG-##### code; accounts and warehouses per
+	company come from the newest item of the group."""
 	_check(RUN_ROLES)
-	strain = re.sub(r"\s*-?\s*\bvrr\s*$", "", (strain or "").strip(), flags=re.I).strip()
+	if output_type not in OUTPUTS:
+		frappe.throw(_("Select an output type."))
+	group, prefix = OUTPUTS[output_type].group, OUTPUTS[output_type].prefix
+	strain = re.sub(r"\s*-?\s*\b(vrr|food\s*grade)\s*$", "", (strain or "").strip(), flags=re.I).strip()
 	if not _strain(strain):
 		frappe.throw(_("Enter a strain name."))
-	same = next((v for v in _vrr_items() if _strain(v.item_name) == _strain(strain)), None)
+	same = next((v for v in _output_items(output_type) if _strain(v.item_name) == _strain(strain)), None)
 	if same:
 		frappe.throw(_("{0} already exists ({1}).").format(same.item_name, same.name))
 
-	last = frappe.db.sql("select max(cast(substring(name, 5) as unsigned)) from tabItem where name regexp '^VRR-[0-9]+$'")
+	last = frappe.db.sql(
+		"select max(cast(substring(name, %s) as unsigned)) from tabItem where name regexp %s",
+		(len(prefix) + 2, f"^{prefix}-[0-9]+$"),
+	)
 	number = cint(last[0][0]) + 1
-	while frappe.db.exists("Item", f"VRR-{number:05d}"):
+	while frappe.db.exists("Item", f"{prefix}-{number:05d}"):
 		number += 1
 
 	item = frappe.new_doc("Item")
 	item.update({
-		"item_code": f"VRR-{number:05d}",
-		"item_name": f"{strain} - VRR",
-		"description": f"{strain} - VRR",
-		"item_group": VRR_GROUP,
+		"item_code": f"{prefix}-{number:05d}",
+		"item_name": f"{strain} - {output_type}",
+		"description": f"{strain} - {output_type}",
+		"item_group": group,
 		"stock_uom": "Gram",
 		"valuation_method": "Moving Average",
 		"is_stock_item": 1,
@@ -203,7 +226,7 @@ def create_vrr_item(strain):
 	template = frappe.db.sql(
 		"""select i.name from tabItem i join `tabItem Default` d on d.parent = i.name and d.company = %s
 		where i.item_group = %s and i.stock_uom = 'Gram' and i.disabled = 0 order by i.creation desc limit 1""",
-		(COMPANY, VRR_GROUP),
+		(COMPANY, group),
 	)
 	if template:
 		source = frappe.get_doc("Item", template[0][0])
@@ -232,34 +255,45 @@ def _parse_batches(batches):
 		rows = [r for r in b.get("inputs") or [] if r.get("item_code")]
 		if not rows:
 			frappe.throw(_("Add at least one rosin input."), title=title)
-		inputs = []
-		for r in rows:
-			item = frappe.db.get_value("Item", r["item_code"], ["name", "item_name", "item_group", "stock_uom"], as_dict=True)
-			if not item or item.item_group not in TIERS:
-				frappe.throw(_("Only Tier 1, Tier 2 or Tier 3 rosin can be used."), title=title)
-			warehouse, qty, package = r.get("warehouse"), flt(r.get("qty"), 3), (r.get("package") or "").strip() or None
-			if not warehouse or frappe.db.get_value("Warehouse", warehouse, "company") != COMPANY:
-				frappe.throw(_("Select a source warehouse."), title=title)
-			if qty <= 0:
-				frappe.throw(_("Enter Qty In."), title=title)
-			if package:
-				if package in used:
-					frappe.throw(_("METRC package {0} is used twice.").format(package), title=title)
-				used.add(package)
-				where = frappe.db.get_value("Metrc Package", package, "warehouse")
-				if where and where != warehouse:
-					frappe.throw(_("METRC package {0} is in {1}.").format(package, where), title=title)
-			wanted[(item.name, warehouse)] += qty  # over all batches of the run
-			if wanted[(item.name, warehouse)] > _available(item.name, warehouse) + 0.0005:
-				frappe.throw(_("Qty exceeds available stock in the selected warehouse."), title=title)
-			inputs.append(frappe._dict(item_code=item.name, uom=item.stock_uom, warehouse=warehouse, qty=qty, package=package))
+		inputs = [
+			_parse_row(r, TIERS, _("Only Tier 1, Tier 2 or Tier 3 rosin can be used."), _("Enter Qty In."), title, wanted, used)
+			for r in rows
+		]
+		kind = b.get("output_type") or "VRR"
+		if kind not in OUTPUTS:
+			frappe.throw(_("Select an output type."), title=title)
 
 		vrr = b.get("vrr_item")
 		vrr = vrr and frappe.db.get_value("Item", vrr, ["name", "item_group", "stock_uom", "disabled"], as_dict=True)
-		if not vrr or vrr.item_group != VRR_GROUP or vrr.disabled:
-			frappe.throw(_("Select a VRR item."), title=title)
-		out.append(frappe._dict(vrr=vrr, inputs=inputs, qty=flt(sum(i.qty for i in inputs), 3)))
+		if not vrr or vrr.item_group != OUTPUTS[kind].group or vrr.disabled:
+			frappe.throw(_("Select a VRR item.") if kind == "VRR" else _("Select a Food Grade item."), title=title)
+		out.append(frappe._dict(vrr=vrr, routing=OUTPUTS[kind].routing, inputs=inputs, qty=flt(sum(i.qty for i in inputs), 3)))
 	return out
+
+
+def _parse_row(r, groups, wrong_group, no_qty, title, wanted, used):
+	"""One input row of a batch or a filling run. wanted: qty per (item, warehouse) so far, used: METRC packages so far,
+	both over the whole request."""
+	item = frappe.db.get_value(
+		"Item", r["item_code"], ["name", "item_name", "item_group", "stock_uom", "disabled"], as_dict=True)
+	if not item or item.item_group not in groups or item.disabled:
+		frappe.throw(wrong_group, title=title)
+	warehouse, qty, package = r.get("warehouse"), flt(r.get("qty"), 3), (r.get("package") or "").strip() or None
+	if not warehouse or frappe.db.get_value("Warehouse", warehouse, "company") != COMPANY:
+		frappe.throw(_("Select a source warehouse."), title=title)
+	if qty <= 0:
+		frappe.throw(no_qty, title=title)
+	if package:
+		if package in used:
+			frappe.throw(_("METRC package {0} is used twice.").format(package), title=title)
+		used.add(package)
+		where = frappe.db.get_value("Metrc Package", package, "warehouse")
+		if where and where != warehouse:
+			frappe.throw(_("METRC package {0} is in {1}.").format(package, where), title=title)
+	wanted[(item.name, warehouse)] += qty
+	if wanted[(item.name, warehouse)] > _available(item.name, warehouse) + 0.0005:
+		frappe.throw(_("Qty exceeds available stock in the selected warehouse."), title=title)
+	return frappe._dict(item_code=item.name, item_group=item.item_group, uom=item.stock_uom, warehouse=warehouse, qty=qty, package=package)
 
 
 def _available(item_code, warehouse):
@@ -306,23 +340,27 @@ def _by_item(inputs):
 
 
 def _make_bom(run, batch):
+	return _submit_bom(batch.vrr, batch.qty, batch.inputs, batch.routing, run.oven)
+
+
+def _submit_bom(output, qty, inputs, routing, workstation):
 	bom = frappe.new_doc("BOM")
 	bom.update({
-		"item": batch.vrr.name, "quantity": batch.qty, "uom": batch.vrr.stock_uom, "company": COMPANY,
-		"is_active": 1, "is_default": 0, "with_operations": 1, "routing": ROUTING,
+		"item": output.name, "quantity": qty, "uom": output.stock_uom, "company": COMPANY,
+		"is_active": 1, "is_default": 0, "with_operations": 1, "routing": routing,
 		"rm_cost_as_per": "Valuation Rate", "set_rate_of_sub_assembly_item_based_on_bom": 0,
 	})
-	for i in _by_item(batch.inputs):
+	for i in _by_item(inputs):
 		bom.append("items", {
 			"item_code": i.item_code, "qty": i.qty, "uom": i.uom, "stock_uom": i.uom, "conversion_factor": 1,
 			"source_warehouse": i.warehouse, "do_not_explode": 1, "include_item_in_manufacturing": 1,
 		})
 	for op in frappe.get_all(
-		"BOM Operation", filters={"parent": ROUTING, "parenttype": "Routing"},
+		"BOM Operation", filters={"parent": routing, "parenttype": "Routing"},
 		fields=["operation", "time_in_mins", "sequence_id"], order_by="idx",
 	):
 		bom.append("operations", {
-			"operation": op.operation, "workstation": run.oven, "time_in_mins": op.time_in_mins or 60,
+			"operation": op.operation, "workstation": workstation, "time_in_mins": op.time_in_mins or 60,
 			"sequence_id": op.sequence_id, "fixed_time": 1,
 		})
 	bom.flags.ignore_permissions = True
@@ -332,16 +370,22 @@ def _make_bom(run, batch):
 
 
 def _make_work_order(run, batch, bom):
-	wo = frappe.new_doc("Work Order")
-	wo.update({
-		"production_item": batch.vrr.name, "bom_no": bom.name, "qty": batch.qty, "company": COMPANY,
-		"use_multi_level_bom": 0, "skip_transfer": 0, "transfer_material_against": "Work Order",
-		"source_warehouse": batch.inputs[0].warehouse, "wip_warehouse": _wip_warehouse(),
-		"fg_warehouse": TARGET_WAREHOUSE, "planned_start_date": run.start,
+	return _submit_work_order(bom, batch.inputs, {
+		"skip_transfer": 0, "planned_start_date": run.start,
 		"custom_oven_run_id": run.id, "custom_oven_operator": run.operator, "custom_oven_notes": run.notes,
 	})
+
+
+def _submit_work_order(bom, inputs, values):
+	wo = frappe.new_doc("Work Order")
+	wo.update({
+		"production_item": bom.item, "bom_no": bom.name, "qty": bom.quantity, "company": COMPANY,
+		"use_multi_level_bom": 0, "transfer_material_against": "Work Order",
+		"source_warehouse": inputs[0].warehouse, "wip_warehouse": _wip_warehouse(), "fg_warehouse": TARGET_WAREHOUSE,
+		**values,
+	})
 	wo.get_items_and_operations_from_bom()
-	sources = {i.item_code: i.warehouse for i in reversed(batch.inputs)}
+	sources = {i.item_code: i.warehouse for i in reversed(inputs)}
 	for d in wo.required_items:
 		d.source_warehouse = sources[d.item_code]
 	wo.flags.ignore_permissions = True
@@ -406,12 +450,13 @@ def complete_run(oven_run_id, outputs, end=None):
 	entries = []
 	for name in open_wos:
 		wo = frappe.get_doc("Work Order", name)
+		kind = _output_type(frappe.db.get_value("BOM", wo.bom_no, "routing"))
 		o = outputs.get(name) or {}
 		out, title = flt(o.get("vrr_out"), 3), wo.item_name or wo.production_item
 		if out <= 0:
-			frappe.throw(_("Enter VRR output."), title=title)
+			frappe.throw(_("Enter {0} output.").format(_(kind)), title=title)
 		if out > flt(wo.qty) + 0.0005:
-			frappe.throw(_("VRR output cannot exceed rosin input."), title=title)
+			frappe.throw(_("{0} output cannot exceed rosin input.").format(_(kind)), title=title)
 		started = _started_at(name)
 		if not started:
 			frappe.throw(_("{0} has no material transfer. Start it first.").format(name), title=title)
@@ -421,6 +466,10 @@ def complete_run(oven_run_id, outputs, end=None):
 		entries.append(_manufacture(name, end, out, (o.get("tag") or "").strip() or None))
 	frappe.clear_messages()
 	return {"oven_run_id": oven_run_id, "stock_entries": entries}
+
+
+def _output_type(routing):
+	return next((t for t, o in OUTPUTS.items() if o.routing == routing), "VRR")
 
 
 def _started_at(work_order):
@@ -478,31 +527,35 @@ def _manufacture(work_order, end, out, tag):
 	se.insert()
 	se.submit()
 	if tag:
-		sources = ", ".join(frappe.get_all(
-			"Stock Entry Detail",
-			filters={"parent": ["in", frappe.get_all(
-				"Stock Entry", filters={"work_order": work_order, "purpose": MTFM, "docstatus": 1}, pluck="name")],
-				"custom_source_package": ["is", "set"]},
-			pluck="custom_source_package", order_by="idx",
-		))
-		if sources and len(sources) <= 140:
-			frappe.db.set_value("Metrc Package", tag, "source_tags", sources)
+		_set_source_tags(tag, frappe.get_all(
+			"Stock Entry", filters={"work_order": work_order, "purpose": MTFM, "docstatus": 1}, pluck="name"))
 	return se.name
+
+
+def _set_source_tags(tag, entries):
+	"""The new METRC package remembers the packages it was made from."""
+	sources = ", ".join(frappe.get_all(
+		"Stock Entry Detail", filters={"parent": ["in", entries], "custom_source_package": ["is", "set"]},
+		pluck="custom_source_package", order_by="idx",
+	))
+	if sources and len(sources) <= 140:
+		frappe.db.set_value("Metrc Package", tag, "source_tags", sources)
 
 
 # ------------------------------------------------------------------ board and report
 
 
 def _batches(where, values):
-	"""One dict per VRR Work Order (docstatus 1, oven run set) matching the extra condition."""
+	"""One dict per oven run Work Order (docstatus 1, oven run set) matching the extra condition."""
 	wos = frappe.db.sql(
 		f"""
 		select wo.name, wo.custom_oven_run_id as run, wo.custom_oven_operator as operator, wo.custom_oven_notes as notes,
-			wo.production_item, i.item_name, wo.qty, wo.status, wo.creation,
+			wo.production_item, i.item_name, wo.qty, wo.status, wo.creation, bom.routing,
 			(select o.workstation from `tabWork Order Operation` o where o.parent = wo.name order by o.idx limit 1) as oven,
 			m.name as manufacture_entry, m.process_loss_qty, timestamp(m.posting_date, m.posting_time) as end
 		from `tabWork Order` wo
 		left join tabItem i on i.name = wo.production_item
+		left join tabBOM bom on bom.name = wo.bom_no
 		left join `tabStock Entry` m on m.work_order = wo.name and m.purpose = 'Manufacture' and m.docstatus = 1
 		where wo.docstatus = 1 and wo.custom_oven_run_id is not null and wo.custom_oven_run_id != '' and {where}
 		order by wo.custom_oven_run_id desc, wo.creation, wo.name
@@ -548,7 +601,7 @@ def _batches(where, values):
 		loss = flt(w.process_loss_qty)
 		out.append(frappe._dict(
 			run=w.run, work_order=w.name, oven=w.oven, operator=w.operator, operator_name=people.get(w.operator) or w.operator,
-			notes=w.notes, vrr_item=w.production_item, vrr_name=w.item_name, done=done, stopped=w.status in ("Stopped", "Closed"),
+			notes=w.notes, output_type=_output_type(w.routing), vrr_item=w.production_item, vrr_name=w.item_name, done=done, stopped=w.status in ("Stopped", "Closed"),
 			start=_stamp(transfer[0].at if transfer else w.creation), end=_stamp(w.end),
 			inputs=[{
 				"item_code": r.item_code, "item_name": r.item_name, "tier": r.item_group, "warehouse": r.s_warehouse,
@@ -625,7 +678,7 @@ def _report_rows(f):
 			where.append(f"{column} = %({key})s")
 			values[key] = f[key]
 	rows = _batches(" and ".join(where), values)
-	return [r for r in rows if (not f.oven or r.oven == f.oven) and (not f.tier or f.tier in r.tiers)]
+	return [r for r in rows if (not f.output_type or r.output_type == f.output_type) and (not f.oven or r.oven == f.oven) and (not f.tier or f.tier in r.tiers)]
 
 
 @frappe.whitelist()
@@ -637,12 +690,13 @@ def get_report(filters=None):
 		"id": run_id, "date": max(r.end for r in batches)[:10], "batches": batches, **_totals(batches),
 	} for run_id, batches in _by_run(rows).items()]
 	runs.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
-	return {"runs": runs, "total": {"runs": len(runs), "batches": len(rows), **_totals(rows)}}
+	by_type = {t: flt(sum(r.vrr_out for r in rows if r.output_type == t), 3) for t in OUTPUTS}
+	return {"runs": runs, "total": {"runs": len(runs), "batches": len(rows), "by_type": by_type, **_totals(rows)}}
 
 
 @frappe.whitelist()
 def get_filter_options():
-	"""Values that occur on VRR runs, for the Decarb Loss filters."""
+	"""Values that occur on oven runs, for the Decarb Loss filters."""
 	_check(VIEW_ROLES)
 	base = "from `tabWork Order` wo {0} where wo.docstatus = 1 and wo.custom_oven_run_id != ''"
 	return {
@@ -652,7 +706,7 @@ def get_filter_options():
 			"join tabEmployee e on e.name = wo.custom_oven_operator") + " order by 2", as_dict=True),
 		"vrr_items": frappe.db.sql("select distinct i.name, i.item_name " + base.format(
 			"join tabItem i on i.name = wo.production_item") + " order by 2", as_dict=True),
-		"tiers": TIERS,
+		"tiers": TIERS, "output_types": list(OUTPUTS),
 	}
 
 
@@ -664,8 +718,8 @@ def export_report(filters=None):
 
 	data = get_report(filters)
 	table = [[_(c) for c in (
-		"Oven Run ID", "Date", "Oven", "Operator", "Work Order", "VRR Item", "VRR Item Name", "Input Items", "Tiers",
-		"Rosin In (g)", "VRR Out (g)", "Decarb Loss (g)", "Loss %", "Yield %",
+		"Oven Run ID", "Date", "Oven", "Operator", "Work Order", "Output Type", "Output Item", "Output Item Name", "Input Items", "Tiers",
+		"Rosin In (g)", "Output (g)", "Decarb Loss (g)", "Loss %", "Yield %",
 	)]]
 
 	def numbers(t):
@@ -674,12 +728,12 @@ def export_report(filters=None):
 	for run in data["runs"]:
 		for b in run["batches"]:
 			table.append([
-				b.run, b.end[:10], b.oven, b.operator_name, b.work_order, b.vrr_item, b.vrr_name,
+				b.run, b.end[:10], b.oven, b.operator_name, b.work_order, b.output_type, b.vrr_item, b.vrr_name,
 				", ".join(i["item_name"] or i["item_code"] for i in b.inputs), ", ".join(b.tiers), *numbers(b),
 			])
-		table.append([_("{0} total").format(run["id"]), run["date"], *[""] * 7, *numbers(run)])
-	table.append([_("Grand total"), *[""] * 8, *numbers(data["total"])])
-	provide_binary_file("VRR Decarb Loss", "xlsx", make_xlsx(table, "Decarb Loss").getvalue())
+		table.append([_("{0} total").format(run["id"]), run["date"], *[""] * 8, *numbers(run)])
+	table.append([_("Grand total"), *[""] * 9, *numbers(data["total"])])
+	provide_binary_file("Decarb Loss", "xlsx", make_xlsx(table, "Decarb Loss").getvalue())
 
 
 # ------------------------------------------------------------------ install
@@ -692,6 +746,9 @@ def install():
 	_install_fields()
 	_install_routing()
 	_install_wip_accounts()
+	from cannabis_management.api.vrr_filling import install as install_filling
+
+	install_filling()
 
 
 def _install_fields():
@@ -717,10 +774,15 @@ def _install_routing():
 		return
 	if not frappe.db.exists("Operation", OPERATION):
 		frappe.get_doc({"doctype": "Operation", "name": OPERATION, "workstation": DEFAULT_OVEN}).insert(ignore_permissions=True)
-	if not frappe.db.exists("Routing", ROUTING):
+	for o in OUTPUTS.values():
+		_install_one_routing(o.routing, OPERATION, DEFAULT_OVEN)
+
+
+def _install_one_routing(name, operation, workstation):
+	if not frappe.db.exists("Routing", name):
 		frappe.get_doc({
-			"doctype": "Routing", "routing_name": ROUTING,
-			"operations": [{"operation": OPERATION, "workstation": DEFAULT_OVEN, "time_in_mins": 60, "sequence_id": 1}],
+			"doctype": "Routing", "routing_name": name,
+			"operations": [{"operation": operation, "workstation": workstation, "time_in_mins": 60, "sequence_id": 1}],
 		}).insert(ignore_permissions=True)
 
 

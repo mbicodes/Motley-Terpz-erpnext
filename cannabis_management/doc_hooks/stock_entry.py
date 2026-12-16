@@ -118,14 +118,15 @@ def populate_micron_finished_goods(doc, method=None):
 
 
 def is_vrr_manufacture(doc):
-    return doc.purpose == "Manufacture" and bool(
-        doc.work_order and frappe.db.get_value("Work Order", doc.work_order, "custom_oven_run_id")
+    """Oven, vape and jar runs of the VRR Manufacturing page."""
+    return doc.purpose == "Manufacture" and bool(doc.work_order) and any(
+        frappe.db.get_value("Work Order", doc.work_order, ["custom_oven_run_id", "custom_fill_process"]) or ()
     )
 
 
 def set_vrr_difference_account(doc, method=None):
-    """One difference account on every row of a VRR oven run: the rosin out and the VRR in cancel each other on it, so
-    the value goes WIP -> Inventory with no COGS or Stock Adjustment posting. ERPNext resets the account of Manufacture
+    """One difference account on every row of a VRR page run: the materials out and the product in cancel each other on
+    it, so the value goes to Inventory with no COGS or Stock Adjustment posting. ERPNext resets the account of Manufacture
     rows to each item's own expense account on every validate."""
     if not is_vrr_manufacture(doc):
         return
@@ -197,7 +198,7 @@ def set_operating_cost_accounts(doc, method=None):
         return
 
     if is_vrr_manufacture(doc):
-        # VRR value = rosin value / VRR out. One oven holds several batches, so its hourly cost must not be
+        # product value = material value / output. One oven holds several batches, so its hourly cost must not be
         # added in full to each of them.
         doc.additional_costs = []
         return

@@ -38,10 +38,16 @@
 .vrr .vrr-tip { position: absolute; pointer-events: none; padding: 8px 12px; border-radius: 12px; background: var(--mg-surface); color: var(--mg-ink); box-shadow: var(--mg-shadow-lift); font-size: 12px; line-height: 17px; white-space: nowrap; }
 .vrr .vrr-tip b { font-size: 14px; }
 
+.vrr .vrr-reps { align-self: flex-start; }
+.vrr table.vrr-fill td { white-space: normal; vertical-align: top; }
+.vrr table.vrr-fill td:first-child, .vrr table.vrr-fill .vrr-docs { white-space: nowrap; }
+
 /* dialogs live on <body>, outside .vrr */
 .vrr-dlg { font-family: var(--mg-font); color: var(--mg-ink); font-size: 14px; display: flex; flex-direction: column; gap: 16px; }
 .vrr-dlg .vrr-head { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .vrr-dlg .vrr-head .wide { grid-column: 1 / -1; }
+.vrr-dlg .vrr-head.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.vrr-dlg .vrr-head .two { grid-column: span 2; }
 .vrr-dlg label { display: flex; flex-direction: column; gap: 4px; margin: 0; min-width: 0; font-size: 12px; font-weight: 500; color: var(--mg-muted); }
 .vrr-dlg .vrr-in { width: 100%; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--mg-line2); border-radius: 10px; background: var(--mg-surface); color: var(--mg-ink); font-size: 14px; font-weight: 400; }
 .vrr-dlg .vrr-in:focus { outline: none; border-color: var(--mg-accent); box-shadow: 0 0 0 3px var(--mg-accent-soft); }
@@ -57,11 +63,18 @@
 .vrr-dlg .vrr-tag .mg-btn { flex: none; width: 34px; height: 34px; border-radius: 10px; }
 .vrr-dlg .vrr-rows { display: flex; flex-direction: column; gap: 6px; }
 .vrr-dlg .vrr-row { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.5fr) 88px 104px minmax(0, 2fr) 28px; gap: 8px; align-items: center; }
+.vrr-dlg .vrr-row.part { grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.5fr) 88px 104px 28px; }
 .vrr-dlg .vrr-row-h { font-size: 12px; font-weight: 500; color: var(--mg-muted); }
 .vrr-dlg .vrr-row.bad [data-k="qty"], .vrr-dlg tr.bad [data-k="out"] { border-color: var(--mg-bad-fg); color: var(--mg-bad-fg); }
 .vrr-dlg .vrr-row.bad .vrr-avail, .vrr-dlg tr.bad td.num { color: var(--mg-bad-fg); }
 .vrr-dlg .vrr-batch-foot { display: flex; align-items: flex-end; gap: 12px; padding-top: 10px; border-top: 1px solid var(--mg-line); }
 .vrr-dlg .vrr-batch-foot label { flex: 0 1 340px; }
+.vrr-dlg .vrr-batch-foot label.vrr-type { flex: 0 0 140px; }
+.vrr-dlg .vrr-head .vrr-tag .vrr-in { flex: 1; width: auto; }
+.vrr-dlg .vrr-sum { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 0; padding-top: 10px; border-top: 1px solid var(--mg-line); }
+.vrr-dlg .vrr-sum dt { font-size: 12px; font-weight: 500; color: var(--mg-muted); }
+.vrr-dlg .vrr-sum dd { margin: 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.vrr-dlg .vrr-sum dd.vrr-bad { color: var(--mg-bad-fg); }
 .vrr-dlg .vrr-batch-foot .mg-hint { padding-bottom: 8px; }
 .vrr-dlg .vrr-total { margin-left: auto; text-align: right; }
 .vrr-dlg .vrr-total span { display: block; font-size: 12px; font-weight: 500; color: var(--mg-muted); }
@@ -85,11 +98,12 @@
 @media (max-width: 860px) {
 	.vrr { padding: 8px 12px 32px; }
 	.vrr .vrr-cols { grid-template-columns: minmax(0, 1fr); }
-	.vrr-dlg .vrr-head { grid-template-columns: minmax(0, 1fr); }
+	.vrr-dlg .vrr-head, .vrr-dlg .vrr-head.four { grid-template-columns: minmax(0, 1fr); }
+	.vrr-dlg .vrr-head .two { grid-column: auto; }
 	.vrr-dlg .vrr-batch-head, .vrr-dlg .vrr-batch-foot { flex-wrap: wrap; }
 	.vrr-dlg .vrr-batch-foot label { flex: 1 1 100%; }
 	.vrr-dlg .vrr-row-h { display: none; }
-	.vrr-dlg .vrr-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding-bottom: 10px; border-bottom: 1px solid var(--mg-line); }
+	.vrr-dlg .vrr-row, .vrr-dlg .vrr-row.part { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding-bottom: 10px; border-bottom: 1px solid var(--mg-line); }
 	.vrr-dlg .vrr-row [data-k="item"], .vrr-dlg .vrr-row [data-k="package"] { grid-column: 1 / -1; }
 	.vrr-dlg .vrr-avail:not(:empty)::after { content: " g available"; font-size: 12px; }
 }
