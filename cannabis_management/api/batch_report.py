@@ -276,12 +276,12 @@ REPORT_TEMPLATE = """
 <tr>
  <td><div class="br-k">Total FF In</div><div class="br-v">{{ g(t.ff_in, 0) }} g / {{ lbs }} lbs</div></td>
  <td><div class="br-k">Total Bubble Out</div><div class="br-v">{{ g(t.bubble_out, 0) }} g</div></td>
+ <td><div class="br-k">Total Bubble to Press</div><div class="br-v">{{ g(t.press_in, 0) }} g</div></td>
  <td><div class="br-k">Total Rosin Out</div><div class="br-v">{{ g(t.rosin_out, 0) }} g</div></td>
- <td></td>
 </tr>
 <tr>
  <td><div class="br-k">FF → Bubble (expected {{ p(r.expected_hash or None) }})</div><div class="br-v{% if t.low_bubble %} br-bad{% endif %}">{{ p(t.ff_to_bubble) }}</div></td>
- <td><div class="br-k">Bubble → Rosin (expected {{ p(r.expected_rosin or None) }})</div><div class="br-v{% if t.low_rosin %} br-bad{% endif %}">{{ p(t.bubble_to_rosin) }}</div></td>
+ <td><div class="br-k">Bubble → Rosin, of bubble pressed (expected {{ p(r.expected_rosin or None) }})</div><div class="br-v{% if t.low_rosin %} br-bad{% endif %}">{{ p(t.bubble_to_rosin) }}</div></td>
  <td><div class="br-k">FF → Rosin (expected {{ p(r.expected_overall or None) }})</div><div class="br-v{% if t.low_overall %} br-bad{% endif %}">{{ p(t.ff_to_rosin) }}</div></td>
  <td></td>
 </tr>
@@ -388,7 +388,7 @@ def _xlsx(r):
         ["Dispatch Date", format_date(r.dispatch_date) if r.dispatch_date else "", "Processing Type", r.processing_type],
         ["Strains", r.strains, "Work Orders", r.work_order_count, "Pending", len(r.pending)],
         ["Total FF In (g)", n(t.ff_in), "Total FF In (lbs)", n(flt(t.ff_in) / GRAMS_PER["lbs"], 2),
-         "Total Bubble Out (g)", n(t.bubble_out), "Total Rosin Out (g)", n(t.rosin_out)],
+         "Total Bubble Out (g)", n(t.bubble_out), "Total Bubble to Press (g)", n(t.press_in), "Total Rosin Out (g)", n(t.rosin_out)],
         ["FF → Bubble %", n(t.ff_to_bubble, 2), "Expected Hash %", r.expected_hash],
         ["Bubble → Rosin %", n(t.bubble_to_rosin, 2), "Expected Rosin %", r.expected_rosin],
         ["FF → Rosin %", n(t.ff_to_rosin, 2), "Expected FF → Rosin %", n(r.expected_overall, 3)],
@@ -442,6 +442,7 @@ EMAIL_TEMPLATE = """
 <table cellpadding="4" style="border-collapse:collapse">
 <tr><td>Total FF In</td><td><b>{{ g(t.ff_in, 0) }} g</b> ({{ lbs }} lbs)</td></tr>
 <tr><td>Total Bubble Out</td><td><b>{{ g(t.bubble_out, 0) }} g</b></td></tr>
+<tr><td>Total Bubble to Press</td><td><b>{{ g(t.press_in, 0) }} g</b></td></tr>
 <tr><td>Total Rosin Out</td><td><b>{{ g(t.rosin_out, 0) }} g</b></td></tr>
 <tr><td>FF → Bubble</td><td><b>{{ p(t.ff_to_bubble) }}</b> (expected {{ p(r.expected_hash or None) }})</td></tr>
 <tr><td>Bubble → Rosin</td><td><b>{{ p(t.bubble_to_rosin) }}</b> (expected {{ p(r.expected_rosin or None) }})</td></tr>

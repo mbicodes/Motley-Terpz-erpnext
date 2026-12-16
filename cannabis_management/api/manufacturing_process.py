@@ -1827,6 +1827,10 @@ def submit_tiering_stock_entries(doc, method=None):
         )
     for name in drafts:
         se = frappe.get_doc("Stock Entry", name)
+        if doc.get("project"):  # tiering / brick output traceable to its batch (spec 2026-12-16)
+            se.project = doc.project
+            for d in se.items:
+                d.project = doc.project
         se.flags.ignore_permissions = True
         se.submit()
 

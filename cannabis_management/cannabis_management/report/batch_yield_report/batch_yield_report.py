@@ -55,6 +55,7 @@ def _summary(r):
         {"label": _("Total FF In (g)"), "value": flt(t.ff_in, 0), "datatype": "Float"},
         {"label": _("Total FF In (lbs)"), "value": flt(flt(t.ff_in) / 453.592, 2), "datatype": "Float"},
         {"label": _("Total Bubble Out (g)"), "value": flt(t.bubble_out, 0), "datatype": "Float"},
+        {"label": _("Total Bubble to Press (g)"), "value": flt(t.press_in, 0), "datatype": "Float"},
         {"label": _("Total Rosin Out (g)"), "value": flt(t.rosin_out, 0), "datatype": "Float"},
         {"label": _("FF → Bubble % (exp {0})").format(r.expected_hash), "value": pct(t.ff_to_bubble), "datatype": "Percent", "indicator": ind(t.low_bubble)},
         {"label": _("Bubble → Rosin % (exp {0})").format(r.expected_rosin), "value": pct(t.bubble_to_rosin), "datatype": "Percent", "indicator": ind(t.low_rosin)},
