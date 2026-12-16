@@ -30,6 +30,7 @@
 .cbs-table tr.check td { color: #15803d; font-style: italic; }
 .cbs-table tr.gap td { height: 12px; border: 0; background: transparent; }
 .cbs-table .note { text-align: center; width: 60px; color: var(--text-muted); }
+.cbs-table th.note { color: #fff; }
 .cbs-table th.cur { font-weight: 500; font-size: 11px; }
 .cbs-table .muted { color: var(--text-muted); font-style: italic; }
 .cbs-sofp .lbl { min-width: 420px; }
