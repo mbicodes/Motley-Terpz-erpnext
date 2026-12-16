@@ -264,7 +264,7 @@ frappe.pages['sales-race'].on_page_load = function (wrapper) {
         h += '</div>';
 
         h += '<div class="sr-sec-head"><h2>Payments received</h2><span>' + plural(c.count, 'payment') +
-            ' · ' + money(c.total) + ' · allocated against Sales Invoices' + (Math.round(c.unallocated) ? ' · ' + money(c.unallocated) + ' not yet allocated' : '') + '</span></div>';
+            ' · ' + money(c.total) + ' · Payment Entries allocated to Sales Invoices and Journal Entry receipts' + (Math.round(c.unallocated) ? ' · ' + money(c.unallocated) + ' not yet allocated' : '') + '</span></div>';
         h += '<div class="sr-panel flush sr-pay"><table class="sr-table"><thead><tr><th>DATE</th><th>PAYMENT</th><th>CUSTOMER</th>' +
             '<th>SALES PERSON</th><th>MODE</th><th>REF NO</th><th>AGAINST</th><th class="r">AMOUNT</th></tr></thead><tbody>';
         if (!c.rows.length) h += '<tr><td colspan="8" class="sr-muted">No collection in this period.</td></tr>';
@@ -273,7 +273,7 @@ frappe.pages['sales-race'].on_page_load = function (wrapper) {
                 return '<a href="/app/' + frappe.router.slug(a.doctype) + '/' + encodeURIComponent(a.name) + '">' + esc(a.name) + '</a> <span class="sr-muted">' + money(a.amount) + '</span>';
             });
             if (x.unallocated) against.push('<span class="sr-muted">Unallocated ' + money(x.unallocated) + '</span>');
-            h += '<tr><td>' + frappe.datetime.str_to_user(x.date) + '</td><td><a href="/app/payment-entry/' + encodeURIComponent(x.name) + '">' + esc(x.name) + '</a>' +
+            h += '<tr><td>' + frappe.datetime.str_to_user(x.date) + '</td><td><a href="/app/' + frappe.router.slug(x.doctype || 'Payment Entry') + '/' + encodeURIComponent(x.name) + '">' + esc(x.name) + '</a>' +
                 (d.company ? '' : '<br><span class="sr-muted">' + esc(x.company) + '</span>') + '</td><td>' + esc(x.customer) + '</td><td>' +
                 x.reps.map(function (sp) { return '<span class="sr-link" data-rep="' + esc(sp) + '">' + esc(sp) + '</span>'; }).join(', ') +
                 '</td><td>' + esc(x.mode || '') + '</td><td>' + esc(x.ref_no || '') + '</td><td>' + (against.join('<br>') || '—') +
@@ -438,15 +438,15 @@ frappe.pages['sales-race'].on_page_load = function (wrapper) {
                 g.rows.forEach(function (x) {
                     var subOpen = !!dv.sub[x.name];
                     var paid = x.payments.length;
-                    h += '<tr class="srd-i' + (paid ? '' : ' no-sub') + '" data-i="' + esc(x.name) + '" tabindex="0"><td>' + (paid ? caret(subOpen) : '<span class="srd-caret blank"></span>') + link('Sales Invoice', x.name) + shareNote(x) +
+                    h += '<tr class="srd-i' + (paid ? '' : ' no-sub') + '" data-i="' + esc(x.name) + '" tabindex="0"><td>' + (paid ? caret(subOpen) : '<span class="srd-caret blank"></span>') + link(x.doctype || 'Sales Invoice', x.name) + shareNote(x) +
                         ' ' + statusTag(x.status) + '</td><td class="r sr-muted">' + (paid ? plural(paid, 'payment') : 'no payment') + '</td><td>' + esc(day(x.date)) + '</td>' +
-                        '<td>' + esc(day(x.due_date)) + (x.due ? '' : ' <span class="sr-muted">' + (x.due_date < d.from_date ? '(earlier)' : '(later)') + '</span>') + '</td>' +
+                        '<td>' + (x.doctype === 'Journal Entry' ? '<span class="sr-muted">—</span>' : esc(day(x.due_date)) + (x.due ? '' : ' <span class="sr-muted">' + (x.due_date < d.from_date ? '(earlier)' : '(later)') + '</span>')) + '</td>' +
                         '<td class="r' + (x.due ? '' : ' sr-muted') + '">' + money(x.due) + '</td><td class="r' + (x.collected ? ' sr-good' : ' sr-muted') + '">' + money(x.collected) + '</td>' +
                         '<td class="r ' + (Math.round(x.unpaid) > 0 ? 'sr-bad' : 'sr-muted') + '">' + money(x.unpaid) + '</td></tr>';
                     if (!subOpen || !paid) return;
                     h += '<tr class="srd-sub"><td colspan="7"><table class="srd-mini"><thead><tr><th>Date</th><th>Payment</th><th>Mode</th><th>Ref no</th><th class="r">Amount</th></tr></thead><tbody>' +
                         x.payments.map(function (p) {
-                            return '<tr><td>' + esc(day(p.date)) + '</td><td>' + link('Payment Entry', p.name) + '</td><td>' + esc(p.mode) + '</td><td>' + esc(p.ref_no) + '</td><td class="r">' + money(p.amount) + '</td></tr>';
+                            return '<tr><td>' + esc(day(p.date)) + '</td><td>' + link(p.doctype || 'Payment Entry', p.name) + '</td><td>' + esc(p.mode) + '</td><td>' + esc(p.ref_no) + '</td><td class="r">' + money(p.amount) + '</td></tr>';
                         }).join('') + '</tbody></table><div class="srd-mini-foot">Invoice total ' + money(x.grand_total) + '</div></td></tr>';
                 });
             });

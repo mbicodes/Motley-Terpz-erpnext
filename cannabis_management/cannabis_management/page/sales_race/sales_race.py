@@ -346,6 +346,27 @@ def _payments(first, last, company, excluded):
     return pes, refs
 
 
+def _je_receipts(first, last, company, excluded):
+    """Customer receipts booked by Journal Entry: credit rows to a Customer, not Credit Notes, not intercompany."""
+    return frappe.db.sql(
+        f"""
+        select je.name, je.posting_date, je.company, je.voucher_type, je.cheque_no,
+               jea.party, jea.credit, jea.reference_type, jea.reference_name, jea.idx,
+               coalesce(c.customer_name, jea.party) as party_name
+        from `tabJournal Entry Account` jea
+        join `tabJournal Entry` je on je.name = jea.parent
+        left join `tabCustomer` c on c.name = jea.party
+        where je.docstatus = 1 and jea.party_type = 'Customer' and jea.credit > 0
+          and ifnull(je.voucher_type, '') != 'Credit Note'
+          and je.posting_date between %(a)s and %(b)s
+          and jea.party not in %(ic)s
+          {"and je.company = %(company)s" if company else ""}
+        order by je.posting_date desc, je.name desc, jea.idx
+        """,
+        {"a": first, "b": last, "company": company, "ic": excluded}, as_dict=True,
+    )
+
+
 def _due(first, last, company, excluded):
     return frappe.db.sql(
         f"""
@@ -354,12 +375,15 @@ def _due(first, last, company, excluded):
                      then ple.amount else 0 end) as billed,
             sum(case when ple.voucher_type != 'Sales Invoice' and ple.posting_date < %(a)s
                      then ple.amount else 0 end) as settled,
-            sum(case when ple.voucher_type = 'Payment Entry' and ple.posting_date between %(a)s and %(b)s
+            sum(case when (ple.voucher_type = 'Payment Entry'
+                           or (ple.voucher_type = 'Journal Entry' and ifnull(je.voucher_type, '') != 'Credit Note'))
+                          and ple.posting_date between %(a)s and %(b)s
                      then ple.amount else 0 end) as paid,
             sum(case when ple.posting_date <= %(b)s then ple.amount else 0 end) as still_open
         from `tabSales Invoice` si
         join `tabPayment Ledger Entry` ple
             on ple.against_voucher_type = 'Sales Invoice' and ple.against_voucher_no = si.name and ple.delinked = 0
+        left join `tabJournal Entry` je on ple.voucher_type = 'Journal Entry' and je.name = ple.voucher_no
         where si.docstatus = 1 and si.is_return = 0 and si.due_date <= %(b)s
           and si.customer not in %(ic)s
           {"and si.company = %(company)s" if company else ""}
@@ -382,14 +406,17 @@ def _invoice_info(names):
 
 def _collections(first, last, as_of, company, excluded, names, emoji):
     pes, refs = _payments(first, last, company, excluded)
+    jes = _je_receipts(first, last, company, excluded)
     due_rows = _due(first, last, company, excluded)
     inv_names = {r.reference_name for rs in refs.values() for r in rs if r.reference_doctype == "Sales Invoice"}
+    inv_names |= {j.reference_name for j in jes if j.reference_type == "Sales Invoice" and j.reference_name}
     inv_names |= {r.name for r in due_rows}
     info = _invoice_info(inv_names)
     teams = _teams(
         {("Sales Invoice", n) for n in inv_names}
         | {("Customer", i.customer) for i in info.values()}
         | {("Customer", p.party) for p in pes if p.party_type == "Customer"}
+        | {("Customer", j.party) for j in jes}
     )
 
     def shares(inv, customer=None):
@@ -403,13 +430,20 @@ def _collections(first, last, as_of, company, excluded, names, emoji):
     by = {sp: blank() for sp in names}
     drill = {}
 
-    def drill_row(sp, inv, share):
+    def drill_row(sp, inv, share, je=None):
         rows = drill.setdefault(sp, {})
         row = rows.get(inv)
+        if row is None and je is not None:
+            # a Journal Entry receipt that is not against an invoice: its own row under the client
+            row = rows[inv] = {
+                "name": inv, "doctype": "Journal Entry", "customer": je.party, "customer_name": je.party_name,
+                "date": str(je.posting_date), "due_date": "", "grand_total": 0, "unpaid": 0,
+                "status": "On account", "share": flt(share, 4), "due": 0, "collected": 0, "payments": [],
+            }
         if row is None:
             h = info.get(inv) or frappe._dict()
             row = rows[inv] = {
-                "name": inv, "customer": h.customer, "customer_name": h.customer_name or h.customer,
+                "name": inv, "doctype": "Sales Invoice", "customer": h.customer, "customer_name": h.customer_name or h.customer,
                 "date": str(h.posting_date or ""), "due_date": str(h.due_date or ""),
                 "grand_total": flt(h.grand_total, 2), "unpaid": flt(h.outstanding_amount, 2),
                 "status": h.status or "", "share": flt(share, 4), "due": 0, "collected": 0, "payments": [],
@@ -430,7 +464,7 @@ def _collections(first, last, as_of, company, excluded, names, emoji):
                 row = drill_row(key, r.reference_name, share)
                 row["collected"] += amt * share
                 row["payments"].append({
-                    "name": p.name, "date": str(p.posting_date), "mode": p.mode_of_payment or "",
+                    "doctype": "Payment Entry", "name": p.name, "date": str(p.posting_date), "mode": p.mode_of_payment or "",
                     "ref_no": p.reference_no or "", "amount": flt(amt * share, 2),
                 })
         for key, v in split.items():
@@ -440,7 +474,7 @@ def _collections(first, last, as_of, company, excluded, names, emoji):
             o["collected"] += v
             o["payments"] += 1
         pay_rows.append({
-            "name": p.name, "date": str(p.posting_date), "customer": p.party_name or p.party,
+            "doctype": "Payment Entry", "name": p.name, "date": str(p.posting_date), "customer": p.party_name or p.party,
             "mode": p.mode_of_payment, "ref_no": p.reference_no, "company": p.company,
             "amount": amount, "received": flt(p.base_received_amount),
             "against": [{"doctype": r.reference_doctype, "name": r.reference_name, "amount": flt(r.allocated_amount)}
@@ -448,6 +482,43 @@ def _collections(first, last, as_of, company, excluded, names, emoji):
             "unallocated": flt(p.unallocated_amount),
             "reps": sorted(k for k, v in split.items() if abs(v) >= 0.005),
         })
+
+    by_je = {}
+    for j in jes:
+        by_je.setdefault(j.name, []).append(j)
+    for name, lines in by_je.items():
+        head = lines[0]
+        split, amount, against = {}, 0, []
+        for j in lines:
+            amt = flt(j.credit)
+            amount += amt
+            inv = j.reference_name if j.reference_type == "Sales Invoice" and j.reference_name else None
+            if inv:
+                against.append({"doctype": "Sales Invoice", "name": inv, "amount": amt})
+            for sp, share in shares(inv, j.party):
+                key = sp or UNASSIGNED
+                split[key] = split.get(key, 0) + amt * share
+                row = drill_row(key, inv or name, share, je=None if inv else j)
+                row["collected"] += amt * share
+                if not inv:
+                    row["grand_total"] = flt(row["grand_total"] + amt, 2)
+                row["payments"].append({
+                    "doctype": "Journal Entry", "name": name, "date": str(j.posting_date),
+                    "mode": j.voucher_type or "Journal Entry", "ref_no": j.cheque_no or "", "amount": flt(amt * share, 2),
+                })
+        for key, v in split.items():
+            if abs(v) < 0.005:
+                continue
+            o = by.setdefault(key, blank())
+            o["collected"] += v
+            o["payments"] += 1
+        pay_rows.append({
+            "doctype": "Journal Entry", "name": name, "date": str(head.posting_date), "customer": head.party_name,
+            "mode": head.voucher_type or "Journal Entry", "ref_no": head.cheque_no, "company": head.company,
+            "amount": amount, "received": amount, "against": against, "unallocated": 0,
+            "reps": sorted(k for k, v in split.items() if abs(v) >= 0.005),
+        })
+    pay_rows.sort(key=lambda x: (x["date"], x["name"]), reverse=True)
 
     for r in due_rows:
         due_date = getdate(r.due_date)
