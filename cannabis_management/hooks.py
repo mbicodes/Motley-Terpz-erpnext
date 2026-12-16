@@ -106,6 +106,7 @@ after_migrate = [
     "cannabis_management.production_flow_board.install",
     "cannabis_management.doc_hooks.job_card.install_custom_fields",
     "cannabis_management.api.manufacturing_process.install_custom_fields",
+    "cannabis_management.api.vrr_manufacturing.install",
     "cannabis_management.doc_hooks.stock_reconciliation.install_custom_fields",
     "cannabis_management.mt_dispatch.install.install",
     "cannabis_management.overrides.reports.install",
@@ -326,6 +327,7 @@ doc_events = {
             "cannabis_management.doc_hooks.stock_entry.populate_micron_finished_goods",
             "cannabis_management.doc_hooks.stock_entry.block_rosin_above_hash",
             "cannabis_management.doc_hooks.stock_entry.set_operating_cost_accounts",
+            "cannabis_management.doc_hooks.stock_entry.set_vrr_difference_account",
         ],
         "before_submit": [
             "cannabis_management.credit_and_ar.hold_engine.enforce_hold",

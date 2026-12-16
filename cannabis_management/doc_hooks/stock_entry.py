@@ -117,6 +117,25 @@ def populate_micron_finished_goods(doc, method=None):
     )
 
 
+def is_vrr_manufacture(doc):
+    return doc.purpose == "Manufacture" and bool(
+        doc.work_order and frappe.db.get_value("Work Order", doc.work_order, "custom_oven_run_id")
+    )
+
+
+def set_vrr_difference_account(doc, method=None):
+    """One difference account on every row of a VRR oven run: the rosin out and the VRR in cancel each other on it, so
+    the value goes WIP -> Inventory with no COGS or Stock Adjustment posting. ERPNext resets the account of Manufacture
+    rows to each item's own expense account on every validate."""
+    if not is_vrr_manufacture(doc):
+        return
+    account = frappe.get_cached_value("Company", doc.company, "stock_adjustment_account")
+    cost_center = next((d.cost_center for d in doc.items if d.is_finished_item), None)
+    for d in doc.items:
+        d.expense_account = account
+        d.cost_center = cost_center or d.cost_center
+
+
 def _build_cost_map(work_order_name, company):
     cost_map = {}
 
@@ -175,6 +194,12 @@ def _build_cost_map(work_order_name, company):
 
 def set_operating_cost_accounts(doc, method=None):
     if doc.purpose != "Manufacture" or not doc.work_order:
+        return
+
+    if is_vrr_manufacture(doc):
+        # VRR value = rosin value / VRR out. One oven holds several batches, so its hourly cost must not be
+        # added in full to each of them.
+        doc.additional_costs = []
         return
 
     cost_map = _build_cost_map(doc.work_order, doc.company)

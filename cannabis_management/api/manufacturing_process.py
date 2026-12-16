@@ -114,7 +114,8 @@ def get_dashboard(company=None):
     active_statuses = ["Open", "Work In Progress", "Material Transferred"]
     job_cards = frappe.get_all(
         "Job Card",
-        filters={**filters_jc, "status": ["in", active_statuses], "docstatus": ["<", 2]},
+        # Decarb = VRR oven runs: they have their own page (vrr-manufacturing)
+        filters={**filters_jc, "status": ["in", active_statuses], "docstatus": ["<", 2], "operation": ["!=", "Decarb"]},
         fields=[
             "name", "work_order", "production_item", "operation", "workstation",
             "status", "for_quantity", "total_completed_qty", "total_time_in_mins",
@@ -156,6 +157,7 @@ def get_dashboard(company=None):
 
     completed_today = frappe.db.count("Job Card", {
         "status": "Completed",
+        "operation": ["!=", "Decarb"],
         "modified": [">=", frappe.utils.add_days(frappe.utils.today(), -1)],
     })
 

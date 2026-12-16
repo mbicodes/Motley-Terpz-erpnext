@@ -15,5 +15,11 @@ class CMJobCard(JobCard):
 			return []
 		return super().get_time_logs(args, doctype, open_job_cards=open_job_cards)
 
+	def get_overlap_for(self, args, open_job_cards=None):
+		# VRR decarb: all batches of an oven run share the oven, so their times overlap on purpose
+		if self.operation == "Decarb":
+			return {}
+		return super().get_overlap_for(args, open_job_cards=open_job_cards)
+
 	def get_open_job_cards(self, employee, workstation=None):
 		return []
