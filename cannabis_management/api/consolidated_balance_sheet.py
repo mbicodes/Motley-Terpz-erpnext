@@ -166,22 +166,23 @@ def _months(from_month, to_month):
 	return out
 
 
-def build(from_month=None, to_month=None, eliminate=1):
+def build(from_month=None, to_month=None, eliminate=1, companies=COMPANIES):
 	today = getdate(nowdate())
 	to_month = getdate(to_month or add_months(get_first_day(today), -1))
 	from_month = getdate(from_month or to_month.replace(month=1))
 	months = _months(from_month, to_month)
 	keys = [m.strftime("%Y-%m") for m in months]
 	eliminate = cint(eliminate)
+	companies = tuple(companies)
 
 	accounts = {a.name: a for a in frappe.get_all(
-		"Account", filters={"company": ["in", COMPANIES], "is_group": 0},
+		"Account", filters={"company": ["in", companies], "is_group": 0},
 		fields=["name", "account_name", "root_type", "account_type", "parent_account", "company"])}
 	rows = frappe.db.sql(
 		"""select account, date_format(posting_date, '%%Y-%%m') as ym, sum(debit - credit) as amt
 		from `tabGL Entry` where is_cancelled = 0 and company in %(cos)s and posting_date <= %(end)s
 		group by account, ym""",
-		{"cos": COMPANIES, "end": get_last_day(months[-1])}, as_dict=True)
+		{"cos": companies, "end": get_last_day(months[-1])}, as_dict=True)
 	movement = defaultdict(dict)
 	for r in rows:
 		movement[r.account][r.ym] = flt(r.amt)
@@ -200,6 +201,7 @@ def build(from_month=None, to_month=None, eliminate=1):
 	zero = lambda: [0.0] * len(keys)
 	lines = defaultdict(zero)  # row key -> debit balances
 	labels, dyn_rows, petty, ic_rows, residual = {}, defaultdict(OrderedDict), defaultdict(zero), {}, defaultdict(zero)
+	ic_resid = {}
 	person_label = {}
 
 	def add(key, values):
@@ -225,8 +227,9 @@ def build(from_month=None, to_month=None, eliminate=1):
 				petty[pkey][i] += v
 		elif kind == "ic":
 			if eliminate:
-				for i, v in enumerate(values):
-					residual[acc][i] += v
+				# excluded: the IC balance leaves its line; what does not cancel goes to Temporary Accounts
+				add("ic_diff", values)
+				ic_resid[acc] = values
 			else:
 				rkey = "ic_" + acc
 				ic_rows[rkey] = (key, "{0} ({1})".format(label, frappe.get_cached_value("Company", a.company, "abbr")))
@@ -237,6 +240,8 @@ def build(from_month=None, to_month=None, eliminate=1):
 
 	for acc, values in residual.items():
 		add("temp_opening", values)
+	if eliminate:
+		dyn_rows["temp"]["ic_diff"] = "Inter-Company Elimination Difference"
 
 	# petty cash per person: positive net = asset, negative = employee payable
 	for pkey, values in sorted(petty.items()):
@@ -291,10 +296,12 @@ def build(from_month=None, to_month=None, eliminate=1):
 		("Debt-to-Equity Ratio (Total Liabilities / Owner's Equity)", [div(t["current_liabilities"][i], t["equity"][i]) for i in range(n)]),
 	]
 	residual_list = sorted(
-		({"account": acc, "company": accounts[acc].company, "value": flt(v[-1], 2)} for acc, v in residual.items() if abs(v[-1]) > 0.005),
+		({"account": acc, "company": accounts[acc].company, "value": flt(v[-1], 2), "ic": int(acc in ic_resid)} for acc, v in list(residual.items()) + list(ic_resid.items())
+			if abs(v[-1]) > 0.005),
 		key=lambda r: -abs(r["value"]))
 	return {
-		"companies": COMPANIES, "eliminate": eliminate,
+		"companies": companies, "eliminate": eliminate,
+		"ic_accounts": sorted(ic_resid), "ic_diff": [flt(v, 2) for v in lines.get("ic_diff", zero())],
 		"months": [{"key": k, "label": m.strftime("%b-%y"), "end": str(get_last_day(m))} for k, m in zip(keys, months)],
 		"sections": sections, "totals": t, "ratios": ratios, "residual": residual_list,
 	}
@@ -337,14 +344,73 @@ def _pick(data, idx):
 	return {"month": data["months"][idx], "sofp": sofp, "notes": notes}
 
 
+ENTITIES = [("TSBC", "TSBC Ranch", "TSBC RANCH"), ("MTM", "Master Touch Manufacturing", "MASTER TOUCH MANUFACTURING"),
+	("MT", "Motley Terpz", "MOTLEY TERPZ")]
+
+
+def _stamp():
+	return "|".join(str(frappe.db.sql(f"select max(modified) from `tab{dt}`")[0][0])
+		for dt in ("GL Entry", "Account", "Company"))
+
+
 @frappe.whitelist()
-def get_data(from_month=None, to_month=None, eliminate=1, report_month=None):
+def get_data(from_month=None, to_month=None, eliminate=1, report_month=None, nocache=0):
+	"""Consolidated sheet + statement / notes, and the balance sheet of each company (same layout, same IC switch)."""
 	_check()
+	import hashlib, json
+	key = "cbs:" + hashlib.md5(json.dumps([str(from_month), str(to_month), cint(eliminate), str(report_month), _stamp()]).encode()).hexdigest()
+	if not cint(nocache):
+		hit = frappe.cache().get_value(key)
+		if hit:
+			return hit
 	data = build(from_month, to_month, eliminate)
 	keys = [m["key"] for m in data["months"]]
 	want = (report_month or keys[-1])[:7]
 	data["report"] = _pick(data, keys.index(want) if want in keys else len(keys) - 1)
+	data["entities"] = []
+	for abbr, company, title in ENTITIES:
+		e = build(from_month, to_month, eliminate, companies=(company,))
+		data["entities"].append({"key": abbr, "company": company, "title": title, "sections": e["sections"],
+			"totals": e["totals"], "ratios": e["ratios"], "residual": e["residual"], "ic_diff": e["ic_diff"]})
+	data["built_at"] = frappe.utils.now()
+	frappe.cache().set_value(key, data, expires_in_sec=6 * 3600)
 	return data
+
+
+def _write_bs(wb, title, sheet_name, d, heads):
+	from openpyxl.styles import Font
+	bold = Font(bold=True)
+	ws = wb.create_sheet(sheet_name[:31])
+
+	def line(values, b=False):
+		ws.append(values)
+		if b:
+			for c in ws[ws.max_row]:
+				c.font = bold
+
+	line([title], True)
+	line(["Assets"] + heads, True)
+	t = d["totals"]
+	for s in d["sections"]:
+		if s["group"] == "ap":
+			line(["Total current assets"] + t["current_assets"], True)
+			line(["Total fixed assets"] + t["fixed_assets"], True)
+			line(["Total Assets"] + t["total_assets"], True)
+			line([])
+			line(["Liabilities and Owner's Equity"] + heads, True)
+		if s["group"] == "equity":
+			line(["Total current liabilities"] + t["current_liabilities"], True)
+		line([s["title"]] + s["total"], True)
+		for r in s["rows"]:
+			line(["    " + r["label"]] + r["values"])
+	line(["Total owner's equity"] + t["equity"], True)
+	line(["Total Liabilities and Owner's Equity"] + t["total_le"], True)
+	line(["Balance check (Assets - Liabilities & Equity)"] + t["check"])
+	line([])
+	line(["Financial Ratios"] + heads, True)
+	for label, vals in d["ratios"]:
+		line([label] + vals)
+	ws.column_dimensions["A"].width = 52
 
 
 @frappe.whitelist()
@@ -357,10 +423,9 @@ def export_xlsx(from_month=None, to_month=None, eliminate=1, report_month=None):
 
 	d = get_data(from_month, to_month, eliminate, report_month)
 	wb = Workbook()
-	ws = wb.active
-	ws.title = "Consolidated Balance Sheet"
 	bold = Font(bold=True)
 	heads = [m["label"] for m in d["months"]]
+	ic = "inter-company included" if not cint(eliminate) else "inter-company excluded (difference in Temporary Accounts)"
 
 	def line(sheet, values, b=False):
 		sheet.append(values)
@@ -368,33 +433,10 @@ def export_xlsx(from_month=None, to_month=None, eliminate=1, report_month=None):
 			for c in sheet[sheet.max_row]:
 				c.font = bold
 
-	line(ws, ["MTM + Motley Terpz + TSBC Consolidated Balance Sheet"], True)
-	line(ws, ["Assets"] + heads, True)
-	t = d["totals"]
-	for s in d["sections"]:
-		if s["group"] == "ap":
-			line(ws, ["Total current assets"] + t["current_assets"], True)
-			line(ws, ["Total fixed assets"] + t["fixed_assets"], True)
-			line(ws, ["Total Assets"] + t["total_assets"], True)
-			line(ws, [])
-			line(ws, ["Liabilities and Owner's Equity"] + heads, True)
-		if s["group"] == "equity":
-			line(ws, ["Total current liabilities"] + t["current_liabilities"], True)
-		line(ws, [s["title"]] + s["total"], True)
-		for r in s["rows"]:
-			line(ws, ["    " + r["label"]] + r["values"])
-	line(ws, ["Total owner's equity"] + t["equity"], True)
-	line(ws, ["Total Liabilities and Owner's Equity"] + t["total_le"], True)
-	line(ws, ["Balance check (Assets - Liabilities & Equity)"] + t["check"])
-	line(ws, [])
-	line(ws, ["Financial Ratios"] + heads, True)
-	for label, vals in d["ratios"]:
-		line(ws, [label] + vals)
-	ws.column_dimensions["A"].width = 52
-
 	r = d["report"]
-	s2 = wb.create_sheet("Statement of Fin Position")
-	line(s2, ["MTM + MOTLEY TERPZ + TSBC (CONSOLIDATED)"], True)
+	s2 = wb.active
+	s2.title = "Statement of Fin Position"
+	line(s2, ["MTM + MOTLEY TERPZ + TSBC (CONSOLIDATED) - " + ic], True)
 	line(s2, ["CONSOLIDATED STATEMENT OF FINANCIAL POSITION AS AT " + r["month"]["end"]], True)
 	line(s2, ["", "Note", r["month"]["label"]], True)
 	sf = r["sofp"]
@@ -426,6 +468,10 @@ def export_xlsx(from_month=None, to_month=None, eliminate=1, report_month=None):
 			line(s3, ["    " + label, v])
 		line(s3, ["", nte["total"]], True)
 	s3.column_dimensions["A"].width = 52
+
+	_write_bs(wb, "MTM + Motley Terpz + TSBC Consolidated Balance Sheet - " + ic, "Consolidated Balance Sheet", d, heads)
+	for e in d["entities"]:
+		_write_bs(wb, e["title"] + " BALANCE SHEET - " + ic, e["key"] + " Balance Sheet", e, heads)
 
 	buf = BytesIO()
 	wb.save(buf)
