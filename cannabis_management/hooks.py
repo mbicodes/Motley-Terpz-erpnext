@@ -109,6 +109,7 @@ after_migrate = [
     "cannabis_management.doc_hooks.job_card.install_custom_fields",
     "cannabis_management.api.manufacturing_process.install_custom_fields",
     "cannabis_management.api.vrr_manufacturing.install",
+    "cannabis_management.api.batch_report.install",
     "cannabis_management.doc_hooks.stock_reconciliation.install_custom_fields",
     "cannabis_management.mt_dispatch.install.install",
     "cannabis_management.overrides.reports.install",

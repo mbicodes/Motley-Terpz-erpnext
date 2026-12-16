@@ -908,3 +908,7 @@ html[data-theme="dark"] #page-manufacturing-process .mc-btn-secondary { backgrou
 #page-manufacturing-process .mc-wo-search { height: 34px; border: 0; border-radius: 17px; padding: 0 14px; background: rgba(255, 255, 255, .62);
   box-shadow: 0 1px 2px rgba(0, 0, 0, .06), inset 0 0 0 1px rgba(255, 255, 255, .6); min-width: 150px; }
 html[data-theme="dark"] #page-manufacturing-process .mc-wo-search { background: rgba(255, 255, 255, .12); color: #fff; }
+
+/* Batch Report / Close Batch dialogs */
+.mc-batch-report { overflow-x: auto; max-height: 65vh; overflow-y: auto; }
+.mc-cb-preview table td { vertical-align: middle; }

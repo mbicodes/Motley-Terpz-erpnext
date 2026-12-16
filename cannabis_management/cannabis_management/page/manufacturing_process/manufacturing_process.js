@@ -64,6 +64,8 @@ class ManufacturingRun {
 				<button class="mc-btn mc-btn-secondary" data-action="collapse_all">Collapse All</button>
 				<button class="mc-btn mc-btn-secondary" data-action="expand_all">Expand All</button>
 				<button class="mc-btn mc-btn-dashboard" data-action="open_dashboard" title="Open the Manufacturing Dashboard"><i class="ti ti-layout-dashboard" aria-hidden="true"></i> Switch to Dashboard</button>
+				<button class="mc-btn mc-btn-secondary" data-action="batch_report" title="Yield report for a whole batch (Project)"><i class="ti ti-report-analytics" aria-hidden="true"></i> Batch Report</button>
+				${this._can_close_batch() ? `<button class="mc-btn mc-btn-secondary" data-action="close_batch" title="Move the batch's output to Main Storage and email the report"><i class="ti ti-package-export" aria-hidden="true"></i> Close Batch</button>` : ""}
 				<button class="mc-btn mc-btn-primary" data-action="new_run">+ New Run</button>
 				<button class="mc-btn mc-btn-secondary" data-action="refresh">↻ Refresh</button>
 			</div>
@@ -590,6 +592,8 @@ class ManufacturingRun {
 			self._apply_filters();
 		});
 		$app.find('[data-action="clear_filters"]').click(() => self._clear_filters());
+		$app.find('[data-action="batch_report"]').click(() => self._open_batch_report());
+		$app.find('[data-action="close_batch"]').click(() => self._open_close_batch());
 
 		$app.on("click", '[data-action="release_run"]', async function () {
 			const $btn = $(this);
@@ -1958,6 +1962,156 @@ class ManufacturingRun {
 			clearInterval(this.timer_interval);
 			this.timer_interval = null;
 		}
+	}
+
+	// ---- Batch Report / Close Batch (spec 2026-12-16) ----
+	batch_api(method, args) {
+		return frappe.xcall("cannabis_management.api.batch_report." + method, args);
+	}
+
+	_can_close_batch() {
+		return frappe.user.has_role(["System Manager", "Manufacturing Manager", "Stock Manager"]);
+	}
+
+	async _batch_options(open_only) {
+		const rows = await this.batch_api("batch_projects", { open_only: open_only ? 1 : 0 });
+		return rows.map(r => ({
+			value: r.name,
+			label: `${r.project_name || r.name} (${r.name})${r.closed ? " · closed" : ""}`,
+		}));
+	}
+
+	_batch_download(project, fmt) {
+		window.open(`/api/method/cannabis_management.api.batch_report.download_batch_report?fmt=${fmt}&project=${encodeURIComponent(project)}`);
+	}
+
+	async _open_batch_report(project) {
+		const options = await this._batch_options(false);
+		const d = new frappe.ui.Dialog({
+			title: "Batch Report",
+			size: "extra-large",
+			fields: [
+				{ fieldname: "project", label: "Batch (Project)", fieldtype: "Autocomplete", options, reqd: 1,
+				  default: project || this.project_filter || "" },
+				{ fieldname: "out", fieldtype: "HTML" },
+			],
+			primary_action_label: "Generate",
+			primary_action: async ({ project }) => {
+				if (!project) return;
+				d.fields_dict.out.$wrapper.html('<div class="mc-loading">Loading…</div>');
+				try {
+					const r = await this.batch_api("get_batch_report", { project });
+					d.fields_dict.out.$wrapper.html(`<div class="mc-batch-report">${r.html}</div>`);
+					d._project = project;
+					d.$wrapper.find(".mc-br-action").prop("disabled", false);
+				} catch (e) {
+					d.fields_dict.out.$wrapper.html("");
+				}
+			},
+		});
+		const need = (fn) => () => { if (d._project) fn(d._project); };
+		d.add_custom_action("Print / PDF", need(p => this._batch_download(p, "pdf")), "mc-br-action");
+		d.add_custom_action("Export to Excel", need(p => this._batch_download(p, "xlsx")), "mc-br-action");
+		d.add_custom_action("Email", need(p => {
+			frappe.confirm(`Email the batch report for ${esc(p)} to the batch report recipients?`, async () => {
+				const r = await this.batch_api("email_batch_report", { project: p });
+				frappe.show_alert({ message: `Batch report emailed to ${(r.recipients || []).join(", ")}`, indicator: "green" }, 7);
+			});
+		}), "mc-br-action");
+		d.$wrapper.find(".mc-br-action").prop("disabled", true);
+		d.show();
+		if (d.get_value("project")) d.get_primary_btn().trigger("click");
+	}
+
+	async _open_close_batch() {
+		const options = await this._batch_options(true);
+		let preview = null;
+		const d = new frappe.ui.Dialog({
+			title: "Close Batch",
+			size: "extra-large",
+			fields: [
+				{ fieldname: "project", label: "Batch (Project)", fieldtype: "Autocomplete", options, reqd: 1,
+				  default: this.project_filter || "",
+				  change: () => { preview = null; d.fields_dict.out.$wrapper.html(""); d.set_primary_action("Preview", load); } },
+				{ fieldname: "out", fieldtype: "HTML" },
+			],
+		});
+		const load = async () => {
+			const project = d.get_value("project");
+			if (!project) return;
+			d.fields_dict.out.$wrapper.html('<div class="mc-loading">Checking the batch…</div>');
+			try {
+				preview = await this.batch_api("close_batch_preview", { project });
+			} catch (e) {
+				d.fields_dict.out.$wrapper.html("");
+				return;
+			}
+			d.fields_dict.out.$wrapper.html(this._close_batch_table(preview));
+			d.fields_dict.out.$wrapper.find(".mc-cb-all").on("change", function () {
+				d.fields_dict.out.$wrapper.find(".mc-cb-pick").prop("checked", $(this).prop("checked"));
+			});
+			d.set_primary_action("Confirm Transfer", confirm);
+		};
+		const confirm = async () => {
+			if (!preview) return;
+			const rows = [];
+			let bad = null;
+			d.fields_dict.out.$wrapper.find("tr[data-item]").each(function () {
+				const $tr = $(this);
+				if (!$tr.find(".mc-cb-pick").prop("checked")) return;
+				const qty = flt($tr.find(".mc-cb-qty").val(), 3);
+				const max = flt($tr.data("max"), 3);
+				if (qty > max + 0.0005) bad = $tr.data("item");
+				if (qty > 0) rows.push({ item_code: String($tr.data("item")), qty });
+			});
+			if (bad) { frappe.msgprint(`Qty exceeds stock in Finished Goods. (${esc(bad)})`); return; }
+			if (!rows.length) { frappe.msgprint("Tick at least one item to move."); return; }
+			d.disable_primary_action();
+			try {
+				const r = await frappe.xcall("cannabis_management.api.batch_report.close_batch", { project: preview.project, rows });
+				d.hide();
+				const link = `<a href="/app/stock-entry/${encodeURIComponent(r.stock_entry)}" target="_blank">${esc(r.stock_entry)}</a>`;
+				frappe.msgprint({
+					title: "Batch closed",
+					indicator: r.email_error ? "orange" : "green",
+					message: `${esc(preview.project_name)} moved to ${esc(preview.to_warehouse)} in ${link}.<br>` +
+						(r.email_error ? esc(r.email_error) : `Batch report emailed to ${esc((r.emailed || []).join(", "))}.`),
+				});
+			} catch (e) {
+				d.enable_primary_action();
+			}
+		};
+		d.set_primary_action("Preview", load);
+		d.show();
+		if (d.get_value("project")) load();
+	}
+
+	_close_batch_table(p) {
+		const fmt = (v) => flt(v, 3).toLocaleString(undefined, { maximumFractionDigits: 3 });
+		const rows = p.rows.map(r => `
+			<tr data-item="${esc(r.item_code)}" data-max="${r.qty}">
+				<td><input type="checkbox" class="mc-cb-pick" checked></td>
+				<td><b>${esc(r.item_name)}</b><div class="text-muted small">${esc(r.item_code)}</div></td>
+				<td>${esc(r.item_group)}</td>
+				<td class="text-right">${fmt(r.batch_qty)}</td>
+				<td class="text-right">${fmt(r.in_fg)}</td>
+				<td class="text-right"><input type="number" class="form-control input-sm mc-cb-qty text-right" min="0" max="${r.qty}" step="0.001" value="${r.qty}" style="width:110px;display:inline-block"> ${esc(r.uom)}</td>
+				<td>${r.package ? esc(r.package) : '<span class="text-muted">–</span>'}</td>
+			</tr>`).join("");
+		return `
+			<div class="mc-cb-preview">
+				<p>Moves the ticked items from <b>${esc(p.from_warehouse)}</b> to <b>${esc(p.to_warehouse)}</b> in one Material Transfer,
+				then emails the batch report to ${esc(p.recipients.join(", "))}. Nothing moves until you click <b>Confirm Transfer</b>.
+				Primes and bricks stay in Finished Goods.</p>
+				<table class="table table-bordered table-sm">
+					<thead><tr>
+						<th style="width:30px"><input type="checkbox" class="mc-cb-all" checked></th>
+						<th>Item</th><th>Item Group</th><th class="text-right">Batch Qty</th><th class="text-right">In Finished Goods</th>
+						<th class="text-right">Qty to Move</th><th>METRC Package</th>
+					</tr></thead>
+					<tbody>${rows}</tbody>
+				</table>
+			</div>`;
 	}
 
 	_fmt_secs(s) {
