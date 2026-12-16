@@ -109,6 +109,8 @@
 
 	function start() {
 		if (!window.frappe || !current_user() || current_user() === "Guest") return;
+		// users with "Skip Auto Logout" ticked on their User record (idle_logout.boot_session)
+		if (frappe.boot && frappe.boot.skip_auto_logout) return;
 
 		const stored = read();
 		if (stored && Date.now() - stored >= idle_ms) {

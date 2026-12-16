@@ -26,7 +26,7 @@ app_include_js = [
     # Renders My Dashboard and adds the pin button to every desk page.
     "/assets/cannabis_management/js/my_dashboard.js?v=5",
     "/assets/cannabis_management/js/login_location.js?v=5",
-    "/assets/cannabis_management/js/idle_logout.js?v=1",
+    "/assets/cannabis_management/js/idle_logout.js?v=2",
     "/assets/cannabis_management/js/about_branding.js?v=2",
     "/assets/cannabis_management/js/mlt_scene.js?v=2",
     "/assets/cannabis_management/js/mlt_greeting.js?v=2",
@@ -79,11 +79,13 @@ boot_session = [
     "cannabis_management.wash_plan_install.boot_session",
     "cannabis_management.press_plan_install.boot_session",
     "cannabis_management.glass.boot_session",
+    "cannabis_management.idle_logout.boot_session",
 ]
 
 before_migrate = ["cannabis_management.compat.install_frappe_shims"]
 
 after_migrate = [
+    "cannabis_management.idle_logout.install",
     "cannabis_management.cannabis_management.page.commission_dashboard.commission_dashboard.install",
     "cannabis_management.api.quotation_builder.install",
     "cannabis_management.crm_bridge.install",
