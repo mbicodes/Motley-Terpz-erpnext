@@ -8,6 +8,7 @@ undo later changes.
 import frappe
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
+from cannabis_management.work_management.access import is_open
 from cannabis_management.work_management.utils import DEFAULT_STATUSES, DEFAULT_TEMPLATE
 
 ROLES = ("Work Hub Admin", "Work Hub User")
@@ -20,21 +21,23 @@ TASK_FIELDS = {
 	"Task": [
 		{
 			"fieldname": "custom_work_hub_section",
+			"permlevel": 1,
 			"fieldtype": "Section Break",
 			"label": "Work Hub",
 			"insert_after": "depends_on_tasks",
 		},
 		{
 			"fieldname": "custom_work_list",
+			"permlevel": 1,
 			"fieldtype": "Link",
 			"label": "Work List",
 			"options": "Work List",
 			"insert_after": "custom_work_hub_section",
 			"search_index": 1,
-			"in_standard_filter": 1,
 		},
 		{
 			"fieldname": "custom_work_space",
+			"permlevel": 1,
 			"fieldtype": "Link",
 			"label": "Work Space",
 			"options": "Work Space",
@@ -45,6 +48,7 @@ TASK_FIELDS = {
 		},
 		{
 			"fieldname": "custom_work_folder",
+			"permlevel": 1,
 			"fieldtype": "Link",
 			"label": "Work Folder",
 			"options": "Work Folder",
@@ -54,11 +58,13 @@ TASK_FIELDS = {
 		},
 		{
 			"fieldname": "custom_work_hub_cb",
+			"permlevel": 1,
 			"fieldtype": "Column Break",
 			"insert_after": "custom_work_folder",
 		},
 		{
 			"fieldname": "custom_board_status",
+			"permlevel": 1,
 			"fieldtype": "Data",
 			"label": "Board Status",
 			"insert_after": "custom_work_hub_cb",
@@ -67,6 +73,7 @@ TASK_FIELDS = {
 		},
 		{
 			"fieldname": "custom_logged_minutes",
+			"permlevel": 1,
 			"fieldtype": "Int",
 			"label": "Logged Minutes",
 			"insert_after": "custom_board_status",
@@ -75,6 +82,7 @@ TASK_FIELDS = {
 		},
 		{
 			"fieldname": "custom_sort_order",
+			"permlevel": 1,
 			"fieldtype": "Float",
 			"label": "Sort Order",
 			"insert_after": "custom_logged_minutes",
@@ -82,6 +90,7 @@ TASK_FIELDS = {
 		},
 		{
 			"fieldname": "custom_checklist_section",
+			"permlevel": 1,
 			"fieldtype": "Section Break",
 			"label": "Checklist",
 			"insert_after": "custom_sort_order",
@@ -89,6 +98,7 @@ TASK_FIELDS = {
 		},
 		{
 			"fieldname": "custom_checklist",
+			"permlevel": 1,
 			"fieldtype": "Table",
 			"label": "Checklist",
 			"options": "Work Checklist Item",
@@ -136,6 +146,13 @@ def ensure_task_permissions():
 		add_permission("Task", USER_ROLE, 0)
 	for ptype in ("read", "write", "create", "report", "print", "email"):
 		update_permission_property("Task", USER_ROLE, 0, ptype, 1, validate=False)
+	# The Work Hub fields on Task sit at permlevel 1: only Work Hub roles see them.
+	for role in ROLES:
+		if not frappe.db.exists("Custom DocPerm", {"parent": "Task", "role": role, "permlevel": 1, "if_owner": 0}):
+			frappe.get_doc(
+				{"doctype": "Custom DocPerm", "parent": "Task", "parenttype": "DocType", "parentfield": "permissions",
+				 "role": role, "permlevel": 1, "read": 1, "write": 1}
+			).insert(ignore_permissions=True)
 	frappe.clear_cache(doctype="Task")
 
 
@@ -164,7 +181,7 @@ def ensure_due_notification():
 			"days_in_advance": 1,
 			"channel": "System Notification",
 			"send_to_all_assignees": 1,
-			"enabled": 1,
+			"enabled": 1 if is_open() else 0,
 			"module": "Work Management",
 			"condition": 'doc.custom_work_list and doc.status not in ("Completed", "Cancelled")',
 			"message": (

@@ -18,6 +18,8 @@ from cannabis_management.work_management.utils import (
 	throw_bad_status,
 )
 
+from cannabis_management.work_management.access import can_use, is_open
+
 MY_DASHBOARD = "My Dashboard"
 USER_ROLE = "Work Hub User"
 
@@ -163,7 +165,7 @@ def _notify_dependents(doc):
 			filters={"reference_type": "Task", "reference_name": row.name, "status": "Open"},
 			pluck="allocated_to",
 		):
-			if user != frappe.session.user:
+			if user != frappe.session.user and can_use(user):
 				notify(user, text, task=row.name, link=f"/app/work-hub/task/{row.name}")
 
 
@@ -229,6 +231,9 @@ def _full_name(user):
 
 
 def _queue_slack(users, text, task):
+	users = [u for u in users if can_use(u)]
+	if not users:
+		return
 	try:
 		from cannabis_management.mt_dispatch import notify as dispatch_notify
 
@@ -273,8 +278,8 @@ def user_before_insert(doc, method=None):
 
 
 def user_on_update(doc, method=None):
-	"""Anyone who becomes a desk user gets the Work Hub User role once."""
-	if doc.user_type != "System User" or doc.name in ("Administrator", "Guest"):
+	"""Once Work Hub is open, anyone who becomes a desk user gets Work Hub User."""
+	if doc.user_type != "System User" or doc.name in ("Administrator", "Guest") or not is_open():
 		return
 	before = doc.get_doc_before_save()
 	if before is not None and before.user_type == "System User":

@@ -24,7 +24,7 @@ app_include_js = [
     "/assets/cannabis_management/js/data_export_presets.js?v=2",
     "/assets/cannabis_management/js/connection_tool_menu.js?v=1",
     # Renders My Dashboard and adds the pin button to every desk page.
-    "/assets/cannabis_management/js/my_dashboard.js?v=6",
+    "/assets/cannabis_management/js/my_dashboard.js?v=7",
     "/assets/cannabis_management/js/login_location.js?v=5",
     "/assets/cannabis_management/js/idle_logout.js?v=2",
     "/assets/cannabis_management/js/about_branding.js?v=2",
@@ -688,7 +688,9 @@ _mt_dispatch_hooks.extend_scheduler_events(scheduler_events)
 # Work Hub (Work Management module): task hooks, Space-membership permissions, timers and digests
 from cannabis_management.work_management import hooks_wiring as _work_hub_hooks
 
-_work_hub_hooks.extend(doc_events, permission_query_conditions, has_permission, scheduler_events, after_migrate)
+_work_hub_hooks.extend(
+    doc_events, permission_query_conditions, has_permission, scheduler_events, after_migrate, boot_session
+)
 _mt_dispatch_hooks.extend_doctype_js(doctype_js)
 
 # infix_theme: the desk breadcrumb names the sidebar group a page belongs to.

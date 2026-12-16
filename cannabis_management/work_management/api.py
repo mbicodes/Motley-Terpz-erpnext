@@ -5,6 +5,7 @@ Every method checks access with the standard permission system
 permissions.py). Nothing trusts the client, and no method takes a user from it.
 """
 
+import functools
 import json
 import math
 
@@ -25,6 +26,7 @@ from frappe.utils import (
 )
 
 from cannabis_management.work_management import permissions as P
+from cannabis_management.work_management.access import ACCESS_ROLES, can_use
 from cannabis_management.work_management.utils import (
 	CLOSED_STATUSES,
 	PRIORITIES,
@@ -86,6 +88,18 @@ def _user():
 	return frappe.session.user
 
 
+def _gated(fn):
+	"""Only people who may use Work Hub reach these methods (see access.py)."""
+
+	@functools.wraps(fn)
+	def wrapper(*args, **kwargs):
+		if not can_use():
+			frappe.throw(_("Work Hub is not available to you yet."), frappe.PermissionError)
+		return fn(*args, **kwargs)
+
+	return wrapper
+
+
 def _parse(value):
 	if isinstance(value, str):
 		try:
@@ -99,15 +113,20 @@ def _parse(value):
 
 
 def _users():
+	"""People who can be assigned: Administrator and holders of a Work Hub role."""
+	holders = frappe.get_all(
+		"Has Role", filters={"role": ["in", list(ACCESS_ROLES)], "parenttype": "User"}, pluck="parent"
+	)
 	return frappe.get_all(
 		"User",
-		filters={"enabled": 1, "user_type": "System User", "name": ["not in", ["Administrator", "Guest"]]},
+		filters={"enabled": 1, "name": ["in", list(set(holders) | {"Administrator"})]},
 		fields=["name", "full_name", "user_image"],
 		order_by="full_name asc",
 	)
 
 
 @frappe.whitelist()
+@_gated
 def get_tree():
 	user = _user()
 	admin = P.is_admin(user)
@@ -213,6 +232,7 @@ def _row(name):
 
 
 @frappe.whitelist()
+@_gated
 def get_list(work_list):
 	doc = frappe.get_doc("Work List", work_list)
 	doc.check_permission("read")
@@ -240,6 +260,7 @@ def get_list(work_list):
 
 
 @frappe.whitelist()
+@_gated
 def get_my_tasks(include_done=0):
 	"""Work Hub tasks assigned to the session user, across every Space."""
 	status = ["in", ["Open", "Closed"]] if cint(include_done) else "Open"
@@ -332,6 +353,7 @@ def _timer_payload(user=None):
 
 
 @frappe.whitelist()
+@_gated
 def get_task(name):
 	doc = frappe.get_doc("Task", name)
 	doc.check_permission("read")
@@ -450,6 +472,12 @@ def _assign(task, users):
 	users = [u for u in users if u]
 	if not users:
 		return
+	blocked = [u for u in users if not can_use(u)]
+	if blocked:
+		frappe.throw(
+			_("{0} cannot use Work Hub yet, so they cannot be assigned.").format(", ".join(blocked)),
+			title=_("Not assigned"),
+		)
 	assign_to.add(
 		{
 			"assign_to": users,
@@ -463,6 +491,7 @@ def _assign(task, users):
 
 
 @frappe.whitelist()
+@_gated
 def create_task(work_list, subject, parent_task=None, board_status=None, assign_to_me=1, assignees=None,
 		exp_end_date=None, priority=None):
 	subject = (subject or "").strip()
@@ -499,6 +528,7 @@ def create_task(work_list, subject, parent_task=None, board_status=None, assign_
 
 
 @frappe.whitelist()
+@_gated
 def update_task(name, field, value=None):
 	if field not in EDITABLE:
 		frappe.throw(_("{0} cannot be changed here.").format(field))
@@ -520,11 +550,13 @@ def update_task(name, field, value=None):
 
 
 @frappe.whitelist()
+@_gated
 def set_board_status(task, status):
 	return update_task(task, "custom_board_status", status)
 
 
 @frappe.whitelist()
+@_gated
 def set_dates(name, start=None, end=None):
 	doc = frappe.get_doc("Task", name)
 	doc.exp_start_date = getdate(start) if start else None
@@ -534,6 +566,7 @@ def set_dates(name, start=None, end=None):
 
 
 @frappe.whitelist()
+@_gated
 def move_card(name, status, prev=None, next=None):
 	"""Board drag and drop: new column and position between two neighbours."""
 	doc = frappe.get_doc("Task", name)
@@ -554,6 +587,7 @@ def move_card(name, status, prev=None, next=None):
 
 
 @frappe.whitelist()
+@_gated
 def set_assignees(name, users):
 	from frappe.desk.form import assign_to
 
@@ -569,6 +603,7 @@ def set_assignees(name, users):
 
 
 @frappe.whitelist()
+@_gated
 def move_task(name, work_list):
 	"""Move a task (and its subtasks) to another list."""
 	doc = frappe.get_doc("Task", name)
@@ -597,6 +632,7 @@ def move_task(name, work_list):
 
 
 @frappe.whitelist()
+@_gated
 def delete_task(name):
 	doc = frappe.get_doc("Task", name)
 	if frappe.get_all("Task", filters={"parent_task": name}, limit_page_length=1):
@@ -606,6 +642,7 @@ def delete_task(name):
 
 
 @frappe.whitelist()
+@_gated
 def add_dependency(name, depends_on):
 	if name == depends_on:
 		frappe.throw(_("A task cannot wait on itself."))
@@ -619,6 +656,7 @@ def add_dependency(name, depends_on):
 
 
 @frappe.whitelist()
+@_gated
 def remove_dependency(name, depends_on):
 	doc = frappe.get_doc("Task", name)
 	if frappe.db.get_value("Task", depends_on, "parent_task") == name:
@@ -629,6 +667,7 @@ def remove_dependency(name, depends_on):
 
 
 @frappe.whitelist()
+@_gated
 def checklist(name, action, row=None, item=None, is_done=None):
 	doc = frappe.get_doc("Task", name)
 	rows = {r.name: r for r in doc.get("custom_checklist") or []}
@@ -686,11 +725,13 @@ def _check_can_log(task):
 
 
 @frappe.whitelist()
+@_gated
 def get_timer():
 	return _timer_payload()
 
 
 @frappe.whitelist()
+@_gated
 def start_timer(task):
 	doc = _check_can_log(task)
 	_stop_running(_user())
@@ -701,6 +742,7 @@ def start_timer(task):
 
 
 @frappe.whitelist()
+@_gated
 def stop_timer():
 	stopped = _stop_running(_user())
 	return {
@@ -710,6 +752,7 @@ def stop_timer():
 
 
 @frappe.whitelist()
+@_gated
 def add_time(task, minutes, date=None, note=None):
 	doc = _check_can_log(task)
 	minutes = cint(minutes)
@@ -730,6 +773,7 @@ def add_time(task, minutes, date=None, note=None):
 
 
 @frappe.whitelist()
+@_gated
 def delete_time_log(name):
 	log = frappe.get_doc("Work Time Log", name)
 	log.check_permission("delete")
@@ -755,6 +799,7 @@ def _members(rows):
 
 
 @frappe.whitelist()
+@_gated
 def get_space(space):
 	doc = frappe.get_doc("Work Space", space)
 	doc.check_permission("read")
@@ -772,6 +817,7 @@ def get_space(space):
 
 
 @frappe.whitelist()
+@_gated
 def save_space(space_name, space=None, color=None, icon=None, is_private=0, status_template=None, members=None,
 		description=None):
 	_only_admin()
@@ -807,6 +853,7 @@ def save_space(space_name, space=None, color=None, icon=None, is_private=0, stat
 
 
 @frappe.whitelist()
+@_gated
 def create_folder(space, folder_name):
 	folder_name = (folder_name or "").strip()
 	if not folder_name:
@@ -819,6 +866,7 @@ def create_folder(space, folder_name):
 
 
 @frappe.whitelist()
+@_gated
 def create_list(space, list_name, folder=None, project=None, status_template=None, list_template=None,
 		start_date=None):
 	list_name = (list_name or "").strip()
@@ -887,6 +935,7 @@ def _check_node(doctype):
 
 
 @frappe.whitelist()
+@_gated
 def rename_node(doctype, name, title):
 	_check_node(doctype)
 	title = (title or "").strip()
@@ -904,6 +953,7 @@ def rename_node(doctype, name, title):
 
 
 @frappe.whitelist()
+@_gated
 def archive_node(doctype, name, archived=1):
 	_check_node(doctype)
 	if doctype == "Work Space":
@@ -915,6 +965,7 @@ def archive_node(doctype, name, archived=1):
 
 
 @frappe.whitelist()
+@_gated
 def move_node(doctype, name, direction):
 	"""Move a space, folder or list one place up or down among its siblings."""
 	_check_node(doctype)
@@ -941,6 +992,7 @@ def move_node(doctype, name, direction):
 
 
 @frappe.whitelist()
+@_gated
 def move_list(work_list, folder=None):
 	doc = frappe.get_doc("Work List", work_list)
 	doc.folder = folder or None
@@ -949,6 +1001,7 @@ def move_list(work_list, folder=None):
 
 
 @frappe.whitelist()
+@_gated
 def update_list(work_list, project=None, status_template=None, description=None):
 	doc = frappe.get_doc("Work List", work_list)
 	doc.project = project or None
@@ -963,6 +1016,7 @@ def update_list(work_list, project=None, status_template=None, description=None)
 
 
 @frappe.whitelist()
+@_gated
 def get_project_strip(work_list):
 	doc = frappe.get_doc("Work List", work_list)
 	doc.check_permission("read")
@@ -1032,6 +1086,8 @@ def get_project_strip(work_list):
 def get_my_dashboard():
 	"""Everything the My Work section of My Dashboard shows, for the session user."""
 	user = _user()
+	if not can_use(user):
+		return {"hidden": 1}
 	today = getdate(nowdate())
 
 	names = frappe.get_all(

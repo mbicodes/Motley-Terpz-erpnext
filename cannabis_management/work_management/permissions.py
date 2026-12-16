@@ -21,7 +21,8 @@ tasks to people who could not see them before.
 import frappe
 from frappe.utils.caching import request_cache
 
-ADMIN_ROLES = {"System Manager", "Work Hub Admin"}
+from cannabis_management.work_management.access import can_use
+
 USER_ROLE = "Work Hub User"
 EDIT_ACCESS = {"admin", "Owner", "Member", "Public"}
 MANAGE_ACCESS = {"admin", "Owner"}
@@ -34,8 +35,12 @@ def _user(user=None):
 
 
 def is_admin(user=None) -> bool:
+	"""Administrator, Work Hub Admin, or a System Manager who may use Work Hub."""
 	user = _user(user)
-	return user == "Administrator" or bool(ADMIN_ROLES & set(frappe.get_roles(user)))
+	if user == "Administrator":
+		return True
+	roles = set(frappe.get_roles(user))
+	return "Work Hub Admin" in roles or ("System Manager" in roles and USER_ROLE in roles)
 
 
 @request_cache
@@ -143,6 +148,8 @@ def task_has_permission(doc, ptype=None, user=None, debug=False):
 
 	if not doc.get("custom_work_list"):
 		return None if _plain_task_allowed(doc, ptype, user) else False
+	if not can_use(user):
+		return False
 
 	space = doc.get("custom_work_space") or frappe.db.get_value("Work List", doc.custom_work_list, "space")
 	access = space_access(space, user)
@@ -163,6 +170,8 @@ def task_has_permission(doc, ptype=None, user=None, debug=False):
 
 def space_has_permission(doc, ptype=None, user=None, debug=False):
 	user = _user(user)
+	if not can_use(user):
+		return False
 	if is_admin(user):
 		return None
 	if (ptype or "read") in READ_PTYPES:
@@ -175,6 +184,8 @@ def space_has_permission(doc, ptype=None, user=None, debug=False):
 
 def _node_has_permission(doc, ptype, user):
 	user = _user(user)
+	if not can_use(user):
+		return False
 	if is_admin(user):
 		return None
 	access = space_access(doc.get("space"), user)
@@ -193,6 +204,8 @@ def list_has_permission(doc, ptype=None, user=None, debug=False):
 
 def time_log_has_permission(doc, ptype=None, user=None, debug=False):
 	user = _user(user)
+	if not can_use(user):
+		return False
 	if is_admin(user):
 		return None
 	return None if (doc.get("user") or user) == user else False
@@ -215,6 +228,8 @@ def _visible_spaces_sql(user) -> str:
 
 def space_query(user=None):
 	user = _user(user)
+	if not can_use(user):
+		return "1 = 0"
 	if is_admin(user):
 		return ""
 	u = frappe.db.escape(user)
@@ -226,6 +241,8 @@ def space_query(user=None):
 
 def folder_query(user=None):
 	user = _user(user)
+	if not can_use(user):
+		return "1 = 0"
 	if is_admin(user):
 		return ""
 	return f"`tabWork Folder`.space in {_visible_spaces_sql(user)}"
@@ -233,6 +250,8 @@ def folder_query(user=None):
 
 def list_query(user=None):
 	user = _user(user)
+	if not can_use(user):
+		return "1 = 0"
 	if is_admin(user):
 		return ""
 	return f"`tabWork List`.space in {_visible_spaces_sql(user)}"
@@ -240,6 +259,8 @@ def list_query(user=None):
 
 def time_log_query(user=None):
 	user = _user(user)
+	if not can_use(user):
+		return "1 = 0"
 	if is_admin(user):
 		return ""
 	return f"`tabWork Time Log`.user = {frappe.db.escape(user)}"
@@ -251,7 +272,7 @@ def task_query(user=None):
 		return ""
 	u = frappe.db.escape(user)
 	wh = "ifnull(`tabTask`.custom_work_list, '') != ''"
-	parts = [
+	parts = [] if not can_use(user) else [
 		f"({wh} and `tabTask`.custom_work_space in {_visible_spaces_sql(user)})",
 		f"({wh} and `tabTask`.owner = {u})",
 		f"({wh} and `tabTask`.name in (select t.reference_name from `tabToDo` t "
@@ -262,4 +283,4 @@ def task_query(user=None):
 		parts.append(f"not ({wh})")
 	elif scope == "owner":
 		parts.append(f"(not ({wh}) and `tabTask`.owner = {u})")
-	return "(" + " or ".join(parts) + ")"
+	return "(" + " or ".join(parts) + ")" if parts else "1 = 0"

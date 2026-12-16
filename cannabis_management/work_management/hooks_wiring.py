@@ -50,7 +50,8 @@ def _merge(target, key, handlers):
 	target[key] = list(existing) + [h for h in handlers if h not in existing]
 
 
-def extend(doc_events, permission_query_conditions, has_permission, scheduler_events, after_migrate):
+def extend(doc_events, permission_query_conditions, has_permission, scheduler_events, after_migrate,
+		boot_session=None):
 	for doctype, events in DOC_EVENTS.items():
 		target = doc_events.setdefault(doctype, {})
 		for event, handlers in events.items():
@@ -65,3 +66,5 @@ def extend(doc_events, permission_query_conditions, has_permission, scheduler_ev
 		_merge(cron, spec, handlers)
 	if f"{M}.install.install" not in after_migrate:
 		after_migrate.append(f"{M}.install.install")
+	if boot_session is not None and f"{M}.access.boot_session" not in boot_session:
+		boot_session.append(f"{M}.access.boot_session")

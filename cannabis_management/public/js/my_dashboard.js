@@ -485,11 +485,12 @@
 
 	function load_mywork(holder) {
 		const slot = holder.querySelector('[data-mywork]');
-		if (!slot) return Promise.resolve();
+		// Work Hub is shown only to people who may use it (boot flag from access.py)
+		if (!slot || !frappe.boot.work_hub) return Promise.resolve();
 		return frappe
 			.xcall(MYWORK_METHOD)
 			.then((d) => {
-				if (!slot.isConnected) return;
+				if (!slot.isConnected || !d || d.hidden) return;
 				slot.innerHTML = mywork_html(d);
 				mw_timer_chip(holder, d.timer);
 			})

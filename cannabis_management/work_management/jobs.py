@@ -4,6 +4,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, get_url, getdate, now_datetime, nowdate
 
+from cannabis_management.work_management.access import can_use
 from cannabis_management.work_management.utils import notify, task_label
 
 MAX_TIMER_HOURS = 12
@@ -55,7 +56,7 @@ def send_overdue_digest():
 		by_user.setdefault(r.user, {})[r.name] = r
 	today = getdate(nowdate())
 	for user, tasks in by_user.items():
-		if not frappe.db.get_value("User", user, "enabled"):
+		if not frappe.db.get_value("User", user, "enabled") or not can_use(user):
 			continue
 		tasks = list(tasks.values())
 		count = len(tasks)
