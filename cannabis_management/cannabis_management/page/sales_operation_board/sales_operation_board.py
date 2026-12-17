@@ -597,13 +597,51 @@ def _note_html(text):
 	return frappe.utils.escape_html(text).replace("\n", "<br>")
 
 
-# notes these authors write are private: only the author and Administrator see them (user request 2026-12-17: Matt)
+# notes these authors write are private: only the author and Administrator see them, until the author makes one
+# public (Comment.published = 1). User request 2026-12-17: Matt. Applies on the board and on the desk forms.
 PRIVATE_NOTE_AUTHORS = {"matt@motleyterpz.com"}
 
 
-def note_visible(owner, user=None):
+def note_visible(owner, user=None, published=0):
 	user = user or frappe.session.user
-	return owner not in PRIVATE_NOTE_AUTHORS or user in (owner, "Administrator")
+	return owner not in PRIVATE_NOTE_AUTHORS or cint(published) or user in (owner, "Administrator")
+
+
+def _filter_docinfo():
+	"""Drop private notes from the form timeline of a deal / account (docinfo built by frappe)."""
+	info = frappe.response.get("docinfo")
+	if info and info.get("doctype") in (DT, ACC) and info.get("comments"):
+		info["comments"] = [c for c in info["comments"] if note_visible(c.get("owner"), published=c.get("published"))]
+
+
+@frappe.whitelist()
+def getdoc(doctype, name):
+	from frappe.desk.form import load
+
+	out = load.getdoc(doctype, name)
+	_filter_docinfo()
+	return out
+
+
+@frappe.whitelist()
+def get_docinfo(doc=None, doctype=None, name=None):
+	from frappe.desk.form import load
+
+	out = load.get_docinfo(doc, doctype, name)
+	_filter_docinfo()
+	return out
+
+
+@frappe.whitelist()
+def set_note_public(comment, public):
+	"""Author (or Administrator) makes a private note public, or private again."""
+	c = frappe.get_doc("Comment", comment)
+	if c.reference_doctype not in (DT, ACC) or c.comment_type != "Comment":
+		frappe.throw(_("This is not a note on a Sales Pipeline deal or account."))
+	if frappe.session.user not in (c.owner, "Administrator"):
+		frappe.throw(_("Only the author can change who sees this note."), frappe.PermissionError)
+	c.db_set("published", 1 if cint(public) else 0, update_modified=False)
+	return _notes(c.reference_name, c.reference_doctype)
 
 
 def _notes(name, dt=DT):
@@ -612,11 +650,11 @@ def _notes(name, dt=DT):
 	rows = frappe.get_all(
 		"Comment",
 		filters={"reference_doctype": dt, "reference_name": name, "comment_type": "Comment"},
-		fields=["name", "content", "owner", "creation", "modified"],
+		fields=["name", "content", "owner", "creation", "modified", "published"],
 		order_by="creation desc",
 		limit_page_length=500,
 	)
-	rows = [c for c in rows if note_visible(c.owner, user)]
+	rows = [c for c in rows if note_visible(c.owner, user, c.published)]
 	return [
 		{
 			"name": c.name,
@@ -627,6 +665,9 @@ def _notes(name, dt=DT):
 			"edited": str(c.modified) if (c.modified and c.creation and (c.modified - c.creation).total_seconds() > 2) else None,
 			"can_edit": c.owner == user,
 			"can_delete": c.owner == user or manager,
+			# private-capable author: show Private badge + Make public / Make private
+			"private": c.owner in PRIVATE_NOTE_AUTHORS and not cint(c.published),
+			"can_publish": c.owner in PRIVATE_NOTE_AUTHORS and user in (c.owner, "Administrator"),
 		}
 		for c in rows
 	]
@@ -638,7 +679,7 @@ def _own_comment(comment, action):
 		frappe.throw(_("This is not a note on a Sales Pipeline deal or account."))
 	frappe.get_doc(c.reference_doctype, c.reference_name).check_permission("read")
 	user = frappe.session.user
-	if not note_visible(c.owner, user):
+	if not note_visible(c.owner, user, c.published):
 		frappe.throw(_("This note is private."), frappe.PermissionError)
 	allowed = c.owner == user or (action == "delete" and sales_ops.is_manager(user))
 	if not allowed:
@@ -2142,8 +2183,8 @@ def merge_accounts_preview(names):
 		})
 	deals = frappe.get_all(DT, filters={"pipeline_account": ("in", order)}, fields=["pipeline_account"])
 	notes = frappe.get_all("Comment", filters={"reference_doctype": ACC, "reference_name": ("in", order), "comment_type": "Comment"},
-		fields=["reference_name", "owner"])
-	notes = [r for r in notes if note_visible(r.owner)]
+		fields=["reference_name", "owner", "published"])
+	notes = [r for r in notes if note_visible(r.owner, published=r.published)]
 	count = lambda rows, key, n: sum(1 for r in rows if r.get(key) == n)  # noqa: E731
 	return {
 		"accounts": [{
@@ -2323,8 +2364,8 @@ def merge_deals_preview(names):
 		fields.append({"fieldname": f, "label": _(meta.get_label(f)), "values": shown, "default": order.index(defaults[f]),
 			"differ": len({v for v in shown if v}) > 1})
 	notes = frappe.get_all("Comment", filters={"reference_doctype": DT, "reference_name": ("in", order), "comment_type": "Comment"},
-		fields=["reference_name", "owner"])
-	notes = [r for r in notes if note_visible(r.owner)]
+		fields=["reference_name", "owner", "published"])
+	notes = [r for r in notes if note_visible(r.owner, published=r.published)]
 	return {
 		"accounts": [{
 			"name": d.name, "title": d.account, "status": d.stage, "owner_name": sales_ops.owner_label(s, d.deal_owner) if d.deal_owner else _("Unassigned"),

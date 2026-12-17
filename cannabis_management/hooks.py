@@ -580,6 +580,12 @@ scheduler_events = {
 override_whitelisted_methods = {
     "frappe.utils.change_log.get_versions": "cannabis_management.branding.get_versions",
 
+    # Sales Operation Board private notes (Matt): filtered out of the deal / account form timeline too
+    "frappe.desk.form.load.getdoc":
+        "cannabis_management.cannabis_management.page.sales_operation_board.sales_operation_board.getdoc",
+    "frappe.desk.form.load.get_docinfo":
+        "cannabis_management.cannabis_management.page.sales_operation_board.sales_operation_board.get_docinfo",
+
     "erpnext.selling.doctype.quotation.quotation.make_sales_order":
         "cannabis_management.overrides.quote_to_order.make_sales_order",
 

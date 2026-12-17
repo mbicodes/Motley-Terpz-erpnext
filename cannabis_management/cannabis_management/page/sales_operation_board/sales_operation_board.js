@@ -1952,11 +1952,12 @@
 
 		note_item(d, n) {
 			const editing = n.can_edit && this.editing(d, 'c:' + n.name);
-			const acts = !editing && (n.can_edit || n.can_delete) ? `<span class="sob-note-acts">
+			const acts = !editing && (n.can_edit || n.can_delete || n.can_publish) ? `<span class="sob-note-acts">
+				${n.can_publish ? `<button type="button" class="sob-link" data-note-pub="${esc(n.name)}" data-pub="${n.private ? 1 : 0}">${n.private ? __('Make public') : __('Make private')}</button>` : ''}
 				${n.can_edit ? `<button type="button" class="sob-link" data-note-edit="${esc(n.name)}">${__('Edit')}</button>` : ''}
 				${n.can_delete ? `<button type="button" class="sob-link danger" data-note-del="${esc(n.name)}">${__('Delete')}</button>` : ''}</span>` : '';
 			return `<article class="sob-noteitem">
-				<header><b>${esc(n.by)}</b><span class="sob-muted">${esc(fdt(n.on))}${n.edited ? ' · ' + __('edited') : ''}</span>${acts}</header>
+				<header><b>${esc(n.by)}</b><span class="sob-muted">${esc(fdt(n.on))}${n.edited ? ' · ' + __('edited') : ''}</span>${n.private ? `<span class="sob-badge manual" title="${__('Only you and Administrator see this note')}">${__('Private')}</span>` : ''}${acts}</header>
 				${editing ? `<textarea class="sob-note" rows="3" data-keep="c:${esc(n.name)}" data-note-input="${esc(n.name)}" aria-label="${__('Edit note')}">${esc(n.text)}</textarea>
 					<div class="sob-row-end"><button type="button" class="sob-btn sm" data-act="ed-cancel">${__('Cancel')}</button><button type="button" class="sob-btn primary sm" data-note-save="${esc(n.name)}">${__('Save')}</button></div>`
 				: `<div class="sob-note-text">${esc(n.text)}</div>`}
@@ -4706,6 +4707,17 @@
 					this.editor = null;
 					this.set_notes(name, notes);
 					frappe.show_alert({ message: __('Note updated'), indicator: 'green' });
+				});
+			});
+			$d.on('click', '[data-note-pub]', e => {
+				const id = $(e.currentTarget).attr('data-note-pub'), pub = $(e.currentTarget).attr('data-pub') === '1';
+				const name = this.state.sel;
+				frappe.confirm(pub ? __('Make this note public? Everyone who can open this deal will see it.')
+					: __('Make this note private? Only you and Administrator will see it.'), () => {
+					frappe.xcall(M + 'set_note_public', { comment: id, public: pub ? 1 : 0 }).then(notes => {
+						this.set_notes(name, notes);
+						frappe.show_alert({ message: pub ? __('Note is public') : __('Note is private'), indicator: 'green' });
+					});
 				});
 			});
 			$d.on('click', '[data-note-del]', e => {
