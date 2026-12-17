@@ -31,6 +31,7 @@ function esc(value) {
 
 frappe.pages['photo-vault'].on_page_load = function (wrapper) {
 	const page = frappe.ui.make_app_page({ parent: wrapper, title: __('Photo Vault'), single_column: true });
+	$(wrapper).addClass('mg-glass-page');
 	wrapper.photo_vault = new PhotoVault(page);
 };
 
@@ -52,33 +53,32 @@ class PhotoVault {
 		this.token = 0;
 
 		this.$root = $(`
-			<div class="pv">
-				<div class="pv-hero">
-					<div class="pv-hero-text">
-						<div class="pv-eyebrow" data-stat="warehouse">${__('In stock at Main Storage')}</div>
-						<h2 class="pv-title">${__('Photo Vault')}</h2>
+			<div class="pv mg" data-mg-native="1">
+				<div class="mg-bg" aria-hidden="true"><i></i></div>
+				<div class="pv-head">
+					<div class="pv-head-text">
+						<span class="mg-badge accent" data-stat="warehouse">${__('In stock at Main Storage')}</span>
 						<p class="pv-lede">${__('Drop a photo on any item to upload it. It is saved as a public image and set as the item’s picture.')}</p>
 					</div>
-					<div class="pv-stats">
-						<div class="pv-stat"><span class="pv-stat-n" data-stat="total">–</span><span class="pv-stat-l">${__('Items')}</span></div>
-						<div class="pv-stat"><span class="pv-stat-n" data-stat="with">–</span><span class="pv-stat-l">${__('With photo')}</span></div>
-						<div class="pv-stat"><span class="pv-stat-n" data-stat="missing">–</span><span class="pv-stat-l">${__('Missing')}</span></div>
-						<div class="pv-cover">
-							<div class="pv-cover-top"><span>${__('Coverage')}</span><b data-stat="pct">–</b></div>
-							<div class="pv-bar"><i data-stat="bar"></i></div>
-						</div>
-					</div>
+				</div>
+				<div class="mg-kpis pv-kpis">
+					<div class="mg-kpi"><div class="mg-kpi-label">${__('Items')}</div><div class="mg-kpi-value" data-stat="total">–</div><div class="mg-kpi-sub">${__('in stock')}</div></div>
+					<div class="mg-kpi good"><div class="mg-kpi-label">${__('With photo')}</div><div class="mg-kpi-value" data-stat="with">–</div><div class="mg-kpi-sub">${__('ready to show')}</div></div>
+					<div class="mg-kpi attn"><div class="mg-kpi-label">${__('Missing')}</div><div class="mg-kpi-value" data-stat="missing">–</div><div class="mg-kpi-sub">${__('need a photo')}</div></div>
+					<div class="mg-kpi pv-cover"><div class="mg-kpi-label">${__('Coverage')}</div><div class="mg-kpi-value" data-stat="pct">–</div><div class="pv-bar"><i data-stat="bar"></i></div></div>
 				</div>
 
-				<div class="pv-toolbar">
-					<div class="pv-seg" role="tablist">
-						<button type="button" data-view="missing" class="is-active">${__('Missing photo')} <span data-count="missing"></span></button>
-						<button type="button" data-view="with">${__('With photo')} <span data-count="with"></span></button>
-						<button type="button" data-view="all">${__('All')} <span data-count="total"></span></button>
-					</div>
-					<div class="pv-filters">
-						<input class="pv-input pv-search" type="search" placeholder="${__('Search item code, name or group')}">
-						<select class="pv-input pv-cat" aria-label="${__('Category')}"><option value="">${__('All categories')}</option></select>
+				<div class="mg-bar pv-toolbar">
+					<div class="mg-glass pv-glass">
+						<div class="pv-seg" role="tablist">
+							<button type="button" data-view="missing" class="mg-chip on" aria-pressed="true">${__('Missing photo')} <span data-count="missing"></span></button>
+							<button type="button" data-view="with" class="mg-chip" aria-pressed="false">${__('With photo')} <span data-count="with"></span></button>
+							<button type="button" data-view="all" class="mg-chip" aria-pressed="false">${__('All')} <span data-count="total"></span></button>
+						</div>
+						<span class="mg-sep"></span>
+						<input class="mg-in pv-search" type="search" placeholder="${__('Search item code, name or group')}">
+						<span class="mg-sep"></span>
+						<select class="mg-in pv-cat" aria-label="${__('Category')}"><option value="">${__('All categories')}</option></select>
 					</div>
 				</div>
 
@@ -86,7 +86,7 @@ class PhotoVault {
 				<div class="pv-grid"></div>
 				<div class="pv-foot">
 					<span class="pv-muted pv-shown"></span>
-					<button type="button" class="pv-btn pv-more pv-hidden">${__('Load more')}</button>
+					<button type="button" class="mg-btn pv-more pv-hidden">${__('Load more')}</button>
 				</div>
 				<div class="pv-sentinel"></div>
 				<input type="file" class="pv-file" accept="image/*" hidden>
@@ -109,6 +109,7 @@ class PhotoVault {
 		if (!head || !head.offsetParent) return;
 		const stick = Math.max(0, Math.round(head.getBoundingClientRect().bottom)) + 8;
 		this.$root.get(0).style.setProperty('--pv-stick', stick + 'px');
+		this.$root.get(0).style.setProperty('--mg-stick', stick + 'px');
 	}
 
 	// ── data ────────────────────────────────────────────────────────────────
@@ -411,8 +412,8 @@ class PhotoVault {
 			const view = $(e.currentTarget).attr('data-view');
 			if (view === this.state.view) return;
 			this.state.view = view;
-			$root.find('.pv-seg button').removeClass('is-active');
-			$(e.currentTarget).addClass('is-active');
+			$root.find('.pv-seg button').removeClass('on').attr('aria-pressed', 'false');
+			$(e.currentTarget).addClass('on').attr('aria-pressed', 'true');
 			this.reload();
 		});
 
