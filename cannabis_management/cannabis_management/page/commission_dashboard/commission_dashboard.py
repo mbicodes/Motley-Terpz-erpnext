@@ -165,6 +165,7 @@ def sync_invoice(si, rebuild=False, rerate_no_rate=False):
     existing = {r.sales_person: r for r in frappe.get_all(
         DT, filters={"sales_invoice": si.name},
         fields=["name", "sales_person", "status", "share_percent", "no_rate", "commission_amount"])}
+    _sync_header(si.name)
 
     if rebuild:
         for sp, row in existing.items():
@@ -203,6 +204,23 @@ def sync_invoice(si, rebuild=False, rerate_no_rate=False):
                 frappe.delete_doc(DT, row.name, ignore_permissions=True, force=True)
                 changed += 1
     return changed
+
+
+def _sync_header(invoice=None):
+    """Rows carry the invoice's posting date, customer and company, whatever their status. An invoice's posting date
+    can be moved after its rows were made, so copy it again. invoice=None: every row."""
+    cond, vals = "", {}
+    if invoice:
+        cond, vals = " and e.sales_invoice=%(si)s", {"si": invoice}
+    stale = frappe.db.sql("""select e.name from `tabSales Commission Entry` e
+        join `tabSales Invoice` si on si.name=e.sales_invoice
+        where (e.posting_date <=> si.posting_date) = 0 or (e.customer <=> si.customer) = 0
+            or (e.company <=> si.company) = 0{}""".format(cond), vals, pluck=True)
+    if stale:
+        frappe.db.sql("""update `tabSales Commission Entry` e join `tabSales Invoice` si on si.name=e.sales_invoice
+            set e.posting_date=si.posting_date, e.customer=si.customer, e.company=si.company
+            where e.name in %s""", (tuple(stale),))
+    return stale
 
 
 # ---------------------------------------------------------------- Sales Invoice hooks
@@ -424,13 +442,15 @@ def record_payment(entries, amount, account=None, mode=None, ref_no=None, ref_da
 
 @frappe.whitelist(methods=["POST"])
 def backfill(from_date=BACKFILL_FROM):
-    """Create rows for submitted invoices from from_date. Earned rows saved with No rate take the rep's rate if one
-    is set now. Safe to run again."""
+    """Create rows for submitted invoices whose posting date (not creation date) is on or after from_date.
+    Intercompany customers are skipped. Every existing row takes its invoice's posting date again. Earned rows saved
+    with No rate take the rep's rate if one is set now. Safe to run again."""
     _require_write()
+    redated = _sync_header()
     names = frappe.get_all("Sales Invoice", filters={"docstatus": 1, "posting_date": [">=", from_date]},
                            pluck="name", order_by="posting_date, name")
     changed = sum(sync_invoice(n, rerate_no_rate=True) for n in names)
-    return {"invoices": len(names), "rows_changed": changed}
+    return {"invoices": len(names), "rows_changed": changed, "rows_redated": len(redated)}
 
 
 # ---------------------------------------------------------------- reading
