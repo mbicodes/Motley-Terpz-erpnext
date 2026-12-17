@@ -597,6 +597,15 @@ def _note_html(text):
 	return frappe.utils.escape_html(text).replace("\n", "<br>")
 
 
+# notes these authors write are private: only the author and Administrator see them (user request 2026-12-17: Matt)
+PRIVATE_NOTE_AUTHORS = {"matt@motleyterpz.com"}
+
+
+def note_visible(owner, user=None):
+	user = user or frappe.session.user
+	return owner not in PRIVATE_NOTE_AUTHORS or user in (owner, "Administrator")
+
+
 def _notes(name, dt=DT):
 	user = frappe.session.user
 	manager = sales_ops.is_manager(user)
@@ -607,6 +616,7 @@ def _notes(name, dt=DT):
 		order_by="creation desc",
 		limit_page_length=500,
 	)
+	rows = [c for c in rows if note_visible(c.owner, user)]
 	return [
 		{
 			"name": c.name,
@@ -628,6 +638,8 @@ def _own_comment(comment, action):
 		frappe.throw(_("This is not a note on a Sales Pipeline deal or account."))
 	frappe.get_doc(c.reference_doctype, c.reference_name).check_permission("read")
 	user = frappe.session.user
+	if not note_visible(c.owner, user):
+		frappe.throw(_("This note is private."), frappe.PermissionError)
 	allowed = c.owner == user or (action == "delete" and sales_ops.is_manager(user))
 	if not allowed:
 		frappe.throw(
@@ -2130,7 +2142,8 @@ def merge_accounts_preview(names):
 		})
 	deals = frappe.get_all(DT, filters={"pipeline_account": ("in", order)}, fields=["pipeline_account"])
 	notes = frappe.get_all("Comment", filters={"reference_doctype": ACC, "reference_name": ("in", order), "comment_type": "Comment"},
-		fields=["reference_name"])
+		fields=["reference_name", "owner"])
+	notes = [r for r in notes if note_visible(r.owner)]
 	count = lambda rows, key, n: sum(1 for r in rows if r.get(key) == n)  # noqa: E731
 	return {
 		"accounts": [{
@@ -2310,7 +2323,8 @@ def merge_deals_preview(names):
 		fields.append({"fieldname": f, "label": _(meta.get_label(f)), "values": shown, "default": order.index(defaults[f]),
 			"differ": len({v for v in shown if v}) > 1})
 	notes = frappe.get_all("Comment", filters={"reference_doctype": DT, "reference_name": ("in", order), "comment_type": "Comment"},
-		fields=["reference_name"])
+		fields=["reference_name", "owner"])
+	notes = [r for r in notes if note_visible(r.owner)]
 	return {
 		"accounts": [{
 			"name": d.name, "title": d.account, "status": d.stage, "owner_name": sales_ops.owner_label(s, d.deal_owner) if d.deal_owner else _("Unassigned"),
