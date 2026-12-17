@@ -349,7 +349,7 @@
 			<div class="md-card md-panel">
 				<div class="md-panel-head">
 					<h4 class="md-panel-title">${__('My tasks')}</h4>
-					<a class="md-link" data-desk="1" href="/app/todo?status=Open&allocated_to=${encodeURIComponent(user)}">${__('View all')} →</a>
+					<a class="md-link" data-desk="1" href="${frappe.boot.work_hub ? '/app/work-hub' : '/app/todo?status=Open&reference_type=Task&allocated_to=' + encodeURIComponent(user)}">${__('View all')} →</a>
 				</div>
 				${rows ? `<ul class="md-list">${rows}</ul>` : `<div class="md-none">${__('No open tasks. Nice.')}</div>`}
 			</div>`;

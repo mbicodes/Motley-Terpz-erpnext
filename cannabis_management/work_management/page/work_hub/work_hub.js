@@ -42,9 +42,9 @@
 			this.collapsed = {};
 			this.include_done = 0;
 
-			const root = $(`<div class="wh-page">
+			const root = $(`<div class="wh-page" data-mg-native>
 				<aside class="wh-side" aria-label="${__("Spaces")}"></aside>
-				<section class="wh-main"><div class="wh-timer-bar" hidden></div><div class="wh-main-in"></div></section>
+				<section class="wh-main"><div class="wh-timer-bar wh-glass" hidden></div><div class="wh-main-in"></div></section>
 			</div>`).appendTo(page.main);
 			this.side = root.find(".wh-side")[0];
 			this.main = root.find(".wh-main-in")[0];
@@ -777,7 +777,7 @@
 					<div class="wh-crumb"><span class="wh-dot" style="background:${esc(l.color)}"></span>${crumb}${l.archived ? ` · <b>${__("Archived")}</b>` : ""}</div>
 					<div class="wh-titlebar">
 						<h2>${esc(l.list_name)}</h2>
-						<div class="wh-tabs" role="tablist">${VIEWS.map(
+						<div class="wh-tabs wh-glass" role="tablist">${VIEWS.map(
 							(v) => `<button type="button" role="tab" aria-selected="${this.view === v}" class="${this.view === v ? "on" : ""}" data-view="${v}">${__(v.charAt(0).toUpperCase() + v.slice(1))}</button>`
 						).join("")}</div>
 					</div>
@@ -848,8 +848,8 @@
 
 		table_head() {
 			return `<thead><tr>
-				<th class="c-task">${__("Task")}</th><th class="c-st">${__("Status")}</th><th class="c-who">${__("Assignees")}</th>
-				<th class="c-due">${__("Due")}</th><th class="c-pri">${__("Priority")}</th><th class="c-time">${__("Time logged")}</th></tr></thead>`;
+				<th class="c-task">${__("Task")}</th><th class="c-st" id="wh-h-status">${__("Status")}</th><th class="c-who">${__("Assignees")}</th>
+				<th class="c-due">${__("Due")}</th><th class="c-pri" id="wh-h-priority">${__("Priority")}</th><th class="c-time">${__("Time logged")}</th></tr></thead>`;
 		}
 
 		statuses_for(t) {
@@ -885,12 +885,12 @@
 					${kids.length ? `<button type="button" class="wh-caret-btn" data-toggle-task="${esc(t.name)}" aria-expanded="${open}" title="${open ? __("Hide subtasks") : __("Show subtasks")}">${open ? "▾" : "▸"}</button>` : `<span class="wh-caret-sp"></span>`}
 					<div class="wh-t-text"><a href="/app/work-hub/task/${encodeURIComponent(t.name)}" class="wh-t-name" data-open="${esc(t.name)}">${esc(t.subject)}</a>
 					${meta.length ? `<div class="wh-t-meta">${meta.join(" · ")}</div>` : ""}</div></div></td>
-				<td class="c-st"><select class="wh-st-sel" style="${wh.status_style(color)}" data-f="custom_board_status" data-name="${esc(t.name)}" ${ro} aria-label="${__("Status")}">
+				<td class="c-st"><select class="wh-st-sel" style="${wh.status_style(color)}" data-f="custom_board_status" data-name="${esc(t.name)}" ${ro} aria-labelledby="wh-h-status">
 					${statuses.map((s) => `<option ${s.label === t.custom_board_status ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></td>
 				<td class="c-who"><button type="button" class="wh-people-btn" data-people="${esc(t.name)}" ${ro} title="${__("Change assignees")}">
 					${t.assignees.length ? wh.avatars(t.assignees, 24) : `<span class="wh-muted">+</span>`}</button></td>
 				<td class="c-due"><input type="date" class="wh-date ${due.cls}" data-f="exp_end_date" data-name="${esc(t.name)}" value="${esc(t.exp_end_date || "")}" ${ro} aria-label="${__("Due date")}"></td>
-				<td class="c-pri"><select class="wh-pri p-${esc(t.priority || "Medium")}" data-f="priority" data-name="${esc(t.name)}" ${ro} aria-label="${__("Priority")}">
+				<td class="c-pri"><select class="wh-pri p-${esc(t.priority || "Medium")}" data-f="priority" data-name="${esc(t.name)}" ${ro} aria-labelledby="wh-h-priority">
 					${wh.PRIORITIES.map((p) => `<option ${p === t.priority ? "selected" : ""}>${p}</option>`).join("")}</select></td>
 				<td class="c-time">${esc(wh.minutes(t.minutes))}</td></tr>`;
 			if (kids.length && open) kids.forEach((k) => (html += this.task_row(k, depth + 1, opts)));
@@ -977,8 +977,20 @@
 			const kids = {};
 			this.data.tasks.forEach((t) => t.parent_task && (kids[t.parent_task] = (kids[t.parent_task] || 0) + 1));
 			const can_add = this.data.list.can_edit;
+			const list_project = this.data.list.project;
+			const people = (users) => {
+				if (!users.length) return `<span class="wh-who none">${__("Unassigned")}</span>`;
+				const names = users.slice(0, 2).map((u) => esc(wh.user_name(u).split(" ")[0])).join(", ");
+				const more = users.length > 2 ? ` +${users.length - 2}` : "";
+				return `<span class="wh-who">${wh.avatars(users, 22)}<span class="wh-who-names">${names}${more}</span></span>`;
+			};
 			const card = (t) => {
 				const due = wh.due(t.exp_end_date, t.closed);
+				const project = t.project || list_project;
+				const tags = [];
+				if (project) tags.push(`<span class="wh-tag wh-tag-proj" title="${__("Project")}">${esc(project)}</span>`);
+				tags.push(`<span class="wh-tag wh-tag-pri p-${esc(t.priority || "Medium")}">${esc(t.priority || "Medium")}</span>`);
+				if (t.waits) tags.push(`<span class="wh-tag wh-tag-wait">${__("Waits on {0}", [t.waits])}</span>`);
 				const meta = [];
 				if (t.checklist.total) meta.push(`<span title="${__("Checklist")}">☑ ${t.checklist.done}/${t.checklist.total}</span>`);
 				if (kids[t.name]) meta.push(`<span>${__("{0} subtasks", [kids[t.name]])}</span>`);
@@ -986,10 +998,10 @@
 				return `<div class="wh-card ${t.closed ? "closed" : ""}" data-name="${esc(t.name)}">
 					${t.parent_task ? `<div class="wh-card-parent">↳ ${esc(subjects[t.parent_task] || t.parent_task)}</div>` : ""}
 					<a href="/app/work-hub/task/${encodeURIComponent(t.name)}" class="wh-card-title" data-open="${esc(t.name)}" draggable="false">${esc(t.subject)}</a>
+					<div class="wh-card-tags">${tags.join("")}</div>
 					${meta.length ? `<div class="wh-card-meta">${meta.join("")}</div>` : ""}
-					<div class="wh-card-foot">${wh.avatars(t.assignees, 22) || `<span></span>`}
-						${t.exp_end_date ? `<span class="wh-due-tag ${due.cls}">${esc(due.label)}</span>` : ""}</div>
-					${t.priority === "Urgent" || t.priority === "High" ? `<span class="wh-card-pri p-${esc(t.priority)}">${esc(t.priority)}</span>` : ""}
+					<div class="wh-card-foot">${people(t.assignees)}
+						<span class="wh-due-tag ${t.exp_end_date ? due.cls : "none"}">${t.exp_end_date ? esc(due.label) : __("No due date")}</span></div>
 				</div>`;
 			};
 			host.innerHTML = `<div class="wh-board">${statuses
@@ -1148,7 +1160,36 @@
 		});
 	};
 
+	// The desk sidebar folds away on Work Hub (its own Space tree is the sidebar here)
+	// and comes back as the user had it once they leave. localStorage is not touched,
+	// so the user's saved preference stays theirs.
+	const desk_sidebar = {
+		saved: null,
+		set(collapsed) {
+			document.documentElement.classList.toggle("sidebar-collapsed", collapsed);
+			$(".header-toggle iconify-icon").attr("icon", collapsed ? "line-md:menu" : "line-md:menu-fold-left");
+		},
+		fold() {
+			if (this.saved === null) this.saved = document.documentElement.classList.contains("sidebar-collapsed");
+			this.set(true);
+		},
+		restore() {
+			if (this.saved === null) return;
+			this.set(this.saved);
+			this.saved = null;
+		},
+	};
+	if (!window.__wh_sidebar_hook) {
+		window.__wh_sidebar_hook = true;
+		frappe.router.on("change", () => {
+			const r = frappe.get_route() || [];
+			if (r[0] === "work-hub") desk_sidebar.fold();
+			else desk_sidebar.restore();
+		});
+	}
+
 	frappe.pages["work-hub"].on_page_show = function (wrapper) {
+		desk_sidebar.fold();
 		if (wrapper.work_hub && wrapper.work_hub.tree) wrapper.work_hub.route();
 	};
 })();

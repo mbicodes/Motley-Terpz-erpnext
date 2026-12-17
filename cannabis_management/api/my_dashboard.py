@@ -559,7 +559,7 @@ WIDGET_TTL = 300
 def _todos(user) -> tuple[list[dict], int]:
 	from frappe.utils import strip_html
 
-	filters = {"allocated_to": user, "status": "Open"}
+	filters = {"allocated_to": user, "status": "Open", "reference_type": "Task"}
 	total = frappe.db.count("ToDo", filters)
 	rows = frappe.get_all(
 		"ToDo",
@@ -568,9 +568,14 @@ def _todos(user) -> tuple[list[dict], int]:
 		order_by="date is null, date asc, creation desc",
 		limit_page_length=6,
 	)
+	from cannabis_management.work_management.access import can_use
+
+	hub = can_use(user)
 	items = []
 	for row in rows:
-		if row.reference_type and row.reference_name:
+		if row.reference_type == "Task" and row.reference_name and hub:
+			route = "/app/work-hub/task/" + quoted(row.reference_name)
+		elif row.reference_type and row.reference_name:
 			route = "/app/{0}/{1}".format(_slug(row.reference_type), quoted(row.reference_name))
 		else:
 			route = "/app/todo/" + row.name
@@ -631,7 +636,7 @@ def _recent(user) -> list[dict]:
 def get_widgets(refresh: int = 0):
 	"""Everything above the shortcuts on My Dashboard, for the session user."""
 	user = frappe.session.user
-	key = f"my_dashboard_widgets:v2::{user}"
+	key = f"my_dashboard_widgets:v3::{user}"
 	if not cint(refresh):
 		cached = frappe.cache.get_value(key)
 		if cached:

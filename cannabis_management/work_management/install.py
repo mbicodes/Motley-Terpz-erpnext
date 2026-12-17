@@ -200,12 +200,13 @@ def ensure_default_workspace_script():
 	if not frappe.db.exists("Server Script", DEFAULT_WORKSPACE_SCRIPT):
 		return
 	script = (
-		"# New or existing users with no default workspace land on My Dashboard\n"
+		"# New users with no default workspace land on My Dashboard\n"
 		"if not doc.default_workspace:\n"
 		'    doc.default_workspace = "My Dashboard"\n'
 	)
 	doc = frappe.get_doc("Server Script", DEFAULT_WORKSPACE_SCRIPT)
-	if doc.script != script:
+	if doc.script != script or doc.doctype_event != "Before Insert":
 		doc.script = script
+		doc.doctype_event = "Before Insert"
 		doc.flags.ignore_permissions = True
 		doc.save()  # its on_update clears the cached script map

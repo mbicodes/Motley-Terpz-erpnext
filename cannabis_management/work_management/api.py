@@ -216,12 +216,25 @@ def _decorate(tasks):
 	names = [t.name for t in tasks]
 	assignees = assignees_of(names)
 	checklist = checklist_counts(names)
+	# "Waits on N": open tasks this one depends on, not counting its own subtasks
+	waits = {}
+	if names:
+		for parent, count in frappe.db.sql(
+			"""select d.parent, count(*) from `tabTask Depends On` d
+			join `tabTask` dep on dep.name = d.task
+			where d.parent in %(t)s and dep.status not in ('Completed', 'Cancelled')
+				and ifnull(dep.parent_task, '') != d.parent
+			group by d.parent""",
+			{"t": names},
+		):
+			waits[parent] = count
 	for t in tasks:
 		t.assignees = assignees.get(t.name, [])
 		t.checklist = checklist.get(t.name) or {"total": 0, "done": 0}
 		t.deps = [d for d in (t.depends_on_tasks or "").split(",") if d]
 		t.minutes = cint(t.custom_logged_minutes)
 		t.closed = t.status in CLOSED_STATUSES
+		t.waits = waits.get(t.name, 0)
 		t.pop("depends_on_tasks", None)
 	return tasks
 
@@ -858,6 +871,7 @@ def create_folder(space, folder_name):
 	folder_name = (folder_name or "").strip()
 	if not folder_name:
 		frappe.throw(_("Give the folder a name."))
+	_require_owner(space)
 	top = frappe.db.sql("select max(sort_order) from `tabWork Folder` where space = %s", space)[0][0]
 	doc = frappe.new_doc("Work Folder")
 	doc.update({"space": space, "folder_name": folder_name, "sort_order": (top or 0) + 1})
@@ -872,6 +886,7 @@ def create_list(space, list_name, folder=None, project=None, status_template=Non
 	list_name = (list_name or "").strip()
 	if not list_name:
 		frappe.throw(_("Give the list a name."))
+	_require_owner(space)
 	if list_template and not status_template:
 		status_template = frappe.db.get_value("Work List Template", list_template, "status_template")
 	top = frappe.db.sql(
@@ -929,6 +944,13 @@ def _apply_list_template(list_doc, template, start_date=None):
 	list_doc.db_set("list_template", template)
 
 
+def _require_owner(space):
+	"""Folders and lists are made and changed by the Space Owner, a Work Hub Admin or a System Manager."""
+	if P.can_manage_space(space) or "System Manager" in frappe.get_roles():
+		return
+	frappe.throw(_("Only the Space owner can do this."), frappe.PermissionError)
+
+
 def _check_node(doctype):
 	if doctype not in NODE_TITLES:
 		frappe.throw(_("Unknown item."))
@@ -947,6 +969,7 @@ def rename_node(doctype, name, title):
 			if k in ("color", "icon", "is_private", "status_template", "description")
 		})
 	doc = frappe.get_doc(doctype, name)
+	_require_owner(doc.space)
 	doc.set(NODE_TITLES[doctype], title)
 	doc.save()
 	return {"name": doc.name}
@@ -959,6 +982,8 @@ def archive_node(doctype, name, archived=1):
 	if doctype == "Work Space":
 		_only_admin()
 	doc = frappe.get_doc(doctype, name)
+	if doctype != "Work Space":
+		_require_owner(doc.space)
 	doc.archived = cint(archived)
 	doc.save()
 	return {"name": doc.name}
@@ -970,7 +995,10 @@ def move_node(doctype, name, direction):
 	"""Move a space, folder or list one place up or down among its siblings."""
 	_check_node(doctype)
 	doc = frappe.get_doc(doctype, name)
-	doc.check_permission("write")
+	if doctype == "Work Space":
+		_only_admin()
+	else:
+		_require_owner(doc.space)
 	title = NODE_TITLES[doctype]
 	filters = {"archived": 0}
 	if doctype == "Work Folder":
@@ -995,6 +1023,7 @@ def move_node(doctype, name, direction):
 @_gated
 def move_list(work_list, folder=None):
 	doc = frappe.get_doc("Work List", work_list)
+	_require_owner(doc.space)
 	doc.folder = folder or None
 	doc.save()
 	return {"name": doc.name}
@@ -1004,6 +1033,7 @@ def move_list(work_list, folder=None):
 @_gated
 def update_list(work_list, project=None, status_template=None, description=None):
 	doc = frappe.get_doc("Work List", work_list)
+	_require_owner(doc.space)
 	doc.project = project or None
 	if status_template:
 		doc.status_template = status_template
