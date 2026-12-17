@@ -95,3 +95,26 @@
 	.mr-table th, .mr-table td { padding: 2px 4px; }
 	.mr-in { border: 0; width: auto; background: transparent; }
 }
+/* head / sub-category collapse */
+.mr-table tr.clickable { cursor: pointer; user-select: none; }
+.mr-table tr.clickable:hover td { filter: brightness(.97); }
+.mr-caret { display: inline-block; width: 14px; color: #1f3a5f; font-size: 11px; }
+.mr-table tr.head .mr-caret { color: #fff; }
+/* notes with a column per month */
+.mr-notes.mr-notes-wide th:not(.lbl):not(.note), .mr-notes.mr-notes-wide td:not(.lbl):not(.note) { width: auto; min-width: 96px; }
+.mr-notes.mr-notes-wide td.ytd { font-weight: 600; background: #f8fafc; }
+/* checkboxes: the theme draws them blank, so draw the state here (blue box + white tick when checked) */
+.mr-root .mr-check input[type="checkbox"] {
+	-webkit-appearance: none !important; appearance: none !important; width: 16px !important; height: 16px !important;
+	min-width: 16px; margin: 0 6px 0 0 !important; border: 1.5px solid #94a3b8 !important; border-radius: 4px !important;
+	background: #fff !important; background-image: none !important; box-shadow: none !important; cursor: pointer;
+	vertical-align: -3px; position: relative; opacity: 1 !important; visibility: visible !important;
+}
+.mr-root .mr-check input[type="checkbox"]:checked {
+	background: #2563eb no-repeat center / 12px 12px !important; border-color: #2563eb !important;
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+}
+.mr-root .mr-check input[type="checkbox"]::before, .mr-root .mr-check input[type="checkbox"]::after { display: none !important; }
+.mr-root .mr-check label { cursor: pointer; }
+.mr-filter.mr-check.is-on .label-area { color: #2563eb; font-weight: 600; }
+@media print { .mr-caret { display: none; } }

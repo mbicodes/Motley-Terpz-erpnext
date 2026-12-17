@@ -30,7 +30,7 @@ const VRR_X = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" strok
 const VRR_CAM = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M8 8v8M12 8v8M16 8v8"/></svg>';
 
 frappe.pages['vrr-manufacturing'].on_page_load = function (wrapper) {
-	const page = frappe.ui.make_app_page({ parent: wrapper, title: __('VRR Manufacturing'), single_column: true });
+	const page = frappe.ui.make_app_page({ parent: wrapper, title: __('Finish Good Packaging'), single_column: true });
 	$(wrapper).addClass('mg-glass-page vrr-manufacturing-page');
 	const root = $('<div class="mg vrr"></div>').appendTo(page.main);
 	wrapper.vrr = new VRRManufacturing(root[0], page);

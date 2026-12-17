@@ -68,6 +68,7 @@ class ManufacturingRun {
 				${this._can_close_batch() ? `<button class="mc-btn mc-btn-secondary" data-action="close_batch" title="Move the batch's output to Main Storage and email the report"><i class="ti ti-package-export" aria-hidden="true"></i> Close Batch</button>` : ""}
 				<button class="mc-btn mc-btn-primary" data-action="new_run">+ New Run</button>
 				<button class="mc-btn mc-btn-secondary" data-action="refresh">↻ Refresh</button>
+				<button class="mc-btn mc-btn-dashboard" data-action="open_fg_packaging" title="Open the Finish Good Packaging page"><i class="ti ti-package" aria-hidden="true"></i> Finish Good Packaging</button>
 			</div>
 		</div>
 		<div class="mc-section">
@@ -554,6 +555,7 @@ class ManufacturingRun {
 
 		$app.find('[data-action="new_run"]').click(() => self.show_new_mr_modal());
 		$app.find('[data-action="open_dashboard"]').click(() => frappe.set_route("manufacturing-runs"));
+		$app.find('[data-action="open_fg_packaging"]').click(() => frappe.set_route("vrr-manufacturing"));
 		$app.find('[data-action="refresh"]').click(() => self.load_picker());
 
 		this.item_filter_control = this._make_filter_control("#mc-item-filter-wrap", "item_filter", "Filter by Item");

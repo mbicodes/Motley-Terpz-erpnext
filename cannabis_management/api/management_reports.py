@@ -1140,11 +1140,15 @@ def export_xlsx(report="MTM", from_month=None, to_month=None, exclude_ic=0, cost
 		hv = h["harvests"]
 		ws = sheet("SP and Cost Analysis")
 		put(ws, ["Harvest", "Period", "LBS harvested", "Variable cost", "Variable / lb", "Fixed allocated", "Fixed / lb",
-			"Cost / lb", "Avg selling price / lb", "Margin / lb", "Margin %"], head=True)
+			"Break-even S.P / lb", "Avg selling price / lb", "Margin / lb", "Margin %"], head=True)
 		for s in h["sp"]:
 			put(ws, [s["label"], s["period"], s["lbs"], s["variable"], s["variable_lb"], s["fixed"], s["fixed_lb"], s["cost_lb"],
 				s["asp"], s["margin_lb"], s["margin_pct"]])
-		ws = sheet("TSBC Profit & Loss")
+		tl = h["total_lbs"]
+		av, af = (sum(h["var_total"]) / tl, h["fixed_total"] / tl) if tl else (0.0, 0.0)
+		put(ws, [f"Average for {len(h['sp'])} harvests", "", tl, sum(h["var_total"]), av, h["fixed_total"], af, av + af,
+			h["asp"], h["asp"] - av - af, (h["asp"] - av - af) / h["asp"] if h["asp"] else 0.0], b=True)
+		ws = sheet("Harvest wise P&L")
 		put(ws, ["", "YTD", *[x["label"] for x in hv]], head=True)
 		put(ws, ["Revenue (collected, allocated by LBS)", h["collected"], *h["revenue"]], b=True)
 		for c in h["var_lines"]:
