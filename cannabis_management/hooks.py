@@ -175,6 +175,9 @@ on_session_creation = [
 ]
 
 doc_events = {
+    # Matt's text in note boxes becomes a private note (Sales Operation Board private notes)
+    "Sales Pipeline Deal": {"validate": "cannabis_management.cannabis_management.page.sales_operation_board.sales_operation_board.form_divert_notes", "on_update": "cannabis_management.cannabis_management.page.sales_operation_board.sales_operation_board.form_post_notes"},
+    "Sales Pipeline Account": {"validate": "cannabis_management.cannabis_management.page.sales_operation_board.sales_operation_board.form_divert_notes", "on_update": "cannabis_management.cannabis_management.page.sales_operation_board.sales_operation_board.form_post_notes"},
     "Rosin Recording": {
         "on_update": "cannabis_management.doc_hooks.ff_wash_classify.rosin_recording_on_change",
         "on_submit": "cannabis_management.doc_hooks.ff_wash_classify.rosin_recording_on_change",

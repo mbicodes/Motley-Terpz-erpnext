@@ -2745,7 +2745,8 @@
 			this.editor = null;
 			this.render_drawer();
 			if (v === (d[f] || '').trim()) return;
-			this.apply(d.name, { [f]: v || null }, __('Saved'));
+			// a private author's text is kept as a private note (server side); the box keeps the shared text
+			this.apply(d.name, { [f]: v || null }, this.data.private_notes && v ? __('Saved as a private note (Notes list)') : __('Saved'));
 		}
 
 		// ---------- actions ----------

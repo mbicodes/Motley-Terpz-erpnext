@@ -300,6 +300,7 @@ def get_board(side=None):
 		"vendor": _vendor_extras(accounts, today) if vendor else None,
 		"today": str(today),
 		"user": user,
+		"private_notes": user in PRIVATE_NOTE_AUTHORS,
 		"is_manager": sales_ops.is_manager(user),
 		"is_owner": any(o.user == user and o.active for o in s.owners),
 		"settings": _settings_payload(s),
@@ -369,6 +370,7 @@ def update_deal(name, values):
 		frappe.throw(_("The deal name cannot be empty."))
 	_check_own(doc, dict(values, **({"deal_products": 1} if reqs is not False else {})))
 	_check_product(values, doc)
+	private = _divert_notes(values, doc)
 	if values.get("pipeline_account"):
 		frappe.has_permission(ACC, "read", doc=values["pipeline_account"], throw=True)
 	for key, value in values.items():
@@ -378,6 +380,7 @@ def update_deal(name, values):
 	if reqs is not False:
 		_set_products(doc, reqs)
 	doc.save()
+	_post_private(DT, doc.name, private)
 	# names of the saved Deal Products rows, in order, so the page can keep editing them
 	names = [r.name for r in doc.get("deal_products") or []]
 	return {"name": doc.name, "deal_products": names, "requirements": names}
@@ -642,6 +645,75 @@ def set_note_public(comment, public):
 		frappe.throw(_("Only the author can change who sees this note."), frappe.PermissionError)
 	c.db_set("published", 1 if cint(public) else 0, update_modified=False)
 	return _notes(c.reference_name, c.reference_doctype)
+
+
+# note text a private author types into the shared note boxes becomes a private note instead
+PRIVATE_NOTE_FIELDS = {
+	"buyer_notes": "Buyer Notes / Requests", "deal_notes": "Deal Notes", "next_steps": "Next Steps to Close",
+	"fulfillment_notes": "Fulfillment Notes", "ops_notes": "Ops Notes", "relationship_notes": "Relationship Notes",
+}
+
+
+def _private_author():
+	return frappe.session.user in PRIVATE_NOTE_AUTHORS
+
+
+def _divert_notes(values, doc=None):
+	"""Pop note-box text a private author typed; return [(label, text)] to post as private notes after saving.
+	When he only added to the existing text, just the added part is posted. Clearing a box still clears it."""
+	if not _private_author():
+		return []
+	out = []
+	for f, label in PRIVATE_NOTE_FIELDS.items():
+		v = values.get(f)
+		if f not in values or not (isinstance(v, str) and v.strip()):
+			continue
+		new, old = v.strip(), ((doc.get(f) if doc else "") or "").strip()
+		values.pop(f)
+		if new == old:
+			continue
+		added = new[len(old):].strip() if old and new.startswith(old) else new
+		if added:
+			out.append((label, added))
+	return out
+
+
+def form_divert_notes(doc, method=None):
+	"""validate of Deal / Account (desk form, imports, anything not via the board): note-box text a private
+	author typed goes back to what it was and is posted as a private note in on_update."""
+	if not _private_author():
+		return
+	before = doc.get_doc_before_save()
+	items = []
+	for f, label in PRIVATE_NOTE_FIELDS.items():
+		if not doc.meta.has_field(f):
+			continue
+		new, old = (doc.get(f) or "").strip(), ((before.get(f) if before else "") or "").strip()
+		if not new or new == old:
+			continue
+		doc.set(f, before.get(f) if before else None)
+		items.append((label, new[len(old):].strip() if old and new.startswith(old) else new))
+	if doc.meta.has_field("volume"):
+		old_rows = {r.name: (r.notes or "").strip() for r in (before.get("volume") if before else None) or []}
+		for r in doc.get("volume") or []:
+			new, old = (r.notes or "").strip(), old_rows.get(r.name, "")
+			if new and new != old:
+				items.append((_("Requirement {0}").format(" · ".join(x for x in (r.product_line, r.tier) if x) or r.idx), new))
+				r.notes = old or None
+	doc.flags.sob_private_notes = [x for x in items if x[1]]
+
+
+def form_post_notes(doc, method=None):
+	items = doc.flags.pop("sob_private_notes", None) if doc.flags.get("sob_private_notes") else None
+	_post_private(doc.doctype, doc.name, items)
+
+
+def _post_private(dt, name, items):
+	if not items:
+		return
+	doc = frappe.get_doc(dt, name)
+	for label, text in items:
+		doc.add_comment("Comment", _note_html(f"{_(label)}: {text}"))
 
 
 def _notes(name, dt=DT):
@@ -1397,7 +1469,7 @@ def _set_volume(doc, rows):
 	if isinstance(rows, str):
 		rows = json.loads(rows or "[]")
 	existing = {r.name: r for r in doc.get("volume") or []}
-	keep = []
+	keep, private = [], []
 	for i, row in enumerate(rows or [], start=1):
 		row = row or {}
 		vals = {}
@@ -1413,6 +1485,12 @@ def _set_volume(doc, rows):
 		if not (vals["product_line"] or vals["weekly_volume"] or vals["wants_qty"]):
 			continue
 		r = existing.get(row.get("name")) if row.get("name") else None
+		old_note = ((r.notes if r else "") or "").strip()
+		if _private_author() and vals["notes"] and vals["notes"] != old_note:
+			# the row keeps its old note; what he typed becomes a private note
+			private.append((_("Requirement {0}").format(" · ".join(x for x in (vals["product_line"], vals["tier"]) if x) or i),
+				vals["notes"]))
+			vals["notes"] = old_note
 		if r:
 			r.update(vals)
 		else:
@@ -1421,6 +1499,7 @@ def _set_volume(doc, rows):
 	doc.set("volume", keep)
 	for i, r in enumerate(keep, start=1):
 		r.idx = i
+	return private
 
 
 @frappe.whitelist()
@@ -1435,6 +1514,7 @@ def update_account(name, values):
 	doc.check_permission("write")
 	vol = values.pop("volume", None) if "volume" in values else False
 	co = values.pop("co_owners", None) if "co_owners" in values else False
+	private = _divert_notes(values, doc)
 	for key, value in values.items():
 		if isinstance(value, str):
 			value = value.strip()
@@ -1446,10 +1526,11 @@ def update_account(name, values):
 			frappe.throw(_("{0} cannot be empty.").format(_(frappe.get_meta(ACC).get_label(key))))
 		doc.set(key, value)
 	if vol is not False:
-		_set_volume(doc, vol)
+		private += _set_volume(doc, vol)
 	if co is not False:
 		_set_co_owners(doc, co)
 	doc.save()
+	_post_private(ACC, doc.name, private)
 	return {"name": doc.name, "volume": [r.name for r in doc.get("volume") or []]}
 
 
@@ -1493,13 +1574,15 @@ def create_account(values):
 			frappe.throw(_("{0} already has an account on the Leads board: {1}").format(
 				values["customer"], frappe.db.get_value(ACC, hit, "account_name")))
 	doc = frappe.new_doc(ACC)
+	private = _divert_notes(values)
 	for key, value in values.items():
 		doc.set(key, str(getdate(value)) if key == "next_step_due" else value)
 	if vol:
-		_set_volume(doc, vol)
+		private += _set_volume(doc, vol)
 	if co:
 		_set_co_owners(doc, co)
 	doc.insert()
+	_post_private(ACC, doc.name, private)
 	return doc.name
 
 
