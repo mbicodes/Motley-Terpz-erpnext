@@ -35,15 +35,18 @@ frappe.pages['consolidated-balance-sheet'].on_page_load = function (wrapper) {
     var D_FROM = moment(lastMonth).startOf('year').format('YYYY-MM-DD'), D_TO = lastMonth.format('YYYY-MM-DD');
     addFilter({ fieldname: 'from_month', label: 'From Month', fieldtype: 'Date', default: D_FROM, change: function () { load(); } });
     addFilter({ fieldname: 'to_month', label: 'To Month', fieldtype: 'Date', default: D_TO, change: function () { load(); } });
+    addFilter({ fieldname: 'view', label: 'Statement View', fieldtype: 'Select', options: ['Single Month', 'Whole Year'], default: 'Single Month',
+        change: function () { f.report_month.$wrapper.toggle(f.view.get_value() !== 'Whole Year'); render(); } });
     addFilter({ fieldname: 'report_month', label: 'Statement Month', fieldtype: 'Select', options: [''], change: render });
     addFilter({ fieldname: 'include_ic', label: 'Include Inter-Company', fieldtype: 'Check', default: 0, change: function () { load(); } });
     addFilter({ fieldname: 'show_sub', label: 'Show sub-categories', fieldtype: 'Check', default: 1, change: function () { state.open = {}; render(); } });
-    addFilter({ fieldname: 'working', label: 'Show working sheets', fieldtype: 'Check', default: 0, change: function () { drawTabs(); render(); } });
+    addFilter({ fieldname: 'working', label: 'Detail Financials', fieldtype: 'Check', default: 0 });
     addFilter({ fieldname: 'auto', label: 'Auto-refresh', fieldtype: 'Check', default: 1 });
 
     page.set_primary_action(__('Export to Excel'), function () {
         var a = args();
         a.report_month = f.report_month.get_value();
+        a.whole_year = f.view.get_value() === 'Whole Year' ? 1 : 0;
         window.open('/api/method/' + API + 'export_xlsx?' + $.param(a));
     }, 'download');
     page.add_inner_button(__('Print / PDF'), function () { window.print(); });
@@ -74,6 +77,14 @@ frappe.pages['consolidated-balance-sheet'].on_page_load = function (wrapper) {
         render();
     });
     drawTabs();
+    function onDetail() {
+        var on = !!f.working.get_value();
+        f.working.$wrapper.closest('.cbs-filter').toggleClass('is-on', on);
+        state.tab = on ? 'bs' : (WORK.some(function (t) { return t[0] === state.tab; }) ? 'sofp' : state.tab);
+        drawTabs();
+        render();
+    }
+    f.working.$input.on('change', function () { f.working.set_value(this.checked ? 1 : 0).then(onDetail); });
 
     // set_value is async: until it settles get_value() is empty, so fall back to the defaults
     function args() {
@@ -125,8 +136,8 @@ frappe.pages['consolidated-balance-sheet'].on_page_load = function (wrapper) {
 
     function render() {
         if (!state.data) return;
-        if (state.tab === 'sofp') return renderSofp(pick(monthIdx()));
-        if (state.tab === 'notes') return renderNotes(pick(monthIdx()));
+        if (state.tab === 'sofp') return renderSofp(reps());
+        if (state.tab === 'notes') return renderNotes(reps());
         if (state.tab === 'bs') return renderSheet(state.data, 'MTM + MOTLEY TERPZ + TSBC CONSOLIDATED BALANCE SHEET');
         var e = (state.data.entities || []).filter(function (x) { return x.key === state.tab; })[0];
         if (e) renderSheet(e, e.title + ' BALANCE SHEET');
@@ -177,9 +188,9 @@ frappe.pages['consolidated-balance-sheet'].on_page_load = function (wrapper) {
                     return '<tr><td>' + esc(r.account) + '</td><td>' + esc(r.company) + '</td><td class="num">' + num(r.value) + '</td></tr>';
                 }).join('') + '<tr class="total"><td>Net</td><td></td><td class="num">' + num(rows.reduce(function (a, r) { return a + r.value; }, 0)) + '</td></tr>' : '';
             };
-            note = '<details class="cbs-residual"><summary>What is in Temporary Accounts, ' + esc(months[n - 1].label) + ' (' + d.residual.length +
-                ' balances)</summary><table>' + list(ic, 'Inter-Company Elimination Difference (inter-company balances taken out)') +
-                list(other, 'Temporary Opening (stock received not billed, third party stock, taxes)') + '</table></details>';
+            note = '<details class="cbs-residual"><summary>What is in Inter-Company Elimination Difference, ' + esc(months[n - 1].label) + ' (' + d.residual.length +
+                ' balances)</summary><table>' + list(ic, 'Inter-company balances taken out (the only adjustment; every other line is the actual ERP balance)') +
+                list(other, 'Other') + '</table></details>';
         }
         $body.html('<div class="cbs-card"><div class="cbs-title">' + esc(title) + '</div>' +
             '<div class="cbs-subtitle">' + (state.data.eliminate ? 'Inter-company excluded' : 'Inter-company included') +
@@ -220,59 +231,84 @@ frappe.pages['consolidated-balance-sheet'].on_page_load = function (wrapper) {
         return { month: d.months[i], sofp: s, notes: notes, note_rows: nr };
     }
 
+    // Single Month: the chosen statement month; Whole Year: every month From..To as its own column
+    function reps() {
+        if (f.view.get_value() === 'Whole Year') return state.data.months.map(function (_m, i) { return pick(i); });
+        return [pick(monthIdx())];
+    }
+    function periodLine(rs) {
+        return rs.length > 1 ? 'FOR THE MONTHS ' + esc(rs[0].month.label.toUpperCase()) + ' TO ' + esc(rs[rs.length - 1].month.label.toUpperCase()) +
+            ' (EACH AS AT MONTH END)' : 'AS AT ' + asAt(rs[0].month);
+    }
+
     function asAt(m) { return moment(m.end).format('MMMM D, YYYY').toUpperCase(); }
     function icLine() { return state.data.eliminate ? 'INTER-COMPANY EXCLUDED' : 'INTER-COMPANY INCLUDED'; }
 
-    function renderSofp(rep) {
-        var s = rep.sofp, m = rep.month, h = [];
-        function line(label, note, v, cls, attr) {
-            h.push('<tr class="' + (cls || '') + '"' + (attr || '') + '><td class="lbl">' + label + '</td><td class="note">' + (note || '') + '</td><td>' + (v == null ? '' : num(v)) + '</td></tr>');
+    function renderSofp(rs) {
+        var h = [], n = rs.length, last = rs[n - 1];
+        function cells(vals) { return vals.map(function (v) { return '<td>' + (v == null ? '' : num(v)) + '</td>'; }).join(''); }
+        function line(label, note, vals, cls, attr) {
+            h.push('<tr class="' + (cls || '') + '"' + (attr || '') + '><td class="lbl">' + label + '</td><td class="note">' + (note || '') + '</td>' + cells(vals) + '</tr>');
         }
-        function block(title, items, total) {
-            line(esc(title), '', null, 'group');
-            items.forEach(function (r) {
-                var g = r[1] ? 'n' + r[1] : null, rows = g ? rep.note_rows[r[1]].filter(function (x) { return Math.abs(x[1] || 0) >= 0.5; }) : [];
-                if (g && rows.length) {
-                    line(caret(g) + esc(r[0]), r[1], r[2], 'item clickable', ' data-g="' + g + '"');
-                    if (isOpen(g)) rows.forEach(function (x) { line(esc(x[0]), '', x[1], 'subitem'); });
-                } else line(esc(r[0]), r[1] || '', r[2], 'item');
+        function col(fn) { return rs.map(fn); }
+        function block(title, key) {
+            line(esc(title), '', col(function () { return null; }), 'group');
+            last.sofp[key].forEach(function (r, j) {
+                var no = r[1], g = no ? 'n' + no : null, vals = col(function (x) { return x.sofp[key][j][2]; });
+                var subs = [];
+                if (g) last.note_rows[no].forEach(function (x, k) {
+                    var sv = col(function (rp) { return (rp.note_rows[no][k] || [])[1]; });
+                    if (sv.some(function (v) { return Math.abs(v || 0) >= 0.5; })) subs.push([x[0], sv]);
+                });
+                if (g && subs.length) {
+                    line(caret(g) + esc(r[0]), no, vals, 'item clickable', ' data-g="' + g + '"');
+                    if (isOpen(g)) subs.forEach(function (x) { line(esc(x[0]), '', x[1], 'subitem'); });
+                } else line(esc(r[0]), no || '', vals, 'item');
             });
-            line('', '', total, 'sub');
+            line('', '', col(function (x) { return x.sofp[key + '_total']; }), 'sub');
         }
-        h.push('<table class="cbs-table cbs-sofp"><thead><tr><th class="lbl"></th><th class="note">Note</th><th>' + esc(m.label) + '</th></tr>' +
-            '<tr><th class="lbl"></th><th></th><th class="cur">USD</th></tr></thead><tbody>');
-        line('ASSETS', '', null, 'head');
-        block('Non-current assets', s.non_current, s.non_current_total);
-        block('Current assets', s.current, s.current_total);
-        line('Total assets', '', s.total_assets, 'grand');
-        line('', '', null, 'gap');
-        line('EQUITY AND LIABILITIES', '', null, 'head');
-        block('Owner\'s equity', s.equity, s.equity_total);
-        block('Current liabilities', s.liabilities, s.liabilities_total);
-        line('Total equity and liabilities', '', s.total_le, 'grand');
-        line('Balance check (Total assets − Total equity and liabilities)', '', s.check, 'check');
+        var heads = rs.map(function (x) { return '<th>' + esc(x.month.label) + '</th>'; }).join('');
+        h.push('<table class="cbs-table cbs-sofp"><thead><tr><th class="lbl"></th><th class="note">Note</th>' + heads + '</tr>' +
+            '<tr><th class="lbl"></th><th></th>' + rs.map(function () { return '<th class="cur">USD</th>'; }).join('') + '</tr></thead><tbody>');
+        var blank = col(function () { return null; });
+        line('ASSETS', '', blank, 'head');
+        block('Non-current assets', 'non_current');
+        block('Current assets', 'current');
+        line('Total assets', '', col(function (x) { return x.sofp.total_assets; }), 'grand');
+        line('', '', blank, 'gap');
+        line('EQUITY AND LIABILITIES', '', blank, 'head');
+        block('Owner\'s equity', 'equity');
+        block('Current liabilities', 'liabilities');
+        line('Total equity and liabilities', '', col(function (x) { return x.sofp.total_le; }), 'grand');
+        line('Balance check (Total assets − Total equity and liabilities)', '', col(function (x) { return x.sofp.check; }), 'check');
         h.push('</tbody></table>');
-        $body.html('<div class="cbs-card cbs-narrow"><div class="cbs-title">MTM + MOTLEY TERPZ + TSBC (CONSOLIDATED)</div>' +
-            '<div class="cbs-subtitle">CONSOLIDATED STATEMENT OF FINANCIAL POSITION AS AT ' + asAt(m) + ' · ' + icLine() + '</div>' + h.join('') +
+        $body.html('<div class="cbs-card' + (n > 1 ? '' : ' cbs-narrow') + '"><div class="cbs-title">MTM + MOTLEY TERPZ + TSBC (CONSOLIDATED)</div>' +
+            '<div class="cbs-subtitle">CONSOLIDATED STATEMENT OF FINANCIAL POSITION ' + periodLine(rs) + ' · ' + icLine() + '</div>' +
+            '<div class="cbs-scroll">' + h.join('') + '</div>' +
             '<div class="cbs-foot">Click a line to show or hide its sub-categories. The annexed notes 1 to 8 form an integral part of this statement.</div></div>');
     }
 
-    function renderNotes(rep) {
-        var m = rep.month, h = [];
-        rep.notes.forEach(function (x) {
+    function renderNotes(rs) {
+        var h = [], n = rs.length, last = rs[n - 1];
+        var heads = rs.map(function (x) { return '<th>' + esc(x.month.label) + '</th>'; }).join('');
+        last.notes.forEach(function (x, j) {
             var g = 'n' + x.no;
-            h.push('<table class="cbs-table cbs-note"><thead><tr class="clickable" data-g="' + g + '"><th class="lbl">' + caret(g) + x.no + '. ' + esc(x.title.toUpperCase()) +
-                ' <span class="cbs-count">' + x.rows.length + '</span></th><th>' + esc(m.label) + '</th></tr></thead><tbody>');
+            h.push('<table class="cbs-table cbs-note' + (n > 1 ? ' wide' : '') + '"><thead><tr class="clickable" data-g="' + g + '"><th class="lbl">' + caret(g) + x.no + '. ' + esc(x.title.toUpperCase()) +
+                ' <span class="cbs-count">' + x.rows.length + '</span></th>' + heads + '</tr></thead><tbody>');
             if (isOpen(g)) {
-                if (x.subtitle) h.push('<tr class="group"><td class="lbl">' + esc(x.subtitle) + '</td><td></td></tr>');
-                if (!x.rows.length) h.push('<tr class="item"><td class="lbl muted">No balances</td><td>–</td></tr>');
-                x.rows.forEach(function (r) { h.push('<tr class="item"><td class="lbl">' + esc(r[0]) + '</td><td>' + num(r[1]) + '</td></tr>'); });
+                if (x.subtitle) h.push('<tr class="group"><td class="lbl">' + esc(x.subtitle) + '</td>' + rs.map(function () { return '<td></td>'; }).join('') + '</tr>');
+                if (!x.rows.length) h.push('<tr class="item"><td class="lbl muted">No balances</td>' + rs.map(function () { return '<td>–</td>'; }).join('') + '</tr>');
+                x.rows.forEach(function (r, k) {
+                    h.push('<tr class="item"><td class="lbl">' + esc(r[0]) + '</td>' +
+                        rs.map(function (rp) { return '<td>' + num((rp.notes[j].rows[k] || [])[1]) + '</td>'; }).join('') + '</tr>');
+                });
             }
-            h.push('<tr class="sub"><td class="lbl"></td><td>' + num(x.total) + '</td></tr></tbody></table>');
+            h.push('<tr class="sub"><td class="lbl"></td>' + rs.map(function (rp) { return '<td>' + num(rp.notes[j].total) + '</td>'; }).join('') + '</tr></tbody></table>');
         });
-        $body.html('<div class="cbs-card cbs-narrow"><div class="cbs-title">MTM + MOTLEY TERPZ + TSBC (CONSOLIDATED)</div>' +
-            '<div class="cbs-subtitle">NOTES TO THE CONSOLIDATED STATEMENT OF FINANCIAL POSITION AS AT ' + asAt(m) + ' · ' + icLine() + '</div>' +
-            '<div class="cbs-foot" style="margin:0 0 14px">Amounts in USD. Negative values are shown in brackets. Click a note heading to show or hide its lines.</div>' + h.join('') + '</div>');
+        $body.html('<div class="cbs-card' + (n > 1 ? '' : ' cbs-narrow') + '"><div class="cbs-title">MTM + MOTLEY TERPZ + TSBC (CONSOLIDATED)</div>' +
+            '<div class="cbs-subtitle">NOTES TO THE CONSOLIDATED STATEMENT OF FINANCIAL POSITION ' + periodLine(rs) + ' · ' + icLine() + '</div>' +
+            '<div class="cbs-foot" style="margin:0 0 14px">Amounts in USD. Negative values are shown in brackets. Click a note heading to show or hide its lines.</div>' +
+            '<div class="cbs-scroll">' + h.join('') + '</div></div>');
     }
 
     // ------------------------------------------------------------ real time: reload when anything that posts to the GL changes

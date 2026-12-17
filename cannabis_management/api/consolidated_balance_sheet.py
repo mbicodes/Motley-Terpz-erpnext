@@ -2,10 +2,11 @@
 
 Rebuilds the finance team's "Balance Sheet All Companies" workbook from the GL instead of three exported working tabs:
 - each consolidated line is the same account summed over the three companies (debit balance at each month end);
-- petty cash is netted per person: a positive net is "Petty Cash - <person>" (asset), a negative one
-  "Employee Payable - <person>" (liability), as the workbook shows Jamie / Natalie / Leo;
-- inter-company receivables / payables are eliminated; what does not cancel, and the stock liability / tax accounts the
-  workbook nets into it, lands in Temporary Opening (the workbook's balancing line), so the sheet still balances;
+- petty cash is one line per person (summed over the companies, at its actual balance, even when negative);
+- every line is the actual GL balance of its accounts; nothing is netted, reclassified or plugged. The only adjustment is
+  the optional inter-company exclusion: excluded IC balances that do not cancel show as "Inter-Company Elimination
+  Difference" under Temporary Accounts, so the sheet still balances;
+- heads with no balance in any shown month are left out; accounts with no fixed head get a line of their own;
 - Provisional Profit / Loss is the P&L of all three companies to the month end.
 """
 import re
@@ -87,19 +88,39 @@ def _person(name):
 	return key, key.title()
 
 
+def _head(a):
+	"""Account name without its number prefix and company abbreviation, so the same head merges across companies."""
+	label = _clean(a.account_name)
+	abbr = frappe.get_cached_value("Company", a.company, "abbr")
+	if abbr and label.endswith(" - " + abbr):
+		label = label[: -len(abbr) - 3].strip()
+	return label
+
+
+def _own(group, a):
+	"""A head the workbook has no fixed row for: shown under its own (cleaned) account name."""
+	label = _head(a)
+	return "dyn", (group, "acc_" + label.lower()), label
+
+
 def _classify(a):
-	"""-> (kind, key, label). kind: row (fixed group row), dyn (dynamic row in a group), petty, ic, residual, pl, skip."""
+	"""-> (kind, key, label). kind: row (fixed group row), dyn (dynamic row in a group), petty, emp, ic, pl, skip.
+	Every Balance Sheet account lands on exactly one visible line at its actual GL balance; nothing is netted or
+	moved except inter-company balances when they are excluded."""
 	n = _clean(a.account_name).lower()
 	label = _clean(a.account_name)
+	parent = (a.parent_account or "").lower()
 	if a.root_type in ("Income", "Expense"):
 		return "pl", "pl", None
 	if a.root_type == "Asset":
 		if _is_ic(n):
 			return "ic", "ar", label
+		if "accrued income" in n:
+			return "row", "accrued", None
 		if a.account_type == "Receivable" or n.startswith("debtors"):
 			return "row", "debtors", None
-		if "accrued income" in n or n == "other receivables":
-			return "row", "accrued", None
+		if "receivable" in n:
+			return _own("ar", a)
 		if "advance to real estate" in n:
 			return "row", "adv_agent", None
 		if "rent deposit" in n:
@@ -116,11 +137,7 @@ def _classify(a):
 		if "licen" in n:
 			return "row", "licenses", None
 		if "prepayment" in n:
-			return "row", "prepay_ins", None
-		for word, key in TEMP_KEYS:
-			if word in n:
-				return "row", key, None
-		parent = (a.parent_account or "").lower()
+			return ("row", "prepay_ins", None) if "insurance" in n else _own("prepay", a)
 		if a.account_type == "Fixed Asset" or parent.startswith("fixed assets"):
 			for word, key in FIXED_KEYS:
 				if word in n:
@@ -131,27 +148,37 @@ def _classify(a):
 		if a.account_type in ("Stock", "Capital Work in Progress") or any(
 				w in parent for w in ("inventory", "stock assets")):
 			return "row", "inventory", None
-		return "residual", None, label
+		for word, key in TEMP_KEYS:
+			if word in n:
+				return "row", key, None
+		if a.account_type == "Cash" or "cash in hand" in parent:
+			return _own("cash", a)
+		if "temporary" in parent or a.account_type in ("Temporary", "Stock Adjustment", "Expenses Included In Valuation"):
+			return _own("temp", a)
+		return _own("adv", a)  # any other current asset: its own head under Advances and Prepayments
 	if a.root_type == "Liability":
 		if _is_ic(n):
 			return "ic", "ap", label
 		if "employee payable" in n and "nikki" in n:
 			return "row", "emp_nikki", None
 		if "employee payable" in n:
-			return "petty", _person(label.replace("Employee Payable", "Petty Cash")), None
+			return "emp", _person(label.replace("Employee Payable", "Petty Cash")), None
 		if "payroll payable" in n:
 			return "row", "payroll", None
 		if "rent payable" in n:
 			return "dyn", ("ap", "rent_payable"), "Rent Payable"
 		if a.account_type == "Payable" or "creditor" in n or "trade payable" in n:
 			return "row", "creditors", None
-		if "loan" in n or "loan" in (a.parent_account or "").lower():
+		if "loan" in n or "loan" in parent:
 			return "dyn", ("loans", "loan_" + n), "Loan (Funding FC Capital Holding)" if "funding fc" in n else label
-		return "residual", None, label  # stock received but not billed, third party stock, duties and taxes
+		# stock received but not billed, third party stock, duties and taxes, unearned income: their own heads
+		return _own("ap", a)
 	if a.root_type == "Equity":
 		if "drawing" in n or "withdrawal" in n:
 			return "row", "drawings", None
-		return "row", "owner_equity", None
+		if "owner" in n or "capital" in n:
+			return "row", "owner_equity", None
+		return _own("equity", a)
 	return "skip", None, None
 
 
@@ -200,7 +227,7 @@ def build(from_month=None, to_month=None, eliminate=1, companies=COMPANIES):
 
 	zero = lambda: [0.0] * len(keys)
 	lines = defaultdict(zero)  # row key -> debit balances
-	labels, dyn_rows, petty, ic_rows, residual = {}, defaultdict(OrderedDict), defaultdict(zero), {}, defaultdict(zero)
+	dyn_rows, petty, emp, ic_rows = defaultdict(OrderedDict), defaultdict(zero), defaultdict(zero), {}
 	ic_resid = {}
 	person_label = {}
 
@@ -220,11 +247,12 @@ def build(from_month=None, to_month=None, eliminate=1, companies=COMPANIES):
 			group, rkey = key
 			dyn_rows[group][rkey] = label
 			add(rkey, values)
-		elif kind == "petty":
+		elif kind in ("petty", "emp"):
 			pkey, plabel = key
 			person_label.setdefault(pkey, plabel)
+			target = petty if kind == "petty" else emp
 			for i, v in enumerate(values):
-				petty[pkey][i] += v
+				target[pkey][i] += v
 		elif kind == "ic":
 			if eliminate:
 				# excluded: the IC balance leaves its line; what does not cancel goes to Temporary Accounts
@@ -234,27 +262,20 @@ def build(from_month=None, to_month=None, eliminate=1, companies=COMPANIES):
 				rkey = "ic_" + acc
 				ic_rows[rkey] = (key, "{0} ({1})".format(label, frappe.get_cached_value("Company", a.company, "abbr")))
 				add(rkey, values)
-		elif kind == "residual":
-			for i, v in enumerate(values):
-				residual[acc][i] += v
 
-	for acc, values in residual.items():
-		add("temp_opening", values)
 	if eliminate:
 		dyn_rows["temp"]["ic_diff"] = "Inter-Company Elimination Difference"
 
-	# petty cash per person: positive net = asset, negative = employee payable
+	# petty cash per person, summed over the companies at the actual GL balance (a credit balance stays a negative
+	# asset; it is not moved to the liability side). Employee payable per person stays a liability as booked.
 	for pkey, values in sorted(petty.items()):
-		pos, neg = [max(v, 0.0) for v in values], [min(v, 0.0) for v in values]
-		if any(abs(v) > 0.005 for v in pos):
-			rkey = "petty_" + pkey
-			dyn_rows["cash"][rkey] = "Petty Cash - " + person_label[pkey]
-			add(rkey, pos)
-		if any(abs(v) > 0.005 for v in neg):
-			rkey = "emp_nikki" if pkey == "nikki" else "emp_" + pkey
-			if rkey != "emp_nikki":
-				dyn_rows["ap"][rkey] = "Employee Payable - " + person_label[pkey]
-			add(rkey, neg)
+		rkey = "petty_" + pkey
+		dyn_rows["cash"][rkey] = "Petty Cash - " + person_label[pkey]
+		add(rkey, values)
+	for pkey, values in sorted(emp.items()):
+		rkey = "emp_" + pkey
+		dyn_rows["ap"][rkey] = "Employee Payable - " + person_label[pkey]
+		add(rkey, values)
 
 	for rkey, (group, label) in ic_rows.items():
 		dyn_rows[group][rkey] = label
@@ -267,8 +288,8 @@ def build(from_month=None, to_month=None, eliminate=1, companies=COMPANIES):
 		out_rows = []
 		for k, l in items:
 			vals = [sign * v for v in lines.get(k, zero())]
-			if k not in dict(ORDER[group]) and not any(abs(v) > 0.005 for v in vals):
-				continue
+			if not any(abs(v) > 0.005 for v in vals):
+				continue  # heads with no balance in any month are left out
 			out_rows.append({"key": k, "label": l, "values": [flt(v, 2) for v in vals]})
 		total = [flt(sum(r["values"][i] for r in out_rows), 2) for i in range(len(keys))]
 		sections.append({"group": group, "side": side, "part": part, "title": title, "rows": out_rows, "total": total})
@@ -296,7 +317,7 @@ def build(from_month=None, to_month=None, eliminate=1, companies=COMPANIES):
 		("Debt-to-Equity Ratio (Total Liabilities / Owner's Equity)", [div(t["current_liabilities"][i], t["equity"][i]) for i in range(n)]),
 	]
 	residual_list = sorted(
-		({"account": acc, "company": accounts[acc].company, "value": flt(v[-1], 2), "ic": int(acc in ic_resid)} for acc, v in list(residual.items()) + list(ic_resid.items())
+		({"account": acc, "company": accounts[acc].company, "value": flt(v[-1], 2), "ic": 1} for acc, v in ic_resid.items()
 			if abs(v[-1]) > 0.005),
 		key=lambda r: -abs(r["value"]))
 	return {
@@ -365,8 +386,10 @@ def get_data(from_month=None, to_month=None, eliminate=1, report_month=None, noc
 			return hit
 	data = build(from_month, to_month, eliminate)
 	keys = [m["key"] for m in data["months"]]
-	want = (report_month or keys[-1])[:7]
-	data["report"] = _pick(data, keys.index(want) if want in keys else len(keys) - 1)
+	labels = [m["label"] for m in data["months"]]
+	want = report_month or keys[-1]
+	idx = labels.index(want) if want in labels else (keys.index(want[:7]) if want[:7] in keys else len(keys) - 1)
+	data["report"] = _pick(data, idx)
 	data["entities"] = []
 	for abbr, company, title in ENTITIES:
 		e = build(from_month, to_month, eliminate, companies=(company,))
@@ -414,7 +437,7 @@ def _write_bs(wb, title, sheet_name, d, heads):
 
 
 @frappe.whitelist()
-def export_xlsx(from_month=None, to_month=None, eliminate=1, report_month=None):
+def export_xlsx(from_month=None, to_month=None, eliminate=1, report_month=None, whole_year=0):
 	_check()
 	from io import BytesIO
 
@@ -433,40 +456,39 @@ def export_xlsx(from_month=None, to_month=None, eliminate=1, report_month=None):
 			for c in sheet[sheet.max_row]:
 				c.font = bold
 
-	r = d["report"]
+	# Whole Year: one column per month; Single Month: the statement month only
+	reps = [_pick(d, i) for i in range(len(d["months"]))] if cint(whole_year) else [d["report"]]
+	r = reps[-1]
+	cols = [x["month"]["label"] for x in reps]
+	period = ("FOR THE MONTHS {0} TO {1} (EACH AS AT MONTH END)".format(cols[0], cols[-1]) if len(reps) > 1
+		else "AS AT " + r["month"]["end"])
 	s2 = wb.active
 	s2.title = "Statement of Fin Position"
 	line(s2, ["MTM + MOTLEY TERPZ + TSBC (CONSOLIDATED) - " + ic], True)
-	line(s2, ["CONSOLIDATED STATEMENT OF FINANCIAL POSITION AS AT " + r["month"]["end"]], True)
-	line(s2, ["", "Note", r["month"]["label"]], True)
-	sf = r["sofp"]
-	for title, items, total in (("Non-current assets", sf["non_current"], sf["non_current_total"]),
-			("Current assets", sf["current"], sf["current_total"])):
+	line(s2, ["CONSOLIDATED STATEMENT OF FINANCIAL POSITION " + period], True)
+	line(s2, ["", "Note"] + cols, True)
+	for title, key in (("Non-current assets", "non_current"), ("Current assets", "current"), (None, "total_assets"),
+			("Owner's equity", "equity"), ("Current liabilities", "liabilities"), (None, "total_le")):
+		if title is None:
+			line(s2, ["Total assets" if key == "total_assets" else "Total equity and liabilities", ""] + [x["sofp"][key] for x in reps], True)
+			continue
 		line(s2, [title], True)
-		for label, no, v in items:
-			line(s2, [label, no, v])
-		line(s2, ["", "", total], True)
-	line(s2, ["Total assets", "", sf["total_assets"]], True)
-	for title, items, total in (("Owner's equity", sf["equity"], sf["equity_total"]),
-			("Current liabilities", sf["liabilities"], sf["liabilities_total"])):
-		line(s2, [title], True)
-		for label, no, v in items:
-			line(s2, [label, no, v])
-		line(s2, ["", "", total], True)
-	line(s2, ["Total equity and liabilities", "", sf["total_le"]], True)
-	line(s2, ["Balance check (Total assets - Total equity and liabilities)", "", sf["check"]])
+		for j, (label, no, _v) in enumerate(r["sofp"][key]):
+			line(s2, [label, no] + [x["sofp"][key][j][2] for x in reps])
+		line(s2, ["", ""] + [x["sofp"][key + "_total"] for x in reps], True)
+	line(s2, ["Balance check (Total assets - Total equity and liabilities)", ""] + [x["sofp"]["check"] for x in reps])
 	s2.column_dimensions["A"].width = 52
 
 	s3 = wb.create_sheet("Notes")
-	line(s3, ["NOTES TO THE CONSOLIDATED STATEMENT OF FINANCIAL POSITION AS AT " + r["month"]["end"]], True)
-	for nte in r["notes"]:
+	line(s3, ["NOTES TO THE CONSOLIDATED STATEMENT OF FINANCIAL POSITION " + period], True)
+	for j, nte in enumerate(r["notes"]):
 		line(s3, [])
-		line(s3, ["{0}. {1}".format(nte["no"], nte["title"].upper()), r["month"]["label"]], True)
+		line(s3, ["{0}. {1}".format(nte["no"], nte["title"].upper())] + cols, True)
 		if nte.get("subtitle"):
 			line(s3, [nte["subtitle"]], True)
-		for label, v in nte["rows"]:
-			line(s3, ["    " + label, v])
-		line(s3, ["", nte["total"]], True)
+		for k, (label, _v) in enumerate(nte["rows"]):
+			line(s3, ["    " + label] + [x["notes"][j]["rows"][k][1] for x in reps])
+		line(s3, [""] + [x["notes"][j]["total"] for x in reps], True)
 	s3.column_dimensions["A"].width = 52
 
 	_write_bs(wb, "MTM + Motley Terpz + TSBC Consolidated Balance Sheet - " + ic, "Consolidated Balance Sheet", d, heads)
