@@ -20,6 +20,21 @@ INTERNAL_CUSTOMERS = ('Motley Terpz', 'MT', 'MTPZ')
 KPI_COMPANIES = ('Motley Terpz', 'TSBC Ranch', 'Master Touch Manufacturing')
 
 
+# Collection rule for Journal Entries (Sales Race + Sales Target - Matt): a Customer credit row
+# counts as money collected only when the same entry debits Bank, Cash or an IC Receivable account
+# (another company collected it). Credit Notes and set-offs against Creditors do not count.
+# Use with the Journal Entry aliased `je`; %% because it goes through frappe.db.sql with values.
+JE_COLLECTION_COND = """
+    ifnull(je.voucher_type, '') != 'Credit Note'
+    and exists (
+        select 1 from `tabJournal Entry Account` jd
+        join `tabAccount` ja on ja.name = jd.account
+        where jd.parent = je.name and jd.debit > 0
+          and (ja.account_type in ('Bank', 'Cash')
+               or ja.name like 'IC Receivable%%' or ja.name like 'Inter-Company Receivable%%')
+    )"""
+
+
 def _get_excluded_customers():
     company_names = frappe.db.sql_list("SELECT name FROM `tabCompany`")
     internal = frappe.db.sql_list("""
@@ -904,6 +919,37 @@ def get_ar_matrix(mode='monthly', matt=0):
 
     unallocated = {l: 0.0 for l in col_labels}
     if matt:
+        # customer receipts booked by Journal Entry (see JE_COLLECTION_COND): legacy / new by invoice date,
+        # not against an invoice -> unallocated
+        je_rows = frappe.db.sql("""
+            SELECT je.posting_date, jea.credit AS amount, si.posting_date AS invoice_date
+            FROM `tabJournal Entry Account` jea
+            JOIN `tabJournal Entry` je ON je.name = jea.parent
+            LEFT JOIN `tabSales Invoice` si
+                ON jea.reference_type = 'Sales Invoice' AND si.name = jea.reference_name
+            LEFT JOIN `tabCustomer` c ON c.name = jea.party
+            WHERE je.docstatus = 1
+              AND jea.party_type = 'Customer'
+              AND jea.credit > 0
+              AND je.posting_date BETWEEN %(s)s AND %(e)s
+              AND jea.party NOT IN %(exc)s
+              AND COALESCE(c.is_internal_customer, 0) = 0
+              AND (c.represents_company IS NULL OR c.represents_company = '')
+              AND jea.party NOT IN (SELECT name FROM `tabCompany`)
+              AND """ + JE_COLLECTION_COND, {"s": min_date, "e": max_date, "exc": excluded}, as_dict=True)
+        for r in je_rows:
+            amt = _flt(r.amount)
+            pd = getdate(str(r.posting_date))
+            for label, fd, td in col_ranges:
+                if fd <= pd <= td:
+                    if not r.invoice_date:
+                        unallocated[label] += amt
+                        continue
+                    totals[label] += amt
+                    if getdate(str(r.invoice_date)) < cutoff_date:
+                        legacy[label] += amt
+                    else:
+                        new_ar_coll[label] += amt
         recv_rows = frappe.db.sql("""
             SELECT pe.posting_date,
                    pe.paid_amount - COALESCE((

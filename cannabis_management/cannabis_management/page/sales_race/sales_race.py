@@ -347,7 +347,9 @@ def _payments(first, last, company, excluded):
 
 
 def _je_receipts(first, last, company, excluded):
-    """Customer receipts booked by Journal Entry: credit rows to a Customer, not Credit Notes, not intercompany."""
+    """Customer receipts booked by Journal Entry: credit rows to a Customer where the entry debits Bank, Cash or an
+    IC Receivable (JE_COLLECTION_COND); Credit Notes and set-offs against Creditors are left out; not intercompany."""
+    from cannabis_management.api.jamie import JE_COLLECTION_COND
     return frappe.db.sql(
         f"""
         select je.name, je.posting_date, je.company, je.voucher_type, je.cheque_no,
@@ -357,7 +359,7 @@ def _je_receipts(first, last, company, excluded):
         join `tabJournal Entry` je on je.name = jea.parent
         left join `tabCustomer` c on c.name = jea.party
         where je.docstatus = 1 and jea.party_type = 'Customer' and jea.credit > 0
-          and ifnull(je.voucher_type, '') != 'Credit Note'
+          and {JE_COLLECTION_COND}
           and je.posting_date between %(a)s and %(b)s
           and jea.party not in %(ic)s
           {"and je.company = %(company)s" if company else ""}
@@ -368,6 +370,7 @@ def _je_receipts(first, last, company, excluded):
 
 
 def _due(first, last, company, excluded):
+    from cannabis_management.api.jamie import JE_COLLECTION_COND
     return frappe.db.sql(
         f"""
         select si.name, si.customer, si.due_date,
@@ -376,7 +379,7 @@ def _due(first, last, company, excluded):
             sum(case when ple.voucher_type != 'Sales Invoice' and ple.posting_date < %(a)s
                      then ple.amount else 0 end) as settled,
             sum(case when (ple.voucher_type = 'Payment Entry'
-                           or (ple.voucher_type = 'Journal Entry' and ifnull(je.voucher_type, '') != 'Credit Note'))
+                           or (ple.voucher_type = 'Journal Entry' and {JE_COLLECTION_COND}))
                           and ple.posting_date between %(a)s and %(b)s
                      then ple.amount else 0 end) as paid,
             sum(case when ple.posting_date <= %(b)s then ple.amount else 0 end) as still_open
