@@ -95,3 +95,30 @@ def ensure_renamed_workspace_stubs():
         frappe.db.commit()
         frappe.clear_cache()
         print(f"Created private route stub Workspace(s): {', '.join(created)}")
+
+
+DEFAULT_WORKSPACE_SCRIPT = "Default Workspace"
+DEFAULT_WORKSPACE_CODE = (
+	"# New users with no default workspace land on My Dashboard\n"
+	"if not doc.default_workspace:\n"
+	'    doc.default_workspace = "My Dashboard"\n'
+)
+
+
+def ensure_default_workspace_script():
+	"""New users land on My Dashboard.
+
+	us_payroll's fixture still holds a June version of the "Default Workspace"
+	Server Script (sets USA Payroll on every User save) and every migrate
+	re-imports it. The old Work Hub module used to put this right after each
+	migrate; it is gone, so this keeps doing it."""
+	if not frappe.db.exists("Server Script", DEFAULT_WORKSPACE_SCRIPT):
+		return
+	doc = frappe.get_doc("Server Script", DEFAULT_WORKSPACE_SCRIPT)
+	if doc.script == DEFAULT_WORKSPACE_CODE and doc.doctype_event == "Before Insert":
+		return
+	doc.script = DEFAULT_WORKSPACE_CODE
+	doc.doctype_event = "Before Insert"
+	doc.flags.ignore_permissions = True
+	doc.save()  # its on_update clears the cached script map
+	frappe.db.commit()

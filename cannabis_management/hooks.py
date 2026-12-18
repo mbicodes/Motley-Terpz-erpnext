@@ -92,6 +92,7 @@ after_migrate = [
     "cannabis_management.workspace_cleanup.remove_unwanted_workspaces",
     "cannabis_management.workspace_cleanup.ensure_ar_weekly_review_stub",
     "cannabis_management.workspace_cleanup.ensure_renamed_workspace_stubs",
+    "cannabis_management.workspace_cleanup.ensure_default_workspace_script",
     "cannabis_management.manufacturing_portal.custom_fields.install",
     "cannabis_management.manufacturing_timesheet_kiosk.custom_fields.install",
     "cannabis_management.cannabis_management.page.ar_dashboard.ar_dashboard.seed_recon_statuses",
