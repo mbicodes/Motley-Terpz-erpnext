@@ -182,7 +182,8 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
     function render() {
         if (!state.data) return;
         if (state.data.report !== rep()) return;
-        var fn = { pl: renderPL, notes: renderNotes, dash: renderDash, analysis: renderAnalysis, costing: renderCosting,
+        var mtm = state.data.report === 'MTM';
+        var fn = { pl: renderPL, notes: renderNotes, dash: mtm ? renderDashMtm : renderDash, analysis: mtm ? renderAnalysisMtm : function () { renderAnalysis(); }, costing: renderCosting,
             vc: state.data.report === 'MTM' ? renderVcMtm : renderVcTsbc, sp: renderSP, hpl: renderHPL }[state.tab];
         fn();
     }
@@ -416,9 +417,10 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
     }
 
     // ------------------------------------------------------------ Analysis
-    function renderAnalysis() {
-        var d = state.data, a = d.analysis, subs = [['month', 'Sales & collection by month'], ['customer', 'By customer'],
+    function renderAnalysis(override) {
+        var d = state.data, a = d.analysis, subs = override || [['month', 'Sales & collection by month'], ['customer', 'By customer'],
             ['group', 'By item group'], ['aging', 'Receivables aging'], ['register', 'Sales Invoices']];
+        if (!subs.some(function (x) { return x[0] === state.sub; })) state.sub = 'month';
         var h = ['<div class="mr-subtabs">' + subs.map(function (s) {
             return '<button data-sub="' + s[0] + '" class="' + (state.sub === s[0] ? 'active' : '') + '">' + esc(s[1]) + '</button>';
         }).join('') + '</div>'];
@@ -477,11 +479,254 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
             (d.filters.customer ? ' · ' + d.filters.customer : '') + (d.filters.customer_group ? ' · ' + d.filters.customer_group : '') +
             (d.filters.item_group ? ' · invoices with ' + d.filters.item_group : ''), h.join('') + '<div class="mr-scroll">' + t.join('') + '</div>'));
     }
-    $root.on('click', '.mr-subtabs button', function () { state.sub = $(this).data('sub'); renderAnalysis(); });
+    $root.on('click', '.mr-subtabs button', function () { state.sub = $(this).data('sub'); render(); });
     $root.on('input', '.mr-search', function () {
         var q = $(this).val().toLowerCase();
         $root.find('tr[data-q]').each(function () { $(this).toggle(!q || $(this).data('q').indexOf(q) >= 0); });
     });
+
+    // ------------------------------------------------------------ SVG charts (bars + % line on a second axis, as the workbook)
+    var PAL = ['#1f3a5f', '#94a3b8', '#16a34a', '#f59e0b', '#7c3aed', '#0891b2', '#dc2626', '#db2777', '#65a30d', '#475569'];
+    function short(v, money) {
+        var a = Math.abs(v), s = a >= 1e6 ? (a / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (a / 1e3).toFixed(0) + 'K' : a.toFixed(a < 10 && a % 1 ? 2 : 0);
+        return (v < 0 ? '-' : '') + (money === false ? '' : '$') + s;
+    }
+    function ticks(lo, hi) {
+        if (hi === lo) hi = lo + 1;
+        var step = Math.pow(10, Math.floor(Math.log10((hi - lo) / 4))), r = (hi - lo) / 4 / step;
+        step *= r > 5 ? 10 : r > 2 ? 5 : r > 1 ? 2 : 1;
+        var out = [], a = Math.floor(lo / step) * step;
+        for (var v = a; v <= hi + step * 0.001; v += step) out.push(Math.round(v * 1e6) / 1e6);
+        if (out[out.length - 1] < hi) out.push(out[out.length - 1] + step);
+        return out;
+    }
+    function legend(items) {
+        return '<div class="mr-legend">' + items.map(function (x) {
+            return '<span><i style="background:' + x.color + (x.line ? ';height:3px;border-radius:2px' : '') + '"></i>' + esc(x.name) + '</span>';
+        }).join('') + '</div>';
+    }
+    // o: {labels, series:[{name, values}], stacked, line:{name, values, pct, money}, money}
+    function svgChart(o) {
+        var W = 640, H = 270, pl = 58, pr = o.line ? 52 : 14, pt = 12, pb = 30, iw = W - pl - pr, ih = H - pt - pb;
+        var n = o.labels.length, S = o.series, lo = 0, hi = 0;
+        for (var i = 0; i < n; i++) {
+            if (o.stacked) {
+                var p = 0, q = 0;
+                S.forEach(function (s) { var v = Number(s.values[i]) || 0; if (v > 0) p += v; else q += v; });
+                hi = Math.max(hi, p); lo = Math.min(lo, q);
+            } else S.forEach(function (s) { var v = Number(s.values[i]) || 0; hi = Math.max(hi, v); lo = Math.min(lo, v); });
+        }
+        var T = ticks(lo, hi), top = T[T.length - 1], bot = T[0];
+        function y(v) { return pt + ih * (top - v) / ((top - bot) || 1); }
+        var g = [], gw = iw / Math.max(n, 1), bw = o.stacked ? gw * 0.55 : gw * 0.7 / Math.max(S.length, 1);
+        if (S.length) T.forEach(function (t) {
+            g.push('<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + y(t) + '" y2="' + y(t) + '" class="' + (t === 0 ? 'z' : 'gl') + '"/>' +
+                '<text x="' + (pl - 6) + '" y="' + (y(t) + 4) + '" text-anchor="end">' + short(t, o.money) + '</text>');
+        });
+        for (i = 0; i < n; i++) {
+            var x0 = pl + gw * i, up = 0, dn = 0;
+            S.forEach(function (s, k) {
+                var v = Number(s.values[i]) || 0, col = s.color || PAL[k % PAL.length], x, y1, y2;
+                if (o.stacked) {
+                    x = x0 + (gw - bw) / 2;
+                    if (v >= 0) { y1 = y(up + v); y2 = y(up); up += v; } else { y1 = y(dn); y2 = y(dn + v); dn += v; }
+                } else {
+                    x = x0 + gw * 0.15 + bw * k;
+                    y1 = y(Math.max(v, 0)); y2 = y(Math.min(v, 0));
+                }
+                g.push('<rect x="' + x.toFixed(1) + '" y="' + y1.toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + Math.max(y2 - y1, 0).toFixed(1) +
+                    '" fill="' + col + '" rx="2"><title>' + esc(s.name + ' · ' + o.labels[i] + ': ' + (o.money === false ? num(v) : '$' + num(v))) + '</title></rect>');
+            });
+            g.push('<text x="' + (x0 + gw / 2) + '" y="' + (H - 10) + '" text-anchor="middle">' + esc(o.labels[i]) + '</text>');
+        }
+        var items = S.map(function (s, k) { return { name: s.name, color: s.color || PAL[k % PAL.length] }; });
+        if (o.line) {
+            var L = o.line, vals = L.values.map(function (v) { return v == null ? null : Number(v); }), ok = vals.filter(function (v) { return v != null; });
+            var T2 = ticks(Math.min(0, Math.min.apply(null, ok.concat([0]))), Math.max.apply(null, ok.concat([0]))), t2 = T2[T2.length - 1], b2 = T2[0];
+            var y2f = function (v) { return pt + ih * (t2 - v) / ((t2 - b2) || 1); };
+            var f2 = function (v) { return L.pct ? (v * 100).toFixed(0) + '%' : short(v, L.money); };
+            T2.forEach(function (t) {
+                g.push('<text x="' + (W - pr + 6) + '" y="' + (y2f(t) + 4) + '" class="r">' + f2(t) + '</text>');
+                if (!S.length) g.push('<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + y2f(t) + '" y2="' + y2f(t) + '" class="' + (t === 0 ? 'z' : 'gl') + '"/>');
+            });
+            var pts = [];
+            vals.forEach(function (v, k) { if (v != null) pts.push([pl + gw * k + gw / 2, y2f(v), v, k]); });
+            var lc = L.color || '#e11d48';
+            g.push('<polyline fill="none" stroke="' + lc + '" stroke-width="2.4" points="' + pts.map(function (p) { return p[0].toFixed(1) + ',' + p[1].toFixed(1); }).join(' ') + '"/>');
+            pts.forEach(function (p) {
+                g.push('<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="3.5" fill="' + lc + '"><title>' + esc(L.name + ' · ' + o.labels[p[3]] + ': ' +
+                    (L.pct ? pct(p[2]) : (L.money === false ? num(p[2], 2) : '$' + num(p[2], 2)))) + '</title></circle>');
+            });
+            items.push({ name: L.name, color: lc, line: 1 });
+        }
+        return '<svg class="mr-svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="xMidYMid meet">' + g.join('') + '</svg>' + legend(items);
+    }
+    // horizontal clustered bars: o: {labels, series:[{name, values}]}
+    function svgHBar(o) {
+        var n = o.labels.length, W = 640, rowH = 30, pt = 8, pb = 24, pl = 150, pr = 16, H = pt + pb + rowH * n, iw = W - pl - pr;
+        var hi = 0;
+        o.series.forEach(function (s) { s.values.forEach(function (v) { hi = Math.max(hi, Number(v) || 0); }); });
+        var T = ticks(0, hi), top = T[T.length - 1], g = [];
+        function x(v) { return pl + iw * v / (top || 1); }
+        T.forEach(function (t) {
+            g.push('<line y1="' + pt + '" y2="' + (H - pb) + '" x1="' + x(t) + '" x2="' + x(t) + '" class="gl"/><text x="' + x(t) + '" y="' + (H - 8) + '" text-anchor="middle">' + short(t) + '</text>');
+        });
+        var bh = rowH * 0.7 / o.series.length;
+        o.labels.forEach(function (lbl, i) {
+            var y0 = pt + rowH * i;
+            g.push('<text x="' + (pl - 6) + '" y="' + (y0 + rowH / 2 + 4) + '" text-anchor="end">' + esc(lbl.length > 22 ? lbl.slice(0, 21) + '…' : lbl) + '</text>');
+            o.series.forEach(function (s, k) {
+                var v = Number(s.values[i]) || 0;
+                g.push('<rect x="' + pl + '" y="' + (y0 + rowH * 0.15 + bh * k).toFixed(1) + '" width="' + Math.max(x(v) - pl, 0).toFixed(1) + '" height="' + bh.toFixed(1) +
+                    '" fill="' + (s.color || PAL[k]) + '" rx="2"><title>' + esc(s.name + ' · ' + lbl + ': $' + num(v)) + '</title></rect>');
+            });
+        });
+        return '<svg class="mr-svg" viewBox="0 0 ' + W + ' ' + H + '">' + g.join('') + '</svg>' +
+            legend(o.series.map(function (s, k) { return { name: s.name, color: s.color || PAL[k] }; }));
+    }
+    function svgDonut(items) {
+        var tot = sum(items.map(function (x) { return Math.max(x.value, 0); })), a = -Math.PI / 2, R = 92, r = 56, cx = 110, cy = 110, g = [];
+        items.forEach(function (x, k) {
+            var v = Math.max(x.value, 0);
+            if (!tot || !v) return;
+            var b = a + 2 * Math.PI * v / tot, large = b - a > Math.PI ? 1 : 0, col = PAL[k % PAL.length];
+            if (b - a >= 2 * Math.PI - 1e-6) b = a + 2 * Math.PI - 1e-4;
+            var P = function (ang, rad) { return (cx + rad * Math.cos(ang)).toFixed(2) + ' ' + (cy + rad * Math.sin(ang)).toFixed(2); };
+            g.push('<path d="M ' + P(a, R) + ' A ' + R + ' ' + R + ' 0 ' + large + ' 1 ' + P(b, R) + ' L ' + P(b, r) + ' A ' + r + ' ' + r + ' 0 ' + large + ' 0 ' + P(a, r) +
+                ' Z" fill="' + col + '"><title>' + esc(x.label + ': $' + num(v) + ' (' + pct(v / tot) + ')') + '</title></path>');
+            a = b;
+        });
+        return '<div class="mr-donut"><svg viewBox="0 0 220 220">' + g.join('') + '<text x="110" y="106" text-anchor="middle" class="dt">' + short(tot) +
+            '</text><text x="110" y="124" text-anchor="middle">' + __('total') + '</text></svg><div class="mr-donut-l">' + items.map(function (x, k) {
+            return '<div><i style="background:' + PAL[k % PAL.length] + '"></i><span>' + esc(x.label) + '</span><b>' + pct(tot ? Math.max(x.value, 0) / tot : 0) + '</b></div>';
+        }).join('') + '</div></div>';
+    }
+
+    // ------------------------------------------------------------ MTM Dashboard (as the workbook's DashBoard sheet)
+    function renderDashMtm() {
+        var d = state.data, S = d.sales, L = d.pl.lines, labels = d.months.map(function (m) { return m.label.split(' ')[0]; });
+        if (!S) return renderDash();
+        var sec = {}, grp = {};
+        d.pl.sections.forEach(function (s) { sec[s.key] = s; s.groups.forEach(function (g) { grp[g.key] = g; }); });
+        var rev = sec.rev, cogs = sec.cogs, opex = sec.opex, R = rev.ytd, gp = sum(L.gp), np = sum(L.np), T = S.total, U = T.uom;
+        function ratio(a, b) { return a.map(function (v, i) { return b[i] ? v / b[i] : null; }); }
+        function kpi(label, val, cls) { return '<div class="mr-kpi ' + (cls || '') + '"><div class="k-l">' + esc(label) + '</div><div class="k-v">' + val + '</div></div>'; }
+        var k1 = [kpi('Total Revenue', '$' + num(R)), kpi('Cost of Goods Sold', '$' + num(cogs.ytd)), kpi('Gross Profits', '$' + num(gp), gp < 0 ? 'neg' : ''),
+            kpi('Operating Expenses', '$' + num(opex.ytd)), kpi('Net Profit Margin', pct(R ? np / R : 0), np < 0 ? 'neg' : 'pos'),
+            kpi('Gross Profit Margin', pct(R ? gp / R : 0)), kpi('Net Profits', '$' + num(np), np < 0 ? 'neg' : 'pos'), kpi('Total Invoices', num(T.invoices))];
+        var k2 = [kpi('Grams Sold', num(U.Gram.qty)), kpi('Nos Sold', num(U.Nos.qty)), kpi('LBS Sold', num(U.LBS.qty)),
+            kpi('Average Invoice Value', '$' + num(T.avg_invoice)), kpi('Active Customers', num(T.customers)), kpi('Avg Price / Gram', '$' + num(U.Gram.avg, 2)),
+            kpi('Avg Price / Nos', '$' + num(U.Nos.avg, 2)), kpi('Avg Price / LBS', '$' + num(U.LBS.avg, 2))];
+        var mix = S.product_lines.filter(function (p) { return p.revenue > 0.5; }).map(function (p) { return { label: p.label, value: p.revenue }; });
+        function band(t) { return '<div class="mr-band">' + esc(t) + '</div>'; }
+        function ch(title, html) { return '<div class="mr-card mr-ch"><div class="mr-title">' + esc(title) + '</div>' + html + '</div>'; }
+        // top 8 product lines by revenue (direct income) and their cost of sales
+        var direct = (grp.direct ? grp.direct.rows : []).slice().sort(function (a, b) { return b.ytd - a.ytd; }).filter(function (r) { return r.ytd > 0.5; }).slice(0, 8);
+        var cogsBy = {};
+        (grp.cogs_prod ? grp.cogs_prod.rows : []).forEach(function (r) { cogsBy[r.label] = r; });
+        var gv = function (key) { return grp[key] ? grp[key].values : d.months.map(function () { return 0; }); };
+        var invoiced = d.ar.paid.map(function (p, i) { return p + (d.ar.out[i] || 0); });
+        var h = ['<div class="mr-dash-head"><div>' + esc(d.title) + ' PROFITABILITY DASHBOARD</div><span>' + esc(period().toUpperCase()) +
+            (d.filters.exclude_ic ? ' · INTER-COMPANY EXCLUDED' : '') + '</span></div>',
+            '<div class="mr-dash-top"><div><div class="mr-kpis8">' + k1.join('') + '</div><div class="mr-kpis8">' + k2.join('') + '</div></div>' +
+            ch('Revenue by Product Line (share of total)', svgDonut(mix)) + '</div>',
+            band('Profitability Trends'), '<div class="mr-grid">',
+            ch('Revenue vs COGS & Gross Margin %', svgChart({ labels: labels, series: [{ name: 'Revenue', values: rev.values }, { name: 'Cost of Goods Sold', values: cogs.values }],
+                line: { name: 'Gross Margin %', values: ratio(L.gp, rev.values), pct: 1 } })),
+            ch('Net Profit & Net Margin %', svgChart({ labels: labels, series: [{ name: 'Net Profit', values: L.np, color: '#16a34a' }],
+                line: { name: 'Net Margin %', values: ratio(L.np, rev.values), pct: 1 } })), '</div>',
+            band('Cost Structure'), '<div class="mr-grid">',
+            ch('Operating Expense Mix & OpEx % of Revenue', svgChart({ labels: labels, stacked: 1, series: [{ name: 'Admin - Staff payroll', values: gv('payroll') },
+                { name: 'Indirect Expenses', values: gv('indirect') }, { name: 'Depreciation & Amortization', values: gv('dep') }],
+                line: { name: 'OpEx % of Revenue', values: ratio(opex.values, rev.values), pct: 1 } })),
+            ch('Inventory Gains vs Losses', svgChart({ labels: labels, series: [{ name: 'Inventory gain', values: gv('oth_inc'), color: '#16a34a' },
+                { name: 'Inventory loss', values: gv('oth_exp'), color: '#dc2626' }], line: { name: 'Net other income / (expense)', values: sec.other.values, color: '#1f3a5f' } })), '</div>',
+            band('Product Mix & Profitability'), '<div class="mr-grid">',
+            ch('Revenue Mix Shift: Top 8 Product Lines by Month', svgChart({ labels: labels, stacked: 1,
+                series: direct.map(function (r) { return { name: r.label, values: r.values }; }) })),
+            ch('Product Line Profitability: Revenue vs COGS (YTD)', svgHBar({ labels: direct.map(function (r) { return r.label; }),
+                series: [{ name: 'Revenue', values: direct.map(function (r) { return r.ytd; }) },
+                    { name: 'COGS', values: direct.map(function (r) { return cogsBy[r.label] ? cogsBy[r.label].ytd : 0; }) }] })), '</div>',
+            band('Sales Volume & Pricing'), '<div class="mr-grid">',
+            ch('Revenue by Unit of Measure', svgChart({ labels: labels, stacked: 1, series: [
+                { name: 'Grams', values: S.by_month.map(function (b) { return b.uom.Gram.amt; }) },
+                { name: 'Nos', values: S.by_month.map(function (b) { return b.uom.Nos.amt; }) },
+                { name: 'LBS', values: S.by_month.map(function (b) { return b.uom.LBS.amt; }) }] })),
+            ch('Grams Sold vs Average Price per Gram', svgChart({ labels: labels, money: false, series: [{ name: 'Grams sold', values: S.by_month.map(function (b) { return b.uom.Gram.qty; }) }],
+                line: { name: 'Avg $ / gram', values: S.by_month.map(function (b) { return b.uom.Gram.avg; }) } })), '</div>',
+            band('Cash Collection & Receivables'), '<div class="mr-grid">',
+            ch('Invoiced vs Collected vs Outstanding', svgChart({ labels: labels, series: [{ name: 'Invoiced', values: invoiced }, { name: 'Collected', values: d.ar.paid, color: '#16a34a' }],
+                line: { name: 'Outstanding', values: d.ar.out } })),
+            ch('Receivables as % of Monthly Sales', svgChart({ labels: labels, series: [], line: { name: 'Receivables % of sales', values: d.ar.pct, pct: 1, color: '#1f3a5f' } })),
+            '</div>'];
+        $body.html(h.join(''));
+    }
+
+    // ------------------------------------------------------------ MTM Analysis (as the workbook's Analysis sheet)
+    function renderAnalysisMtm() {
+        var d = state.data, S = d.sales;
+        if (!S) return renderAnalysis();
+        var subs = [['month', 'Analysis by month'], ['pl', 'Quantitative revenue by product line'], ['top', 'Top 15 strains / items'],
+            ['plm', 'Net revenue by product line and month'], ['cm', 'Net revenue by customer and month'], ['cq', 'Quantitative revenue by customers'],
+            ['strains', 'Strains / items by net revenue'], ['aging', 'Receivables aging'], ['register', 'Sales Invoices']];
+        if (!subs.some(function (s) { return s[0] === state.sub; })) state.sub = 'month';
+        if (state.sub === 'aging' || state.sub === 'register') return renderAnalysis(subs);
+        var h = ['<div class="mr-subtabs">' + subs.map(function (s) {
+            return '<button data-sub="' + s[0] + '" class="' + (state.sub === s[0] ? 'active' : '') + '">' + esc(s[1]) + '</button>';
+        }).join('') + '</div>'], t = [];
+        function th(cols) { return '<thead><tr>' + cols.map(function (x, i) { return '<th' + (i ? '' : ' class="lbl"') + '>' + esc(x) + '</th>'; }).join('') + '</tr></thead>'; }
+        function td(v, dp) { return '<td>' + num(v, dp) + '</td>'; }
+        var M = d.months.map(function (m) { return m.label.split(' ')[0]; }), T = S.total;
+        function uomCells(u) { return td(u.amt) + td(u.qty, 2) + td(u.avg, 2); }
+        function qtyRow(r, cls) {
+            return '<tr class="' + (cls || 'item') + '"><td class="lbl">' + esc(r.label) + '</td>' + td(r.revenue) + '<td>' + pct(r.share) + '</td>' +
+                uomCells(r.grams) + uomCells(r.nos) + uomCells(r.lbs) + '</tr>';
+        }
+        function qtyTotal(rows, first) {
+            var z = function (k, f) { return sum(rows.map(function (r) { return r[k][f]; })); };
+            var o = { label: first, revenue: sum(rows.map(function (r) { return r.revenue; })), share: sum(rows.map(function (r) { return r.share; })) };
+            ['grams', 'nos', 'lbs'].forEach(function (k) { var a = z(k, 'amt'), q = z(k, 'qty'); o[k] = { amt: a, qty: q, avg: q ? a / q : 0 }; });
+            return qtyRow(o, 'total');
+        }
+        var QH = ['Net Revenue', 'Share', 'Net Revenue for Items Sold in Grams', 'Qty (Grams)', 'Avg $ / Gram', 'Net Revenue for Items Sold in Nos', 'Qty (Nos)',
+            'Avg $ / Nos', 'Net Revenue for Items Sold in LBS', 'Qty (LBS)', 'Avg $ / LBS'];
+        if (state.sub === 'month') {
+            var K = ['Gram', 'Nos', 'LBS', 'Grain'], N = { Gram: 'Grams', Nos: 'Nos', LBS: 'LBS', Grain: 'Grains' };
+            var head = ['Month', 'Net Revenue', 'Invoices', 'Avg Invoice Value', 'MoM Growth', 'Cumulative Revenue'];
+            K.forEach(function (k) { head.push('Net Revenue for Items Sold in ' + N[k], 'Qty Sold ' + N[k], 'Avg $ / ' + (k === 'Gram' ? 'Gram' : k === 'Grain' ? 'Grain' : k)); });
+            t.push('<table class="mr-table mr-list">' + th(head) + '<tbody>' + S.by_month.map(function (b, i) {
+                return '<tr class="item"><td class="lbl">' + esc(M[i]) + '</td>' + td(b.revenue) + td(b.invoices) + td(b.avg_invoice) + '<td>' + (b.mom == null ? '–' : pct(b.mom)) + '</td>' +
+                    td(b.cumulative) + K.map(function (k) { return uomCells(b.uom[k]); }).join('') + '</tr>';
+            }).join('') + '<tr class="total"><td class="lbl">Total</td>' + td(T.revenue) + td(T.invoices) + td(T.avg_invoice) + '<td></td>' + td(T.revenue) +
+                K.map(function (k) { return uomCells(T.uom[k]); }).join('') + '</tr></tbody></table>');
+            t.push('<div class="mr-foot"><b>Number of customers: ' + num(T.customers) + '</b> · Invoices = submitted sales invoices of the month (credit notes not counted). ' +
+                'Net revenue = invoice item net amount (excl. freight), credit notes deducted.</div>');
+        } else if (state.sub === 'pl') {
+            t.push('<table class="mr-table mr-list">' + th(['Product Line'].concat(QH)) + '<tbody>' + S.product_lines.map(function (r) { return qtyRow(r); }).join('') +
+                qtyTotal(S.product_lines, 'Total') + '</tbody></table>');
+        } else if (state.sub === 'top') {
+            t.push('<table class="mr-table mr-list mr-narrow">' + th(['Strain / Item', 'Net Revenue', 'Share']) + '<tbody>' + S.strains.slice(0, 15).map(function (r) {
+                return '<tr class="item"><td class="lbl">' + esc(r.label) + '</td>' + td(r.revenue) + '<td>' + pct(r.share) + '</td></tr>';
+            }).join('') + '</tbody></table>');
+        } else if (state.sub === 'plm' || state.sub === 'cm') {
+            var rows = state.sub === 'plm' ? S.product_lines : S.customers;
+            var colT = M.map(function (x, i) { return sum(rows.map(function (r) { return r.months[i]; })); });
+            t.push('<table class="mr-table mr-list">' + th([state.sub === 'plm' ? 'Product Line' : "Customer's Name"].concat(M).concat(['Total'])) + '<tbody>' +
+                rows.map(function (r) {
+                    return '<tr class="item"><td class="lbl">' + esc(r.label) + '</td>' + r.months.map(function (v) { return td(v); }).join('') + '<td class="ytd">' + num(r.revenue) + '</td></tr>';
+                }).join('') + '<tr class="total"><td class="lbl">Total</td>' + colT.map(function (v) { return td(v); }).join('') + td(sum(colT)) + '</tr></tbody></table>');
+        } else if (state.sub === 'cq') {
+            t.push('<table class="mr-table mr-list">' + th(["Customer's Name"].concat(QH)) + '<tbody>' + S.customers.map(function (r) { return qtyRow(r); }).join('') +
+                qtyTotal(S.customers, 'Total') + '</tbody></table>');
+        } else {
+            t.push('<input class="form-control mr-search" placeholder="Search strain / item…">');
+            t.push('<table class="mr-table mr-list mr-narrow">' + th(['Strain / Item', 'Net Revenue', 'Share']) + '<tbody>' + S.strains.map(function (r) {
+                return '<tr class="item" data-q="' + esc(r.label.toLowerCase()) + '"><td class="lbl">' + esc(r.label) + '</td>' + td(r.revenue) + '<td>' + pct(r.share) + '</td></tr>';
+            }).join('') + '<tr class="total"><td class="lbl">Total</td>' + td(T.revenue) + '<td>' + pct(1) + '</td></tr></tbody></table>');
+        }
+        var excl = d.filters.exclude_ic ? 'inter-company customers excluded' : 'all customers';
+        $body.html(card('Analysis Tables', period() + ' · submitted invoices only · ' + excl, h.join('') + '<div class="mr-scroll">' + t.join('') + '</div>'));
+    }
 
     // ------------------------------------------------------------ editing helpers
     function canEdit() { return state.data && state.data.can_edit; }

@@ -552,6 +552,92 @@ def _analysis(cfg, months, f):
 		"aging_buckets": buckets, "register": register}
 
 
+def _uom_kind(uom):
+	u = (uom or "").strip().lower()
+	return {"gram": "Gram", "grams": "Gram", "g": "Gram", "nos": "Nos", "unit": "Nos", "lbs": "LBS", "lb": "LBS",
+		"pound": "LBS", "grain": "Grain"}.get(u, uom or "")
+
+
+def _sales_analysis(cfg, months, f):
+	"""The workbook's Analysis sheet from submitted Sales Invoice items (net amount, transaction qty and UOM):
+	monthly sales with revenue / qty / avg price per UOM, product line (income account) tables, strains / items,
+	product line x month, customer x month and customers by UOM."""
+	cond, vals = _si_cond(cfg, f)
+	vals.update(start=months[0].start, end=months[-1].end)
+	rows = frappe.db.sql(f"""select date_format(si.posting_date, '%%Y-%%m') ym, sii.income_account acc, si.customer,
+			max(si.customer_name) customer_name, coalesce(nullif(sii.item_name, ''), sii.item_code) item, sii.uom,
+			sum(sii.qty) qty, sum(sii.base_net_amount) amt
+		from `tabSales Invoice Item` sii join `tabSales Invoice` si on si.name = sii.parent
+		where {cond} and si.posting_date between %(start)s and %(end)s
+		group by ym, acc, si.customer, item, sii.uom""", vals, as_dict=True)
+	inv = dict(frappe.db.sql(f"""select date_format(si.posting_date, '%%Y-%%m') ym, count(*) from `tabSales Invoice` si
+		where {cond} and si.posting_date between %(start)s and %(end)s and si.is_return = 0 group by ym""", vals))
+	keys = [m.key for m in months]
+	idx = {k: i for i, k in enumerate(keys)}
+	n = len(keys)
+	kinds = ("Gram", "Nos", "LBS", "Grain")
+
+	def blank_uom():
+		return {k: {"amt": 0.0, "qty": 0.0} for k in kinds}
+
+	mon = [{"revenue": 0.0, "uom": blank_uom()} for _ in keys]
+	pl, cust, strain = OrderedDict(), OrderedDict(), defaultdict(float)
+	names = {}
+	for r in rows:
+		i = idx.get(r.ym)
+		if i is None:
+			continue
+		amt, qty, k = flt(r.amt), flt(r.qty), _uom_kind(r.uom)
+		mon[i]["revenue"] += amt
+		if k in kinds:
+			mon[i]["uom"][k]["amt"] += amt
+			mon[i]["uom"][k]["qty"] += qty
+		for key, store in ((r.acc or _("No income account"), pl), (r.customer, cust)):
+			e = store.setdefault(key, {"months": [0.0] * n, "uom": blank_uom()})
+			e["months"][i] += amt
+			if k in kinds:
+				e["uom"][k]["amt"] += amt
+				e["uom"][k]["qty"] += qty
+		strain[r.item] += amt
+		names[r.customer] = r.customer_name or r.customer
+
+	total = round(sum(m["revenue"] for m in mon), 2)
+	cum, prev, by_month = 0.0, None, []
+	for i, m in enumerate(months):
+		x = mon[i]
+		cum += x["revenue"]
+		u = {k: {"amt": round(v["amt"], 2), "qty": round(v["qty"], 3), "avg": v["amt"] / v["qty"] if v["qty"] else 0.0}
+			for k, v in x["uom"].items()}
+		invoices = cint(inv.get(m.key))
+		by_month.append({"label": m.label, "revenue": round(x["revenue"], 2), "invoices": invoices,
+			"avg_invoice": x["revenue"] / invoices if invoices else 0.0,
+			"mom": (x["revenue"] / prev - 1) if prev else None, "cumulative": round(cum, 2), "uom": u})
+		prev = x["revenue"]
+	tot_uom = {k: {"amt": sum(b["uom"][k]["amt"] for b in by_month), "qty": sum(b["uom"][k]["qty"] for b in by_month)} for k in kinds}
+	for v in tot_uom.values():
+		v["avg"] = v["amt"] / v["qty"] if v["qty"] else 0.0
+	invoices = sum(b["invoices"] for b in by_month)
+
+	def table(store, label_of):
+		out = []
+		for key, e in store.items():
+			rev = round(sum(e["months"]), 2)
+			g = {"amt": e["uom"]["Gram"]["amt"] + e["uom"]["Grain"]["amt"], "qty": e["uom"]["Gram"]["qty"] + e["uom"]["Grain"]["qty"]}
+			row = {"key": key, "label": label_of(key), "revenue": rev, "share": rev / total if total else 0.0,
+				"months": [round(v, 2) for v in e["months"]]}
+			for name, v in (("grams", g), ("nos", e["uom"]["Nos"]), ("lbs", e["uom"]["LBS"])):
+				row[name] = {"amt": round(v["amt"], 2), "qty": round(v["qty"], 3), "avg": v["amt"] / v["qty"] if v["qty"] else 0.0}
+			out.append(row)
+		out.sort(key=lambda x: -x["revenue"])
+		return out
+
+	strains = sorted(({"label": k, "revenue": round(v, 2), "share": v / total if total else 0.0} for k, v in strain.items()
+		if abs(v) > 0.005), key=lambda x: -x["revenue"])
+	return {"by_month": by_month, "total": {"revenue": total, "invoices": invoices, "avg_invoice": total / invoices if invoices else 0.0,
+			"uom": tot_uom, "customers": len(cust)},
+		"product_lines": table(pl, lambda k: k), "customers": table(cust, lambda k: names.get(k, k)), "strains": strains}
+
+
 # ----------------------------------------------------------------------------------------------------- inputs
 def _inputs(report):
 	if not frappe.db.exists("DocType", INPUT_DT):
@@ -784,6 +870,7 @@ def build(f):
 		"ic_accounts": cfg["ic_accounts"],
 		"pl": {"sections": pl["sections"], "lines": pl["lines"], "ratios": cfg["ratios"], "extras": pl["extras"]},
 		"ar": ar, "notes": _notes(cfg, pl, months), "analysis": _analysis(cfg, months, f),
+		"sales": _sales_analysis(cfg, months, f) if cfg["key"] == "MTM" else None,
 		"checks": {"erp_np": pl["erp_np"], "np": round(sum(pl["lines"]["np"]), 2),
 			"np_diff": round(sum(pl["lines"]["np"]) - pl["erp_np"], 2), "missing": pl["missing"], "extras": pl["extras"],
 			"ar": _ar_check(cfg)},
@@ -814,7 +901,7 @@ def get_data(report="MTM", from_month=None, to_month=None, exclude_ic=0, cost_ce
 		customer=customer, customer_group=customer_group, item_group=item_group, compare=compare)
 	if not f.from_month or not f.to_month:
 		frappe.throw(_("From and To month are required."))
-	key = "mgmt_reports:" + hashlib.md5(json.dumps([f, _stamp()], sort_keys=True, default=str).encode()).hexdigest()
+	key = "mgmt_reports:v2:" + hashlib.md5(json.dumps([f, _stamp()], sort_keys=True, default=str).encode()).hexdigest()
 	if not cint(nocache):
 		hit = frappe.cache().get_value(key)
 		if hit:
