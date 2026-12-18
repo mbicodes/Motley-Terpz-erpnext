@@ -35,4 +35,4 @@ cannabis_management.patches.install_reimbursement_approval
 cannabis_management.patches.reimbursement_cr1_perms
 cannabis_management.patches.sales_ops_deal_products_v6
 cannabis_management.patches.sales_ops_vendors_v7
-cannabis_management.work_management.patches.set_up_work_hub
+cannabis_management.patches.remove_old_work_hub

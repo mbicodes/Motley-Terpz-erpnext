@@ -36,8 +36,6 @@
 	};
 
 	const WIDGETS_METHOD = 'cannabis_management.api.my_dashboard.get_widgets';
-	const MYWORK_METHOD = 'cannabis_management.work_management.api.get_my_dashboard';
-	const DRAWER_JS = '/assets/cannabis_management/js/work_hub/drawer.js';
 
 	const CSS = `
 		.md { --md-brand: #6d28d9; font-family: inherit; color: var(--th-text, #1f272e); padding: 2px 2px 28px; }
@@ -158,49 +156,6 @@
 		.md-empty h3 { font-size: 16px; font-weight: 700; margin: 0 0 6px; }
 		.md-empty p { font-size: 13px; color: var(--th-muted, #6b7280); margin: 0 0 14px; }
 		.md-hidden { display: none !important; }
-
-		/* my work (Work Hub) */
-		.mw { margin-top: 18px; }
-		.mw-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-		.mw-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
-		.mw-kpi { padding: 14px 16px; border-radius: 16px; }
-		.mw-kpi-label { font-size: 12.5px; font-weight: 600; color: var(--th-muted, #6b7280); }
-		.mw-kpi-value { font-size: 28px; font-weight: 750; margin-top: 4px; font-variant-numeric: tabular-nums; }
-		.mw-kpi-value.bad { color: #b91c1c; } .mw-kpi-value.warn { color: #c2410c; } .mw-kpi-value.good { color: #166534; }
-		.mw-cols { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 14px; margin-top: 14px; align-items: start; }
-		.mw-stack { display: grid; gap: 14px; }
-		.mw-group { overflow: hidden; }
-		.mw-group-head { display: flex; justify-content: space-between; align-items: center; padding: 11px 16px; border-bottom: 1px solid var(--th-border, #e5e7eb); }
-		.mw-group-head h4 { margin: 0; font-size: 14px; font-weight: 700; }
-		.mw-group-head h4.late { color: #b91c1c; } .mw-group-head h4.today { color: #c2410c; } .mw-group-head h4.muted { color: var(--th-muted, #6b7280); }
-		.mw-group-head span { font-size: 12px; color: var(--th-muted, #6b7280); }
-		.mw-row { display: flex; align-items: center; gap: 12px; padding: 9px 16px; border-bottom: 1px solid var(--th-border, #f0efed); cursor: pointer; min-width: 0; }
-		.mw-row:last-child { border-bottom: none; }
-		.mw-row:hover { background: var(--th-subtle, #f7f7f6); }
-		.mw-st { flex: none; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; color: var(--mw-st, #57534e);
-			background: color-mix(in srgb, var(--mw-st, #78716c) 14%, transparent); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-		.mw-row-text { flex: 1; min-width: 0; }
-		.mw-row-title { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-		.mw-row-path { font-size: 11.5px; color: var(--th-muted, #6b7280); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-		.mw-prio { flex: none; font-size: 11.5px; font-weight: 700; color: var(--th-muted, #6b7280); }
-		.mw-prio.Urgent { color: #b91c1c; } .mw-prio.High { color: #c2410c; }
-		.mw-due { flex: none; min-width: 72px; text-align: right; font-size: 12px; font-weight: 600; color: var(--th-muted, #6b7280); }
-		.mw-due.late { color: #b91c1c; } .mw-due.today { color: #c2410c; }
-		.mw-empty { padding: 12px 16px; font-size: 13px; color: var(--th-muted, #6b7280); }
-		.mw-mention { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: none;
-			padding: 9px 4px; border-bottom: 1px solid var(--th-border, #f0efed); cursor: pointer; }
-		.mw-mention:last-child { border-bottom: none; }
-		.mw-mention:hover { background: var(--th-subtle, #f7f7f6); }
-		.mw-mention-title { font-size: 12.5px; color: var(--th-muted, #6b7280); }
-		.mw-mention.unread .mw-mention-title, .mw-mention.unread .mw-mention-text { font-weight: 700; color: var(--th-text, #1f272e); }
-		.mw-mention-text { font-size: 13px; margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-		.mw-time { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; padding: 5px 0; }
-		.mw-time span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-		.mw-time span:first-child:hover { text-decoration: underline; }
-		.mw-time.total { border-top: 1px solid var(--th-border, #e5e7eb); margin-top: 6px; padding-top: 9px; font-weight: 700; }
-		.md-chip.mw-timer { cursor: pointer; background: #fee2e2; color: #991b1b; border-color: #fecaca; font-variant-numeric: tabular-nums; }
-		.md-chip.mw-timer::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #dc2626; }
-		@media (max-width: 1000px) { .mw-cols { grid-template-columns: 1fr; } }
 
 		@media (max-width: 900px) {
 			.md-panels { grid-template-columns: 1fr; }
@@ -349,7 +304,7 @@
 			<div class="md-card md-panel">
 				<div class="md-panel-head">
 					<h4 class="md-panel-title">${__('My tasks')}</h4>
-					<a class="md-link" data-desk="1" href="${frappe.boot.work_hub ? '/app/work-hub' : '/app/todo?status=Open&reference_type=Task&allocated_to=' + encodeURIComponent(user)}">${__('View all')} →</a>
+					<a class="md-link" data-desk="1" href="${'/app/todo?status=Open&reference_type=Task&allocated_to=' + encodeURIComponent(user)}">${__('View all')} →</a>
 				</div>
 				${rows ? `<ul class="md-list">${rows}</ul>` : `<div class="md-none">${__('No open tasks. Nice.')}</div>`}
 			</div>`;
@@ -379,144 +334,6 @@
 		return `<div class="md-panels"><div class="md-skel" style="height:280px"></div><div class="md-skel" style="height:280px"></div></div>`;
 	}
 
-	// ── my work (Work Hub tasks assigned to me) ─────────────────────────────
-
-	function mw_minutes(m) {
-		m = Math.round(m || 0);
-		if (!m) return '0m';
-		const h = Math.floor(m / 60);
-		return ((h ? h + 'h ' : '') + (m % 60 ? (m % 60) + 'm' : '')).trim();
-	}
-
-	function mw_due(date) {
-		if (!date) return { label: __('No date'), cls: '' };
-		const today = frappe.datetime.get_today();
-		if (date < today) return { label: frappe.datetime.str_to_user(date), cls: 'late' };
-		if (date === today) return { label: __('Today'), cls: 'today' };
-		return { label: frappe.datetime.str_to_user(date), cls: '' };
-	}
-
-	function mw_rows(rows) {
-		return rows
-			.map((r) => {
-				const due = mw_due(r.due);
-				return `<div class="mw-row" role="button" tabindex="0" data-wh-task="${esc(r.name)}" data-wh-hub="${r.work_hub ? 1 : 0}">
-					<span class="mw-st" style="--mw-st:${esc(r.color || '#78716c')}">${esc(r.status)}</span>
-					<span class="mw-row-text"><div class="mw-row-title">${esc(r.subject)}</div><div class="mw-row-path">${esc(r.path)}</div></span>
-					<span class="mw-prio ${esc(r.priority || '')}">${esc(r.priority || '')}</span>
-					<span class="mw-due ${due.cls}">${esc(due.label)}</span></div>`;
-			})
-			.join('');
-	}
-
-	function mywork_html(d) {
-		const c = d.counts;
-		const kpi = (label, value, cls) =>
-			`<div class="md-card mw-kpi"><div class="mw-kpi-label">${label}</div><div class="mw-kpi-value ${cls || ''}">${esc(value)}</div></div>`;
-		const groups = [
-			['overdue', __('Overdue'), 'late'],
-			['today', __('Due today'), 'today'],
-			['upcoming', __('Upcoming'), ''],
-			['no_date', __('No due date'), 'muted'],
-		]
-			.map(([key, label, cls]) => {
-				const rows = d.groups[key] || [];
-				return `<div class="md-card mw-group"><div class="mw-group-head"><h4 class="${cls}">${label}</h4>
-					<span>${rows.length === 1 ? __('1 task') : __('{0} tasks', [rows.length])}</span></div>
-					${rows.length ? mw_rows(rows) : `<div class="mw-empty">${__('Nothing here.')}</div>`}</div>`;
-			})
-			.join('');
-		const mentions = d.mentions.length
-			? d.mentions
-					.map(
-						(m) => `<button type="button" class="mw-mention ${m.read ? '' : 'unread'}" data-wh-mention="${esc(m.name)}"
-							data-doctype="${esc(m.document_type || '')}" data-docname="${esc(m.document_name || '')}">
-							<div class="mw-mention-title">${esc(m.title)} · ${esc(frappe.datetime.prettyDate(m.creation))}</div>
-							${m.text ? `<div class="mw-mention-text">${esc(m.text)}</div>` : ''}</button>`
-					)
-					.join('')
-			: `<div class="md-none">${__('No mentions yet.')}</div>`;
-		const time = d.week.rows.length
-			? d.week.rows
-					.map((r) => `<div class="mw-time"><span data-wh-task="${esc(r.task)}" data-wh-hub="1">${esc(r.subject || r.task)}${r.running ? ' ●' : ''}</span><strong>${mw_minutes(r.minutes)}</strong></div>`)
-					.join('') + `<div class="mw-time total"><span>${__('Total')}</span><span>${mw_minutes(d.week.total)}</span></div>`
-			: `<div class="md-none">${__('No time logged this week.')}</div>`;
-		return `
-			<section class="mw">
-				<div class="mw-head"><h3 class="md-section-title">${__('My work')}</h3>
-					<a class="md-link" data-desk="1" href="/app/work-hub">${__('Open Work Hub')} →</a></div>
-				<div class="mw-kpis">
-					${kpi(__('Open tasks assigned to me'), c.open)}
-					${kpi(__('Overdue'), c.overdue, c.overdue ? 'bad' : '')}
-					${kpi(__('Due today'), c.today, c.today ? 'warn' : '')}
-					${kpi(__('Time logged this week'), mw_minutes(c.week_minutes), 'good')}
-				</div>
-				<div class="mw-cols">
-					<div class="mw-stack">${groups}</div>
-					<div class="mw-stack">
-						<div class="md-card md-panel"><div class="md-panel-head"><h4 class="md-panel-title">${__('Mentions & comments')}</h4></div>${mentions}</div>
-						<div class="md-card md-panel"><div class="md-panel-head"><h4 class="md-panel-title">${__('My time this week')}</h4></div>${time}</div>
-					</div>
-				</div>
-			</section>`;
-	}
-
-	function mw_timer_chip(holder, timer) {
-		const slot = holder.querySelector('[data-mw-timer]');
-		clearInterval(holder.__mw_tick);
-		if (!slot) return;
-		if (!timer) {
-			slot.innerHTML = '';
-			return;
-		}
-		const started = Date.now() - timer.seconds * 1000;
-		const clock = () => {
-			const s = Math.floor((Date.now() - started) / 1000);
-			return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((x) => String(x).padStart(2, '0')).join(':');
-		};
-		slot.innerHTML = `<span class="md-chip mw-timer" role="button" tabindex="0" data-wh-task="${esc(timer.task)}" data-wh-hub="1"
-			title="${__('Open the task')}">${__('Timer running')} · ${esc(timer.subject || timer.task)} · <b data-mw-clock>${clock()}</b></span>`;
-		holder.__mw_tick = setInterval(() => {
-			const el = slot.querySelector('[data-mw-clock]');
-			if (!el || !el.isConnected) return clearInterval(holder.__mw_tick);
-			el.textContent = clock();
-		}, 1000);
-	}
-
-	function load_mywork(holder) {
-		const slot = holder.querySelector('[data-mywork]');
-		// Work Hub is shown only to people who may use it (boot flag from access.py)
-		if (!slot || !frappe.boot.work_hub) return Promise.resolve();
-		return frappe
-			.xcall(MYWORK_METHOD)
-			.then((d) => {
-				if (!slot.isConnected || !d || d.hidden) return;
-				slot.innerHTML = mywork_html(d);
-				mw_timer_chip(holder, d.timer);
-			})
-			.catch(() => {
-				if (slot.isConnected) slot.innerHTML = '';
-			});
-	}
-
-	function open_wh_task(holder, name, is_hub) {
-		if (!is_hub) return frappe.set_route('Form', 'Task', name);
-		frappe.require(DRAWER_JS, () => {
-			const wh = cannabis_management.work_hub;
-			if (!holder.__mw_bus) {
-				holder.__mw_bus = true;
-				let pending;
-				const again = () => {
-					clearTimeout(pending);
-					pending = setTimeout(() => holder.isConnected && load_mywork(holder), 300);
-				};
-				wh.on('task-changed', again);
-				wh.on('drawer-closed', again);
-			}
-			wh.open_task(name);
-		});
-	}
-
 	// ── page ──────────────────────────────────────────────────────────────────
 
 	function hero(data) {
@@ -531,7 +348,6 @@
 						<div class="md-date">${esc(date)}</div>
 						<h2 class="md-title">${esc(greeting())}${first ? ', ' + esc(first) : ''}</h2>
 						<div class="md-chips">
-							<span data-mw-timer></span>
 							<span class="md-chip">${__('{0} shortcuts', [total])}</span>
 							${pinned ? `<span class="md-chip">${__('{0} pinned by you', [pinned])}</span>` : ''}
 						</div>
@@ -570,26 +386,7 @@
 			const refresh = target.closest && target.closest('[data-action="refresh"]');
 			if (refresh) {
 				refresh.classList.add('is-busy');
-				load_mywork(holder);
 				load_widgets(holder, frappe.session.user, true).finally(() => refresh.classList.remove('is-busy'));
-				return;
-			}
-			const wh_task = target.closest && target.closest('[data-wh-task]');
-			if (wh_task) {
-				event.preventDefault();
-				open_wh_task(holder, wh_task.dataset.whTask, wh_task.dataset.whHub === '1');
-				return;
-			}
-			const mention = target.closest && target.closest('[data-wh-mention]');
-			if (mention) {
-				event.preventDefault();
-				frappe.xcall('frappe.desk.doctype.notification_log.notification_log.mark_as_read', { docname: mention.dataset.whMention }).catch(() => {});
-				mention.classList.remove('unread');
-				if (mention.dataset.doctype === 'Task' && mention.dataset.docname) {
-					open_wh_task(holder, mention.dataset.docname, true);
-				} else if (mention.dataset.doctype && mention.dataset.docname) {
-					frappe.set_route('Form', mention.dataset.doctype, mention.dataset.docname);
-				}
 				return;
 			}
 			const unpin = target.closest && target.closest('.md-unpin');
@@ -610,13 +407,6 @@
 			if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) return;
 			event.preventDefault();
 			frappe.set_route(link.getAttribute('href'));
-		});
-		if (!holder.__md_wired) holder.addEventListener('keydown', function (event) {
-			const row = event.target.closest && event.target.closest('[data-wh-task][tabindex]');
-			if (row && (event.key === 'Enter' || event.key === ' ')) {
-				event.preventDefault();
-				row.click();
-			}
 		});
 		holder.__md_wired = true;
 
@@ -647,9 +437,8 @@
 			.xcall(METHOD)
 			.then(function (data) {
 				holder.innerHTML = `<style>${CSS}</style>
-					<div class="md">${hero(data)}<div data-mywork></div><div data-widgets>${widget_skeleton()}</div>${shortcuts(data)}</div>`;
+					<div class="md">${hero(data)}<div data-widgets>${widget_skeleton()}</div>${shortcuts(data)}</div>`;
 				wire(holder);
-				load_mywork(holder);
 				load_widgets(holder, data.user, false);
 			})
 			.catch(function () {

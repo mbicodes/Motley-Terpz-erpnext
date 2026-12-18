@@ -568,14 +568,9 @@ def _todos(user) -> tuple[list[dict], int]:
 		order_by="date is null, date asc, creation desc",
 		limit_page_length=6,
 	)
-	from cannabis_management.work_management.access import can_use
-
-	hub = can_use(user)
 	items = []
 	for row in rows:
-		if row.reference_type == "Task" and row.reference_name and hub:
-			route = "/app/work-hub/task/" + quoted(row.reference_name)
-		elif row.reference_type and row.reference_name:
+		if row.reference_type and row.reference_name:
 			route = "/app/{0}/{1}".format(_slug(row.reference_type), quoted(row.reference_name))
 		else:
 			route = "/app/todo/" + row.name
