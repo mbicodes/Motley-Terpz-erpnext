@@ -555,7 +555,7 @@ class ManufacturingRun {
 
 		$app.find('[data-action="new_run"]').click(() => self.show_new_mr_modal());
 		$app.find('[data-action="open_dashboard"]').click(() => frappe.set_route("manufacturing-runs"));
-		$app.find('[data-action="open_fg_packaging"]').click(() => frappe.set_route("vrr-manufacturing"));
+		$app.find('[data-action="open_fg_packaging"]').click(() => frappe.set_route("finish-good-packaging"));
 		$app.find('[data-action="refresh"]').click(() => self.load_picker());
 
 		this.item_filter_control = this._make_filter_control("#mc-item-filter-wrap", "item_filter", "Filter by Item");

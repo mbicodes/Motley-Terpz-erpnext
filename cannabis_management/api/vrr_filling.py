@@ -1,4 +1,4 @@
-"""VRR Manufacturing (/app/vrr-manufacturing), Filling & Packaging tab: VRR / LLR vapes and rosin jars.
+"""Finish Good Packaging (/app/finish-good-packaging), Filling & Packaging tab: VRR / LLR vapes and rosin jars.
 
 One filling run makes one SKU: oil (g) + hardware (+ packaging for Retail) -> units. It is posted in one step, after the
 units are counted: BOM + Work Order + Job Card + one Manufacture entry straight from the source warehouses (no WIP

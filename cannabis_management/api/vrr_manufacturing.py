@@ -1,4 +1,4 @@
-"""VRR Manufacturing (/app/vrr-manufacturing), Decarb tab: rosin -> Vape Ready Rosin or Food Grade oven runs.
+"""Finish Good Packaging (/app/finish-good-packaging), Decarb tab: rosin -> Vape Ready Rosin or Food Grade oven runs.
 Filling & Packaging (vapes and jars) is in vrr_filling.py.
 
 One oven run holds one or more batches; one batch = one or more Tier 1/2/3 rosin inputs -> one VRR or Food Grade item.

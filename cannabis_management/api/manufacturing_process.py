@@ -171,7 +171,7 @@ def get_dashboard(company=None):
         },
     }
 
-# oven, vape and jar runs have their own page (vrr-manufacturing)
+# oven, vape and jar runs have their own page (finish-good-packaging)
 VRR_PAGE_OPERATIONS = ["Decarb", "Vape Filling", "Jar Filling"]
 
 STAGE_NAMES = {"Hash Processing": "Bubble Hash", "Rosin Pressing": "Rosin"}
