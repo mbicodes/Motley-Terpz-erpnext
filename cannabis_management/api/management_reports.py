@@ -875,7 +875,7 @@ def build(f):
 		"ic_accounts": cfg["ic_accounts"],
 		"pl": {"sections": pl["sections"], "lines": pl["lines"], "ratios": cfg["ratios"], "extras": pl["extras"]},
 		"ar": ar, "notes": _notes(cfg, pl, months), "analysis": _analysis(cfg, months, f),
-		"sales": _sales_analysis(cfg, months, f) if cfg["key"] == "MTM" else None,
+		"sales": _sales_analysis(cfg, months, f),
 		"checks": {"erp_np": pl["erp_np"], "np": round(sum(pl["lines"]["np"]), 2),
 			"np_diff": round(sum(pl["lines"]["np"]) - pl["erp_np"], 2), "missing": pl["missing"], "extras": pl["extras"],
 			"ar": _ar_check(cfg)},
@@ -906,7 +906,7 @@ def get_data(report="MTM", from_month=None, to_month=None, exclude_ic=0, cost_ce
 		customer=customer, customer_group=customer_group, item_group=item_group, compare=compare)
 	if not f.from_month or not f.to_month:
 		frappe.throw(_("From and To month are required."))
-	key = "mgmt_reports:v3:" + hashlib.md5(json.dumps([f, _stamp()], sort_keys=True, default=str).encode()).hexdigest()
+	key = "mgmt_reports:v4:" + hashlib.md5(json.dumps([f, _stamp()], sort_keys=True, default=str).encode()).hexdigest()
 	if not cint(nocache):
 		hit = frappe.cache().get_value(key)
 		if hit:

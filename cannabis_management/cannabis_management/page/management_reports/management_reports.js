@@ -182,7 +182,7 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
     function render() {
         if (!state.data) return;
         if (state.data.report !== rep()) return;
-        var mtm = state.data.report === 'MTM';
+        var mtm = !!state.data.sales;
         var fn = { pl: renderPL, notes: renderNotes, dash: mtm ? renderDashMtm : renderDash, analysis: mtm ? renderAnalysisMtm : function () { renderAnalysis(); }, costing: renderCosting,
             vc: state.data.report === 'MTM' ? renderVcMtm : renderVcTsbc, sp: renderSP, hpl: renderHPL }[state.tab];
         fn();
@@ -623,7 +623,13 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
         // top 8 product lines by revenue (direct income) and their cost of sales
         var direct = (grp.direct ? grp.direct.rows : []).slice().sort(function (a, b) { return b.ytd - a.ytd; }).filter(function (r) { return r.ytd > 0.5; }).slice(0, 8);
         var cogsBy = {};
-        (grp.cogs_prod ? grp.cogs_prod.rows : []).forEach(function (r) { cogsBy[r.label] = r; });
+        (grp.cogs_prod ? grp.cogs_prod.rows : sec.cogs.groups.reduce(function (a, g) { return a.concat(g.rows || []); }, [])).forEach(function (r) { cogsBy[r.label] = r; });
+        // TSBC: each revenue head has its own cost head under another name
+        var cogsOf = { 'Sales Fresh Frozen': 'Cost of Goods Sold', 'Intercomapny Revenue': 'Intercompany COGS', 'Intercompany Revenue': 'Intercompany COGS' };
+        function cogsFor(l) { return cogsBy[l] || cogsBy[cogsOf[l]]; }
+        // the unit most of the revenue is sold in (MTM: grams, TSBC: LBS)
+        var main = ['Gram', 'LBS', 'Nos'].sort(function (a, b) { return U[b].amt - U[a].amt; })[0], mainName = { Gram: 'Grams', LBS: 'LBS', Nos: 'Nos' }[main];
+        var opexSeries = opex.groups.filter(function (g) { return Math.abs(g.ytd || 0) > 0.5; }).map(function (g) { return { name: g.label, values: g.values }; });
         var gv = function (key) { return grp[key] ? grp[key].values : d.months.map(function () { return 0; }); };
         var invoiced = d.ar.paid.map(function (p, i) { return p + (d.ar.out[i] || 0); });
         var h = ['<div class="mr-dash-head"><div>' + esc(d.title) + ' PROFITABILITY DASHBOARD</div><span>' + esc(period().toUpperCase()) +
@@ -636,8 +642,7 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
             ch('Net Profit & Net Margin %', svgChart({ labels: labels, series: [{ name: 'Net Profit', values: L.np, color: '#16a34a' }],
                 line: { name: 'Net Margin %', values: ratio(L.np, rev.values), pct: 1 } })), '</div>',
             band('Cost Structure'), '<div class="mr-grid">',
-            ch('Operating Expense Mix & OpEx % of Revenue', svgChart({ labels: labels, stacked: 1, series: [{ name: 'Admin - Staff payroll', values: gv('payroll') },
-                { name: 'Indirect Expenses', values: gv('indirect') }, { name: 'Depreciation & Amortization', values: gv('dep') }],
+            ch('Operating Expense Mix & OpEx % of Revenue', svgChart({ labels: labels, stacked: 1, series: opexSeries,
                 line: { name: 'OpEx % of Revenue', values: ratio(opex.values, rev.values), pct: 1 } })),
             ch('Inventory Gains vs Losses', svgChart({ labels: labels, series: [{ name: 'Inventory gain', values: gv('oth_inc'), color: '#16a34a' },
                 { name: 'Inventory loss', values: gv('oth_exp'), color: '#dc2626' }], line: { name: 'Net other income / (expense)', values: sec.other.values, color: '#1f3a5f' } })), '</div>',
@@ -646,14 +651,14 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
                 series: direct.map(function (r) { return { name: r.label, values: r.values }; }) })),
             ch('Product Line Profitability: Revenue vs COGS (YTD)', svgHBar({ labels: direct.map(function (r) { return r.label; }),
                 series: [{ name: 'Revenue', values: direct.map(function (r) { return r.ytd; }) },
-                    { name: 'COGS', values: direct.map(function (r) { return cogsBy[r.label] ? cogsBy[r.label].ytd : 0; }) }] })), '</div>',
+                    { name: 'COGS', values: direct.map(function (r) { return cogsFor(r.label) ? cogsFor(r.label).ytd : 0; }) }] })), '</div>',
             band('Sales Volume & Pricing'), '<div class="mr-grid">',
             ch('Revenue by Unit of Measure', svgChart({ labels: labels, stacked: 1, series: [
                 { name: 'Grams', values: S.by_month.map(function (b) { return b.uom.Gram.amt; }) },
                 { name: 'Nos', values: S.by_month.map(function (b) { return b.uom.Nos.amt; }) },
                 { name: 'LBS', values: S.by_month.map(function (b) { return b.uom.LBS.amt; }) }] })),
-            ch('Grams Sold vs Average Price per Gram', svgChart({ labels: labels, money: false, series: [{ name: 'Grams sold', values: S.by_month.map(function (b) { return b.uom.Gram.qty; }) }],
-                line: { name: 'Avg $ / gram', values: S.by_month.map(function (b) { return b.uom.Gram.avg; }) } })), '</div>',
+            ch(mainName + ' Sold vs Average Price per ' + (main === 'Gram' ? 'Gram' : main), svgChart({ labels: labels, money: false, series: [{ name: mainName + ' sold', values: S.by_month.map(function (b) { return b.uom[main].qty; }) }],
+                line: { name: 'Avg $ / ' + main.toLowerCase(), values: S.by_month.map(function (b) { return b.uom[main].avg; }) } })), '</div>',
             band('Cash Collection & Receivables'), '<div class="mr-grid">',
             ch('Invoiced vs Collected vs Outstanding', svgChart({ labels: labels, series: [{ name: 'Invoiced', values: invoiced }, { name: 'Collected', values: d.ar.paid, color: '#16a34a' }],
                 line: { name: 'Outstanding', values: d.ar.out } })),
