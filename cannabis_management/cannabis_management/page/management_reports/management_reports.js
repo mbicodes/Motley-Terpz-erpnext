@@ -705,7 +705,7 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
             t.push('<table class="mr-table mr-list">' + th(['Product Line'].concat(QH)) + '<tbody>' + S.product_lines.map(function (r) { return qtyRow(r); }).join('') +
                 qtyTotal(S.product_lines, 'Total') + '</tbody></table>');
         } else if (state.sub === 'top') {
-            t.push('<table class="mr-table mr-list mr-narrow">' + th(['Strain / Item', 'Net Revenue', 'Share']) + '<tbody>' + S.strains.slice(0, 15).map(function (r) {
+            t.push('<table class="mr-table mr-list mr-narrow">' + th(['Strain / Item', 'Net Revenue', 'Share']) + '<tbody>' + (S.top15 || S.strains.slice(0, 15)).map(function (r) {
                 return '<tr class="item"><td class="lbl">' + esc(r.label) + '</td>' + td(r.revenue) + '<td>' + pct(r.share) + '</td></tr>';
             }).join('') + '</tbody></table>');
         } else if (state.sub === 'plm' || state.sub === 'cm') {

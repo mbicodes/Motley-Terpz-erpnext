@@ -582,6 +582,7 @@ def _sales_analysis(cfg, months, f):
 
 	mon = [{"revenue": 0.0, "uom": blank_uom()} for _ in keys]
 	pl, cust, strain = OrderedDict(), OrderedDict(), defaultdict(float)
+	tier_items = set()
 	names = {}
 	for r in rows:
 		i = idx.get(r.ym)
@@ -599,6 +600,8 @@ def _sales_analysis(cfg, months, f):
 				e["uom"][k]["amt"] += amt
 				e["uom"][k]["qty"] += qty
 		strain[r.item] += amt
+		if (r.acc or "").startswith(("Tier ", "DISTALLATE", "DISTILLATE")):
+			tier_items.add(r.item)
 		names[r.customer] = r.customer_name or r.customer
 
 	total = round(sum(m["revenue"] for m in mon), 2)
@@ -635,7 +638,9 @@ def _sales_analysis(cfg, months, f):
 		if abs(v) > 0.005), key=lambda x: -x["revenue"])
 	return {"by_month": by_month, "total": {"revenue": total, "invoices": invoices, "avg_invoice": total / invoices if invoices else 0.0,
 			"uom": tot_uom, "customers": len(cust)},
-		"product_lines": table(pl, lambda k: k), "customers": table(cust, lambda k: names.get(k, k)), "strains": strains}
+		"product_lines": table(pl, lambda k: k), "customers": table(cust, lambda k: k), "strains": strains,
+		# as the workbook: Top 15 leaves out Tier 1/2/3 hash, distillate and the generic "General Item"
+		"top15": [x for x in strains if x["label"] not in tier_items and "general item" not in (x["label"] or "").lower()][:15]}
 
 
 # ----------------------------------------------------------------------------------------------------- inputs
@@ -901,7 +906,7 @@ def get_data(report="MTM", from_month=None, to_month=None, exclude_ic=0, cost_ce
 		customer=customer, customer_group=customer_group, item_group=item_group, compare=compare)
 	if not f.from_month or not f.to_month:
 		frappe.throw(_("From and To month are required."))
-	key = "mgmt_reports:v2:" + hashlib.md5(json.dumps([f, _stamp()], sort_keys=True, default=str).encode()).hexdigest()
+	key = "mgmt_reports:v3:" + hashlib.md5(json.dumps([f, _stamp()], sort_keys=True, default=str).encode()).hexdigest()
 	if not cint(nocache):
 		hit = frappe.cache().get_value(key)
 		if hit:
