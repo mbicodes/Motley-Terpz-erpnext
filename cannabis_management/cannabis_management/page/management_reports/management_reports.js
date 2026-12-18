@@ -526,7 +526,7 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
         for (i = 0; i < n; i++) {
             var x0 = pl + gw * i, up = 0, dn = 0;
             S.forEach(function (s, k) {
-                var v = Number(s.values[i]) || 0, col = s.color || PAL[k % PAL.length], x, y1, y2;
+                var v = Number(s.values[i]) || 0, col = (v < 0 && s.neg) || s.color || PAL[k % PAL.length], x, y1, y2;
                 if (o.stacked) {
                     x = x0 + (gw - bw) / 2;
                     if (v >= 0) { y1 = y(up + v); y2 = y(up); up += v; } else { y1 = y(dn); y2 = y(dn + v); dn += v; }
@@ -554,7 +554,7 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
             var lc = L.color || '#e11d48';
             g.push('<polyline fill="none" stroke="' + lc + '" stroke-width="2.4" points="' + pts.map(function (p) { return p[0].toFixed(1) + ',' + p[1].toFixed(1); }).join(' ') + '"/>');
             pts.forEach(function (p) {
-                g.push('<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="3.5" fill="' + lc + '"><title>' + esc(L.name + ' · ' + o.labels[p[3]] + ': ' +
+                g.push('<circle cx="' + p[0].toFixed(1) + '" cy="' + p[1].toFixed(1) + '" r="3.8" fill="' + lc + '" stroke="#fff" stroke-width="1.5"><title>' + esc(L.name + ' · ' + o.labels[p[3]] + ': ' +
                     (L.pct ? pct(p[2]) : (L.money === false ? num(p[2], 2) : '$' + num(p[2], 2)))) + '</title></circle>');
             });
             items.push({ name: L.name, color: lc, line: 1 });
@@ -584,7 +584,23 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
         return '<svg class="mr-svg" viewBox="0 0 ' + W + ' ' + H + '">' + g.join('') + '</svg>' +
             legend(o.series.map(function (s, k) { return { name: s.name, color: s.color || PAL[k] }; }));
     }
+    function spark(vals, color) {
+        var v = (vals || []).map(function (x) { return x == null || !isFinite(x) ? null : Number(x); }), ok = v.filter(function (x) { return x != null; });
+        if (ok.length < 2) return '';
+        var lo = Math.min.apply(null, ok), hi = Math.max.apply(null, ok), W = 110, H = 30, n = v.length;
+        var pts = [];
+        v.forEach(function (x, i) { if (x != null) pts.push([(i * (W - 4) / Math.max(n - 1, 1) + 2).toFixed(1), (H - 3 - (H - 6) * (hi === lo ? .5 : (x - lo) / (hi - lo))).toFixed(1)]); });
+        var line = pts.map(function (p) { return p.join(','); }).join(' '), last = pts[pts.length - 1];
+        return '<svg class="k-sp" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none"><polygon points="' + pts[0][0] + ',' + H + ' ' + line + ' ' + last[0] + ',' + H +
+            '" fill="' + color + '" opacity=".10"/><polyline points="' + line + '" fill="none" stroke="' + color + '" stroke-width="1.8" vector-effect="non-scaling-stroke"/>' +
+            '<circle cx="' + last[0] + '" cy="' + last[1] + '" r="2.4" fill="' + color + '"/></svg>';
+    }
     function svgDonut(items) {
+        items = items.slice().sort(function (a, b) { return b.value - a.value; });
+        if (items.length > 8) {
+            var rest = items.slice(7);
+            items = items.slice(0, 7).concat([{ label: __('Others') + ' (' + rest.length + ')', value: sum(rest.map(function (x) { return x.value; })) }]);
+        }
         var tot = sum(items.map(function (x) { return Math.max(x.value, 0); })), a = -Math.PI / 2, R = 92, r = 56, cx = 110, cy = 110, g = [];
         items.forEach(function (x, k) {
             var v = Math.max(x.value, 0);
@@ -598,7 +614,8 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
         });
         return '<div class="mr-donut"><svg viewBox="0 0 220 220">' + g.join('') + '<text x="110" y="106" text-anchor="middle" class="dt">' + short(tot) +
             '</text><text x="110" y="124" text-anchor="middle">' + __('total') + '</text></svg><div class="mr-donut-l">' + items.map(function (x, k) {
-            return '<div><i style="background:' + PAL[k % PAL.length] + '"></i><span>' + esc(x.label) + '</span><b>' + pct(tot ? Math.max(x.value, 0) / tot : 0) + '</b></div>';
+            return '<div><i style="background:' + PAL[k % PAL.length] + '"></i><span title="' + esc(x.label) + '">' + esc(String(x.label).replace(/ - (Income|Sales) - (MTM|TSBC)$| - (MTM|TSBC)$/, '')) +
+                '</span><em>' + short(x.value) + '</em><b>' + pct(tot ? Math.max(x.value, 0) / tot : 0) + '</b></div>';
         }).join('') + '</div></div>';
     }
 
@@ -610,13 +627,32 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
         d.pl.sections.forEach(function (s) { sec[s.key] = s; s.groups.forEach(function (g) { grp[g.key] = g; }); });
         var rev = sec.rev, cogs = sec.cogs, opex = sec.opex, R = rev.ytd, gp = sum(L.gp), np = sum(L.np), T = S.total, U = T.uom;
         function ratio(a, b) { return a.map(function (v, i) { return b[i] ? v / b[i] : null; }); }
-        function kpi(label, val, cls) { return '<div class="mr-kpi ' + (cls || '') + '"><div class="k-l">' + esc(label) + '</div><div class="k-v">' + val + '</div></div>'; }
-        var k1 = [kpi('Total Revenue', '$' + num(R)), kpi('Cost of Goods Sold', '$' + num(cogs.ytd)), kpi('Gross Profits', '$' + num(gp), gp < 0 ? 'neg' : ''),
-            kpi('Operating Expenses', '$' + num(opex.ytd)), kpi('Net Profit Margin', pct(R ? np / R : 0), np < 0 ? 'neg' : 'pos'),
-            kpi('Gross Profit Margin', pct(R ? gp / R : 0)), kpi('Net Profits', '$' + num(np), np < 0 ? 'neg' : 'pos'), kpi('Total Invoices', num(T.invoices))];
-        var k2 = [kpi('Grams Sold', num(U.Gram.qty)), kpi('Nos Sold', num(U.Nos.qty)), kpi('LBS Sold', num(U.LBS.qty)),
-            kpi('Average Invoice Value', '$' + num(T.avg_invoice)), kpi('Active Customers', num(T.customers)), kpi('Avg Price / Gram', '$' + num(U.Gram.avg, 2)),
-            kpi('Avg Price / Nos', '$' + num(U.Nos.avg, 2)), kpi('Avg Price / LBS', '$' + num(U.LBS.avg, 2))];
+        var TONE = { rev: '#1f3a5f', cost: '#d97706', prof: '#16a34a', loss: '#dc2626', vol: '#0891b2', cust: '#7c3aed' };
+        function kpi(label, val, cls, sub, series, tone) {
+            var col = TONE[tone] || TONE.rev;
+            return '<div class="mr-kpi mr-kpi2 ' + (cls || '') + '" style="--tone:' + col + '"><div class="k-l">' + esc(label) + '</div><div class="k-v">' + val + '</div>' +
+                '<div class="k-f"><div class="k-s">' + (sub || '&nbsp;') + '</div>' + spark(series, col) + '</div></div>';
+        }
+        var nm = d.months.length || 1, BM = S.by_month;
+        function col(f) { return BM.map(f); }
+        function range(k) { var a = BM.map(function (b) { return b.uom[k].qty ? b.uom[k].avg : null; }).filter(function (x) { return x != null; });
+            return a.length ? 'range $' + num(Math.min.apply(null, a), 2) + ' – $' + num(Math.max.apply(null, a), 2) : 'no sales'; }
+        var k1 = [kpi('Total Revenue', '$' + num(R), '', 'avg $' + num(R / nm) + ' / month', rev.values, 'rev'),
+            kpi('Cost of Goods Sold', '$' + num(cogs.ytd), '', pct(R ? cogs.ytd / R : 0) + ' of revenue', cogs.values, 'cost'),
+            kpi('Gross Profits', '$' + num(gp), gp < 0 ? 'neg' : '', 'revenue less cost of goods', L.gp, gp < 0 ? 'loss' : 'prof'),
+            kpi('Operating Expenses', '$' + num(opex.ytd), '', pct(R ? opex.ytd / R : 0) + ' of revenue', opex.values, 'cost'),
+            kpi('Net Profit Margin', pct(R ? np / R : 0), np < 0 ? 'neg' : 'pos', 'net profit ÷ revenue', ratio(L.np, rev.values), np < 0 ? 'loss' : 'prof'),
+            kpi('Gross Profit Margin', pct(R ? gp / R : 0), '', 'gross profit ÷ revenue', ratio(L.gp, rev.values), 'prof'),
+            kpi('Net Profits', '$' + num(np), np < 0 ? 'neg' : 'pos', 'avg $' + num(np / nm) + ' / month', L.np, np < 0 ? 'loss' : 'prof'),
+            kpi('Total Invoices', num(T.invoices), '', 'avg ' + num(T.invoices / nm, 1) + ' / month', col(function (b) { return b.invoices; }), 'cust')];
+        var k2 = [kpi('Grams Sold', num(U.Gram.qty), '', '$' + num(U.Gram.amt) + ' revenue', col(function (b) { return b.uom.Gram.qty; }), 'vol'),
+            kpi('Nos Sold', num(U.Nos.qty), '', '$' + num(U.Nos.amt) + ' revenue', col(function (b) { return b.uom.Nos.qty; }), 'vol'),
+            kpi('LBS Sold', num(U.LBS.qty), '', '$' + num(U.LBS.amt) + ' revenue', col(function (b) { return b.uom.LBS.qty; }), 'vol'),
+            kpi('Average Invoice Value', '$' + num(T.avg_invoice), '', 'revenue ÷ invoices', col(function (b) { return b.invoices ? b.avg_invoice : null; }), 'cust'),
+            kpi('Active Customers', num(T.customers), '', 'bought in the period', null, 'cust'),
+            kpi('Avg Price / Gram', '$' + num(U.Gram.avg, 2), '', range('Gram'), col(function (b) { return b.uom.Gram.qty ? b.uom.Gram.avg : null; }), 'vol'),
+            kpi('Avg Price / Nos', '$' + num(U.Nos.avg, 2), '', range('Nos'), col(function (b) { return b.uom.Nos.qty ? b.uom.Nos.avg : null; }), 'vol'),
+            kpi('Avg Price / LBS', '$' + num(U.LBS.avg, 2), '', range('LBS'), col(function (b) { return b.uom.LBS.qty ? b.uom.LBS.avg : null; }), 'vol')];
         var mix = S.product_lines.filter(function (p) { return p.revenue > 0.5; }).map(function (p) { return { label: p.label, value: p.revenue }; });
         function band(t) { return '<div class="mr-band">' + esc(t) + '</div>'; }
         function ch(title, html) { return '<div class="mr-card mr-ch"><div class="mr-title">' + esc(title) + '</div>' + html + '</div>'; }
@@ -639,7 +675,7 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
             band('Profitability Trends'), '<div class="mr-grid">',
             ch('Revenue vs COGS & Gross Margin %', svgChart({ labels: labels, series: [{ name: 'Revenue', values: rev.values }, { name: 'Cost of Goods Sold', values: cogs.values }],
                 line: { name: 'Gross Margin %', values: ratio(L.gp, rev.values), pct: 1 } })),
-            ch('Net Profit & Net Margin %', svgChart({ labels: labels, series: [{ name: 'Net Profit', values: L.np, color: '#16a34a' }],
+            ch('Net Profit & Net Margin %', svgChart({ labels: labels, series: [{ name: 'Net Profit', values: L.np, color: '#16a34a', neg: '#dc2626' }],
                 line: { name: 'Net Margin %', values: ratio(L.np, rev.values), pct: 1 } })), '</div>',
             band('Cost Structure'), '<div class="mr-grid">',
             ch('Operating Expense Mix & OpEx % of Revenue', svgChart({ labels: labels, stacked: 1, series: opexSeries,
@@ -680,11 +716,13 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
             return '<button data-sub="' + s[0] + '" class="' + (state.sub === s[0] ? 'active' : '') + '">' + esc(s[1]) + '</button>';
         }).join('') + '</div>'], t = [];
         function th(cols) { return '<thead><tr>' + cols.map(function (x, i) { return '<th' + (i ? '' : ' class="lbl"') + '>' + esc(x) + '</th>'; }).join('') + '</tr></thead>'; }
-        function td(v, dp) { return '<td>' + num(v, dp) + '</td>'; }
+        function td(v, dp) { return Math.abs(Number(v) || 0) < 0.005 ? '<td class="zero">–</td>' : '<td>' + num(v, dp) + '</td>'; }
+        var smax = 1;
+        function shareTd(v) { var w = Math.max(0, Math.min(100, (Number(v) || 0) / (smax || 1) * 100)); return '<td class="mr-share"><span style="width:' + w.toFixed(1) + '%"></span><b>' + pct(v) + '</b></td>'; }
         var M = d.months.map(function (m) { return m.label.split(' ')[0]; }), T = S.total;
         function uomCells(u) { return td(u.amt) + td(u.qty, 2) + td(u.avg, 2); }
         function qtyRow(r, cls) {
-            return '<tr class="' + (cls || 'item') + '"><td class="lbl">' + esc(r.label) + '</td>' + td(r.revenue) + '<td>' + pct(r.share) + '</td>' +
+            return '<tr class="' + (cls || 'item') + '"><td class="lbl">' + esc(r.label) + '</td>' + td(r.revenue) + shareTd(r.share) +
                 uomCells(r.grams) + uomCells(r.nos) + uomCells(r.lbs) + '</tr>';
         }
         function qtyTotal(rows, first) {
@@ -695,6 +733,8 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
         }
         var QH = ['Net Revenue', 'Share', 'Net Revenue for Items Sold in Grams', 'Qty (Grams)', 'Avg $ / Gram', 'Net Revenue for Items Sold in Nos', 'Qty (Nos)',
             'Avg $ / Nos', 'Net Revenue for Items Sold in LBS', 'Qty (LBS)', 'Avg $ / LBS'];
+        var srows = { pl: S.product_lines, cq: S.customers, top: S.top15 || S.strains.slice(0, 15), strains: S.strains }[state.sub] || [];
+        smax = Math.max.apply(null, srows.map(function (r) { return r.share || 0; }).concat([0.0001]));
         if (state.sub === 'month') {
             var K = ['Gram', 'Nos', 'LBS', 'Grain'], N = { Gram: 'Grams', Nos: 'Nos', LBS: 'LBS', Grain: 'Grains' };
             var head = ['Month', 'Net Revenue', 'Invoices', 'Avg Invoice Value', 'MoM Growth', 'Cumulative Revenue'];
@@ -711,7 +751,7 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
                 qtyTotal(S.product_lines, 'Total') + '</tbody></table>');
         } else if (state.sub === 'top') {
             t.push('<table class="mr-table mr-list mr-narrow">' + th(['Strain / Item', 'Net Revenue', 'Share']) + '<tbody>' + (S.top15 || S.strains.slice(0, 15)).map(function (r) {
-                return '<tr class="item"><td class="lbl">' + esc(r.label) + '</td>' + td(r.revenue) + '<td>' + pct(r.share) + '</td></tr>';
+                return '<tr class="item"><td class="lbl">' + esc(r.label) + '</td>' + td(r.revenue) + shareTd(r.share) + '</tr>';
             }).join('') + '</tbody></table>');
         } else if (state.sub === 'plm' || state.sub === 'cm') {
             var rows = state.sub === 'plm' ? S.product_lines : S.customers;
@@ -726,11 +766,14 @@ frappe.pages['management-reports'].on_page_load = function (wrapper) {
         } else {
             t.push('<input class="form-control mr-search" placeholder="Search strain / item…">');
             t.push('<table class="mr-table mr-list mr-narrow">' + th(['Strain / Item', 'Net Revenue', 'Share']) + '<tbody>' + S.strains.map(function (r) {
-                return '<tr class="item" data-q="' + esc(r.label.toLowerCase()) + '"><td class="lbl">' + esc(r.label) + '</td>' + td(r.revenue) + '<td>' + pct(r.share) + '</td></tr>';
+                return '<tr class="item" data-q="' + esc(r.label.toLowerCase()) + '"><td class="lbl">' + esc(r.label) + '</td>' + td(r.revenue) + shareTd(r.share) + '</tr>';
             }).join('') + '<tr class="total"><td class="lbl">Total</td>' + td(T.revenue) + '<td>' + pct(1) + '</td></tr></tbody></table>');
         }
         var excl = d.filters.exclude_ic ? 'inter-company customers excluded' : 'all customers';
-        $body.html(card('Analysis Tables', period() + ' · submitted invoices only · ' + excl, h.join('') + '<div class="mr-scroll">' + t.join('') + '</div>'));
+        var chips = [['Net revenue', '$' + num(T.revenue)], ['Invoices', num(T.invoices)], ['Avg invoice', '$' + num(T.avg_invoice)], ['Customers', num(T.customers)],
+            ['Product lines', num(S.product_lines.length)], ['Strains / items', num(S.strains.length)]];
+        h.unshift('<div class="mr-chips">' + chips.map(function (c) { return '<div><span>' + esc(c[0]) + '</span><b>' + c[1] + '</b></div>'; }).join('') + '</div>');
+        $body.html(card('Analysis Tables', period() + ' · submitted invoices only · ' + excl, h.join('') + '<div class="mr-scroll mr-an">' + t.join('') + '</div>'));
     }
 
     // ------------------------------------------------------------ editing helpers
