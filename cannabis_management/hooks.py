@@ -30,6 +30,8 @@ app_include_js = [
     "/assets/cannabis_management/js/about_branding.js?v=2",
     "/assets/cannabis_management/js/mlt_scene.js?v=2",
     "/assets/cannabis_management/js/mlt_greeting.js?v=2",
+    # Duplicate keeps the source's dates and remarks on transactions.
+    "/assets/cannabis_management/js/duplicate_keep_dates.js?v=1",
 ]
 
 update_website_context = ["cannabis_management.branding.welcome.add_welcome_splash"]
