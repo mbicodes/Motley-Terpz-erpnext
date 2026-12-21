@@ -5,20 +5,43 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
-  "batch_closeout_email"
+  "batch_closeout_email",
+  "period_lock_section",
+  "freeze_2025_transactions",
+  "freeze_upto"
  ],
  "fields": [
   {
    "fieldname": "batch_closeout_email",
    "fieldtype": "Data",
    "label": "Batch Closeout Email"
+  },
+  {
+   "fieldname": "period_lock_section",
+   "fieldtype": "Section Break",
+   "label": "2025 Transactions Lock"
+  },
+  {
+   "fieldname": "freeze_2025_transactions",
+   "fieldtype": "Check",
+   "label": "Freeze 2025 Transactions",
+   "default": "1",
+   "description": "Ticked: nobody can post, cancel or amend accounting or stock entries dated on or before the date below. Untick to allow 2025 transactions again."
+  },
+  {
+   "fieldname": "freeze_upto",
+   "fieldtype": "Date",
+   "label": "Freeze Up To",
+   "default": "2025-12-31",
+   "depends_on": "freeze_2025_transactions",
+   "mandatory_depends_on": "freeze_2025_transactions"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-04-17 11:32:15.210761",
+ "modified": "2026-12-21 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Cannabis Management",
  "name": "Cannabis Management Settings",
