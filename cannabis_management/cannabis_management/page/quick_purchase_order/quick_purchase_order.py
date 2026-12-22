@@ -389,6 +389,9 @@ def get_orders(search=None, status=None, start=0):
 			needs_no[r.supplier] = cint(
 				frappe.db.get_value("Supplier", r.supplier, "custom_quick_po_order_no_required")
 			)
+	standard = _standard_form_reasons(
+		[r.name for r in rows if approver and _receivable(r)], settings
+	)
 	out = []
 	for r in rows:
 		mine = r.custom_quick_po_user == frappe.session.user
@@ -411,6 +414,8 @@ def get_orders(search=None, status=None, start=0):
 				"can_decide": approver and r.docstatus == 0 and approval == "Pending",
 				"can_add_no": bool(mine and r.docstatus == 1 and not r.order_confirmation_no
 					and needs_no.get(r.supplier)),
+				"can_receive": bool(approver and _receivable(r) and r.name not in standard),
+				"receive_in_erp": bool(approver and _receivable(r) and r.name in standard),
 				"modified": cstr(r.modified),
 				"lines": lines.get(r.name, []),
 			}
@@ -429,6 +434,16 @@ def get_order_details(name=None):
 		{"attached_to_doctype": "Purchase Order", "attached_to_name": po.name, "is_folder": 0},
 		"file_name",
 		order_by="creation asc",
+	)
+	approver = _is_approver()
+	receivable = approver and _receivable(po)
+	standard = _standard_form_reasons([po.name], settings).get(po.name) if receivable else None
+	receipts = frappe.db.sql(
+		"""select distinct pr.name, pr.posting_date, pr.docstatus from `tabPurchase Receipt` pr
+		join `tabPurchase Receipt Item` pri on pri.parent = pr.name
+		where pri.purchase_order = %s and pr.docstatus < 2 order by pr.creation""",
+		po.name,
+		as_dict=True,
 	)
 	return {
 		"name": po.name,
@@ -450,10 +465,16 @@ def get_order_details(name=None):
 		"reason": po.custom_rejection_reason if approval == "Rejected" else None,
 		"receipt": receipt,
 		"modified": cstr(po.modified),
-		"can_decide": _is_approver() and po.docstatus == 0 and approval == "Pending",
+		"can_decide": approver and po.docstatus == 0 and approval == "Pending",
+		"can_receive": bool(receivable and not standard),
+		"receive_in_erp": standard,
+		"receipts": [{"name": x.name, "date": x.posting_date, "draft": x.docstatus == 0} for x in receipts],
 		"mine": po.custom_quick_po_user == frappe.session.user,
 		"lines": [
 			{
+				"name": i.name,
+				"received_qty": flt(i.received_qty),
+				"open_qty": flt(flt(i.qty) - flt(i.received_qty), i.precision("qty")),
 				"item_code": i.item_code,
 				"text": i.item_name,
 				"type": i.custom_quick_po_type,
@@ -521,6 +542,145 @@ def get_order_again(name=None):
 		"skipped": len(items) - len(lines),
 		"note": cstr(po.custom_quick_po_note) if rejected else "",
 	}
+
+
+# ── receipts ─────────────────────────────────────────────────────────────────
+
+
+def _standard_form_reasons(names, settings):
+	"""For each order name, why it must be received in the standard form (or no key)."""
+	out = {}
+	if not names:
+		return out
+	names = tuple(names)
+	groups = _project_groups(settings)
+	for r in frappe.db.sql(
+		"""select poi.parent, poi.item_group, i.has_batch_no from `tabPurchase Order Item` poi
+		left join `tabItem` i on i.name = poi.item_code
+		where poi.parent in %(n)s and poi.received_qty < poi.qty""",
+		{"n": names},
+		as_dict=True,
+	):
+		if r.item_group in groups:
+			out.setdefault(r.parent, _("It has a fresh frozen line, which needs METRC and weight details."))
+		elif cint(r.has_batch_no):
+			out.setdefault(r.parent, _("It has an item with batch tracking, so a batch must be chosen."))
+	for (parent,) in frappe.db.sql(
+		"""select distinct pri.purchase_order from `tabPurchase Receipt Item` pri
+		join `tabPurchase Receipt` pr on pr.name = pri.parent
+		where pri.purchase_order in %(n)s and pr.docstatus = 0""",
+		{"n": names},
+	):
+		out[parent] = _("A draft Purchase Receipt already exists. Submit or delete it first.")
+	return out
+
+
+def _receivable(r):
+	"""Approved, open, and still has quantities to receive."""
+	return (
+		r.docstatus == 1
+		and r.status not in ("Closed", "On Hold", "Completed")
+		and flt(r.per_received) < 100
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def create_receipt(name, lines):
+	"""Create and submit a Purchase Receipt for an approved Quick PO order. System Manager only."""
+	from erpnext.buying.doctype.purchase_order.purchase_order import set_missing_values
+	from frappe.model.mapper import get_mapped_doc
+
+	_check_user()
+	frappe.only_for(APPROVER)
+	settings = _settings()
+	# The lock makes a second click wait. The open quantity check then stops it.
+	po = frappe.get_doc("Purchase Order", cstr(name), for_update=True)
+	if (
+		not po.custom_quick_po
+		or po.company != settings.company
+		or po.docstatus != 1
+		or po.status in ("Closed", "On Hold")
+	):
+		frappe.throw(_("This order cannot be received here."))
+	if _standard_form_reasons([po.name], settings).get(po.name):
+		frappe.throw(_("Receive this order in ERPNext."))
+
+	wanted = {}
+	for line in frappe.parse_json(lines) or []:
+		wanted[cstr(line.get("name"))] = line
+	for item in po.items:
+		line = wanted.get(item.name)
+		if not line:
+			continue
+		prec = item.precision("qty")
+		open_qty = flt(item.qty - item.received_qty, prec)
+		if flt(line.get("open_qty"), prec) != open_qty:
+			frappe.throw(_("This order has changed. Refresh and review it again."))
+		qty = flt(line.get("qty"), prec)
+		if qty < 0 or qty > open_qty:
+			frappe.throw(_("You cannot receive more than the open quantity."))
+
+	# Same mapping as ERPNext's make_purchase_receipt. Approvers have no Purchase Order
+	# permission on Live, so map without the user's own permission check.
+	def fill_missing(source, target):
+		# get_party_details and item lookups check the user's own permission unless this is set.
+		target.flags.ignore_permissions = True
+		set_missing_values(source, target)
+
+	def update_item(obj, target, source_parent):
+		target.qty = flt(obj.qty) - flt(obj.received_qty)
+		target.stock_qty = target.qty * flt(obj.conversion_factor)
+
+	pr = get_mapped_doc(
+		"Purchase Order",
+		po.name,
+		{
+			"Purchase Order": {
+				"doctype": "Purchase Receipt",
+				"field_map": {"supplier_warehouse": "supplier_warehouse"},
+				"validation": {"docstatus": ["=", 1]},
+			},
+			"Purchase Order Item": {
+				"doctype": "Purchase Receipt Item",
+				"field_map": {
+					"name": "purchase_order_item",
+					"parent": "purchase_order",
+					"bom": "bom",
+					"material_request": "material_request",
+					"material_request_item": "material_request_item",
+				},
+				"postprocess": update_item,
+				"condition": lambda d: abs(d.received_qty) < abs(d.qty) and d.delivered_by_supplier != 1,
+			},
+			"Purchase Taxes and Charges": {"doctype": "Purchase Taxes and Charges", "reset_value": True},
+		},
+		None,
+		fill_missing,
+		ignore_permissions=True,
+	)
+	keep = []
+	for row in pr.items:
+		qty = flt((wanted.get(row.purchase_order_item) or {}).get("qty"), row.precision("qty"))
+		if qty > 0:
+			row.qty = row.received_qty = qty
+			row.stock_qty = row.received_stock_qty = qty * flt(row.conversion_factor)
+			keep.append(row)
+	if not keep:
+		frappe.throw(_("Enter a quantity to receive."))
+	pr.set("items", keep)
+	for i, row in enumerate(pr.items, 1):
+		row.idx = i
+	if flt(po.per_received) > 0:
+		# Shipping and sales tax are already on the first receipt.
+		pr.set("taxes", [])
+	pr.posting_date = nowdate()
+	pr.set_posting_time = 1
+	pr.run_method("calculate_taxes_and_totals")
+	pr.flags.ignore_permissions = True
+	pr.insert()
+	pr.submit()
+	po.reload()
+	return {"receipt": pr.name, "status": _status_label(po)}
 
 
 # ── create_order ─────────────────────────────────────────────────────────────
