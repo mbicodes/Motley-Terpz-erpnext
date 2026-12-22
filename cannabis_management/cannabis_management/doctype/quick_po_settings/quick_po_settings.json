@@ -1,0 +1,161 @@
+{
+ "actions": [],
+ "creation": "2026-12-22 18:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Cannabis Management",
+ "name": "Quick PO Settings",
+ "owner": "Administrator",
+ "modified": "2026-12-22 18:00:00.000000",
+ "modified_by": "Administrator",
+ "field_order": [
+  "company",
+  "default_warehouse",
+  "cost_center",
+  "column_break_wh",
+  "warehouses",
+  "section_accounts",
+  "shipping_account",
+  "sales_tax_account",
+  "column_break_acc",
+  "max_order_amount",
+  "section_suppliers",
+  "allow_new_supplier",
+  "new_supplier_group",
+  "column_break_sup",
+  "notify_users",
+  "section_types",
+  "item_types"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "default_warehouse",
+   "fieldtype": "Link",
+   "label": "Default Warehouse",
+   "options": "Warehouse",
+   "reqd": 1
+  },
+  {
+   "fieldname": "cost_center",
+   "fieldtype": "Link",
+   "label": "Cost Center",
+   "options": "Cost Center",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_wh",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "warehouses",
+   "fieldtype": "Table MultiSelect",
+   "label": "Deliver To Warehouses",
+   "options": "Quick PO Warehouse"
+  },
+  {
+   "fieldname": "section_accounts",
+   "fieldtype": "Section Break",
+   "label": "Charges and Limit"
+  },
+  {
+   "fieldname": "shipping_account",
+   "fieldtype": "Link",
+   "label": "Shipping Account",
+   "options": "Account"
+  },
+  {
+   "fieldname": "sales_tax_account",
+   "fieldtype": "Link",
+   "label": "Sales Tax Account",
+   "options": "Account",
+   "description": "Empty blocks orders with sales tax"
+  },
+  {
+   "fieldname": "column_break_acc",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "max_order_amount",
+   "fieldtype": "Currency",
+   "label": "Max Order Amount",
+   "options": "",
+   "description": "0 means no limit"
+  },
+  {
+   "fieldname": "section_suppliers",
+   "fieldtype": "Section Break",
+   "label": "Suppliers and Notifications"
+  },
+  {
+   "fieldname": "allow_new_supplier",
+   "fieldtype": "Check",
+   "label": "Allow New Supplier",
+   "default": "1"
+  },
+  {
+   "fieldname": "new_supplier_group",
+   "fieldtype": "Link",
+   "label": "New Supplier Group",
+   "options": "Supplier Group"
+  },
+  {
+   "fieldname": "column_break_sup",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "notify_users",
+   "fieldtype": "Table MultiSelect",
+   "label": "Notify Users",
+   "options": "Quick PO Notify User",
+   "description": "Emailed for each new order"
+  },
+  {
+   "fieldname": "section_types",
+   "fieldtype": "Section Break",
+   "label": "Item Types"
+  },
+  {
+   "fieldname": "item_types",
+   "fieldtype": "Table",
+   "label": "Item Types",
+   "options": "Quick PO Item Type"
+  }
+ ],
+ "istable": 0,
+ "issingle": 1,
+ "links": [],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 0,
+   "email": 0,
+   "print": 0,
+   "share": 0
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 0,
+   "email": 0,
+   "print": 0,
+   "share": 0
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1,
+ "row_format": "Dynamic"
+}
