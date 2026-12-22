@@ -1518,6 +1518,9 @@ def quick_po_validate(doc, method=None):
 	if doc.flags.quick_po_create or doc.flags.quick_po_decision:
 		return
 	if doc.is_new():
+		# Amend copies the unique request ID, which would stop the save.
+		if doc.amended_from:
+			doc.custom_quick_po_request_id = None
 		# A copy made with Duplicate is a normal order. An amended order keeps its approval.
 		if doc.custom_quick_po and not doc.amended_from:
 			for field in (
