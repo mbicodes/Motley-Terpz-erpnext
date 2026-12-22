@@ -394,6 +394,8 @@ doc_events = {
     },
     "Purchase Order": {
         "before_validate": "cannabis_management.inter_company.drop_foreign_contact",
+        "validate": "cannabis_management.cannabis_management.page.quick_purchase_order.quick_purchase_order.quick_po_validate",
+        "before_submit": "cannabis_management.cannabis_management.page.quick_purchase_order.quick_purchase_order.quick_po_before_submit",
     },
     "Purchase Invoice": {
         "before_validate": "cannabis_management.inter_company.drop_foreign_contact",

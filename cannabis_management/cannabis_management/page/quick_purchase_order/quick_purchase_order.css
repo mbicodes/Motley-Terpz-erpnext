@@ -158,6 +158,42 @@ html[data-theme="dark"] body .qpo { --q-line: rgba(255, 255, 255, .1); --q-field
 /* supplier dropdown must float over the next cards: cards never clip, the open one sits on top */
 .qpo .qpo-card { overflow: visible !important; position: relative; }
 .qpo .qpo-sup-card.open { z-index: 6; }
-/* item link: a linked item shows like a picked value */
-.qpo .qpo-in-field.linked { border-color: var(--q-accent); font-weight: 600; }
-.qpo .qpo-create { border-style: dashed; border-color: var(--q-accent); color: var(--q-accent); font-weight: 700; background: var(--q-soft); }
+/* item dropdown: same pattern as the supplier one, sized like the other line fields */
+.qpo .qpo-card.open { z-index: 6; }
+.qpo .qpo-line.open { position: relative; z-index: 6; }
+.qpo .qpo-item { max-width: none; }
+.qpo .qpo-item-btn { min-height: 46px; border-width: 1px; border-color: var(--q-field-line); font-size: 15px; font-weight: 500; color: var(--q-muted); }
+.qpo .qpo-item-btn.linked { border-width: 2px; border-color: var(--q-accent); color: var(--q-ink); font-weight: 600; }
+.qpo .qpo-item .qpo-pop { min-width: min(420px, 86vw); color: var(--q-ink); font-size: 15px; font-weight: 400; text-transform: none; letter-spacing: normal; }
+.qpo .qpo-tab-badge { display: inline-block; min-width: 22px; padding: 0 7px; margin-left: 4px; border-radius: 11px; background: var(--q-accent); color: #fff; font-size: 12px; line-height: 22px; text-align: center; }
+
+/* orders: four filter cards */
+.qpo .qpo-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.qpo .qpo-stat { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 14px 16px; border: 2px solid transparent; border-radius: 18px; background: var(--q-card); box-shadow: var(--mg-shadow-card, none); text-align: left; }
+.qpo .qpo-stat span { font-size: 13px; font-weight: 600; color: var(--q-muted); }
+.qpo .qpo-stat b { font-size: 26px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.qpo .qpo-stat em { font-style: normal; font-size: 14px; color: var(--q-muted); font-variant-numeric: tabular-nums; }
+.qpo .qpo-stat[aria-pressed="true"] { border-color: var(--q-accent); background: var(--q-soft); }
+.qpo .qpo-stat.pending b { color: #7a3d05; }
+.qpo .qpo-stat.rejected b { color: #8f2f0c; }
+html[data-theme="dark"] body .qpo .qpo-stat.pending b { color: #ffb340; }
+html[data-theme="dark"] body .qpo .qpo-stat.rejected b { color: #ff8a65; }
+.qpo .qpo-o-btns { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 100%; }
+.qpo .qpo-o-reason { margin-top: 4px; font-size: 14px; color: #8f2f0c; }
+html[data-theme="dark"] body .qpo .qpo-o-reason { color: #ff8a65; }
+.qpo .qpo-chip.qpo-ok { background: var(--q-accent); color: #fff; }
+.qpo .qpo-chip.qpo-no { background: #fde8e1; color: #8f2f0c; }
+@media (max-width: 720px) {
+	.qpo .qpo-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.qpo .qpo-stat b { font-size: 22px; }
+}
+
+/* details dialog (outside .qpo) */
+.qpo-detail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px 18px; margin-bottom: 16px; }
+.qpo-detail-grid div { display: flex; flex-direction: column; }
+.qpo-detail-grid span { font-size: 12px; color: var(--text-muted); }
+.qpo-detail-grid b { overflow-wrap: anywhere; }
+.qpo-detail-lines { width: 100%; border-collapse: collapse; font-size: 14px; }
+.qpo-detail-lines th, .qpo-detail-lines td { padding: 8px 6px; border-bottom: 1px solid var(--border-color); text-align: left; vertical-align: top; }
+.qpo-detail-lines th:nth-child(n+2), .qpo-detail-lines td:nth-child(n+2) { text-align: right; white-space: nowrap; }
+.qpo-detail-lines .qpo-muted { font-size: 12px; color: var(--text-muted); }

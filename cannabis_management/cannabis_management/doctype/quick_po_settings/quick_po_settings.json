@@ -6,7 +6,7 @@
  "module": "Cannabis Management",
  "name": "Quick PO Settings",
  "owner": "Administrator",
- "modified": "2026-12-22 18:00:00.000000",
+ "modified": "2026-12-22 22:00:00.000000",
  "modified_by": "Administrator",
  "field_order": [
   "company",
@@ -18,14 +18,18 @@
   "shipping_account",
   "sales_tax_account",
   "column_break_acc",
-  "max_order_amount",
+  "section_items",
+  "new_item_group",
+  "new_item_uom",
+  "new_item_maintain_stock",
+  "column_break_items",
+  "default_expense_account",
+  "project_item_group",
   "section_suppliers",
   "allow_new_supplier",
   "new_supplier_group",
   "column_break_sup",
-  "notify_users",
-  "section_types",
-  "item_types"
+  "notify_users"
  ],
  "fields": [
   {
@@ -82,11 +86,47 @@
    "fieldtype": "Column Break"
   },
   {
-   "fieldname": "max_order_amount",
-   "fieldtype": "Currency",
-   "label": "Max Order Amount",
-   "options": "",
-   "description": "0 means no limit"
+   "fieldname": "section_items",
+   "fieldtype": "Section Break",
+   "label": "New items"
+  },
+  {
+   "fieldname": "new_item_group",
+   "fieldtype": "Link",
+   "options": "Item Group",
+   "label": "New Item Group",
+   "description": "Items typed on the page are created in this group."
+  },
+  {
+   "fieldname": "new_item_uom",
+   "fieldtype": "Link",
+   "options": "UOM",
+   "label": "New Item Unit",
+   "default": "Nos"
+  },
+  {
+   "fieldname": "new_item_maintain_stock",
+   "fieldtype": "Check",
+   "label": "New Items Maintain Stock",
+   "description": "Cannot be changed on an item once it has transactions."
+  },
+  {
+   "fieldname": "column_break_items",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "default_expense_account",
+   "fieldtype": "Link",
+   "options": "Account",
+   "label": "Default Expense Account",
+   "description": "Used on a line when the item and its group give no expense account."
+  },
+  {
+   "fieldname": "project_item_group",
+   "fieldtype": "Link",
+   "options": "Item Group",
+   "label": "Project Item Group",
+   "description": "Items under this group need a project."
   },
   {
    "fieldname": "section_suppliers",
@@ -115,17 +155,6 @@
    "label": "Notify Users",
    "options": "Quick PO Notify User",
    "description": "Emailed for each new order"
-  },
-  {
-   "fieldname": "section_types",
-   "fieldtype": "Section Break",
-   "label": "Item Types"
-  },
-  {
-   "fieldname": "item_types",
-   "fieldtype": "Table",
-   "label": "Item Types",
-   "options": "Quick PO Item Type"
   }
  ],
  "istable": 0,

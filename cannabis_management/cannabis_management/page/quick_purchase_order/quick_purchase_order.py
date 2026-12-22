@@ -1,82 +1,75 @@
 # Copyright (c) 2026, alltechvirtual.com and contributors
-"""Quick Purchase Order: one desk page where a buyer records what he bought.
+"""Quick Purchase Order: one desk page where any desk user requests a purchase and follows it.
 
-The server builds and submits a standard Purchase Order. The user needs no Purchase or
-Accounts role: every method checks the Quick PO User role itself, the company, accounts,
-cost center and fallback items always come from Quick PO Settings, and ignore_permissions
-is used only on the Supplier, Purchase Order and File this page creates.
+Each request is saved as a draft Purchase Order with approval status Pending. A System
+Manager approves (the order is submitted) or rejects it with a reason on the same page.
+Every method checks the session user itself; the company, accounts and cost center always
+come from Quick PO Settings, and ignore_permissions is used only on the Supplier, Item,
+Purchase Order and File of a request.
 Spec: "Quick Purchase Order: development spec", M.Huzaifa, Dec 22 2026.
 """
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, cstr, flt, fmt_money, getdate, nowdate
+from frappe.utils import (
+	add_days, cint, cstr, escape_html, flt, fmt_money, get_fullname, get_url, getdate, now_datetime,
+	nowdate,
+)
 
-ROLES = ("Quick PO User", "System Manager")
+APPROVER = "System Manager"
 SETTINGS = "Quick PO Settings"
 MAX_FILE_BYTES = 10 * 1024 * 1024
 FILE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "pdf"}
 MAX_LINES = 50
 PAGE_SIZE = 20
 MAX_NOTE = 500
+STATUSES = ("Pending", "Approved", "Rejected")
+_PATH = "cannabis_management.cannabis_management.page.quick_purchase_order.quick_purchase_order."
+NOTIFY_NEW = _PATH + "notify_new"
+NOTIFY_DECISION = _PATH + "notify_decision"
+PAGE_URL = "/app/quick-purchase-order"
 
 
 # ── shared helpers ───────────────────────────────────────────────────────────
 
 
+def _check_user():
+	"""Enabled desk (System) users only. Page roles alone do not protect a method."""
+	user = frappe.session.user
+	if user == "Guest" or frappe.get_cached_value("User", user, "user_type") != "System User" or not cint(
+		frappe.get_cached_value("User", user, "enabled")
+	):
+		frappe.throw(_("You are not permitted to use this page."), frappe.PermissionError)
+
+
 def _settings():
-	frappe.only_for(ROLES)
+	_check_user()
 	settings = frappe.get_cached_doc(SETTINGS)
 	if not settings.company or not settings.cost_center or not settings.default_warehouse:
 		frappe.throw(_("Quick PO is not set up. Contact finance."))
 	return settings
 
 
-def _group_tree(groups):
-	"""The given item groups and all their sub-groups."""
-	out = set()
-	for group in groups:
-		bounds = frappe.db.get_value("Item Group", group, ["lft", "rgt"])
-		if not bounds:
-			continue
-		out.update(
-			frappe.get_all(
-				"Item Group",
-				filters={"lft": [">=", bounds[0]], "rgt": ["<=", bounds[1]]},
-				pluck="name",
-			)
+def _is_approver():
+	return APPROVER in frappe.get_roles()
+
+
+def _group_tree(group):
+	"""The item group and all its sub-groups."""
+	bounds = frappe.db.get_value("Item Group", group, ["lft", "rgt"]) if group else None
+	if not bounds:
+		return set()
+	return set(
+		frappe.get_all(
+			"Item Group", filters={"lft": [">=", bounds[0]], "rgt": ["<=", bounds[1]]}, pluck="name"
 		)
-	return out
+	)
 
 
-def _types(settings):
-	"""type_key -> row dict with the expanded item group set."""
-	types = {}
-	for row in settings.item_types:
-		groups = [g.strip() for g in cstr(row.item_groups).splitlines() if g.strip()]
-		types[row.type_key] = frappe._dict(
-			key=row.type_key,
-			label=row.label,
-			select_from_items=cint(row.select_from_items),
-			groups=_group_tree(groups),
-			fallback_item=row.fallback_item,
-			expense_account=row.expense_account,
-			requires_project=cint(row.requires_project),
-		)
-	return types
-
-
-def _owner_type(types, item_group):
-	"""The item type whose item groups hold this group (select-from-items types first)."""
-	ordered = sorted(types.values(), key=lambda t: -t.select_from_items)
-	return next((t for t in ordered if item_group in t.groups), None)
-
-
-def _all_groups(types):
-	out = set()
-	for t in types.values():
-		out |= t.groups
-	return out
+def _project_groups(settings):
+	if not hasattr(frappe.local, "qpo_project_groups"):
+		frappe.local.qpo_project_groups = _group_tree(settings.project_item_group)
+	return frappe.local.qpo_project_groups
 
 
 def _warehouses(settings):
@@ -111,6 +104,28 @@ def _like(txt):
 	return f"%{txt}%"
 
 
+def _scope(settings, alias="po"):
+	"""SQL condition and values for the orders the viewer may see."""
+	cond = f"{alias}.custom_quick_po = 1 and {alias}.company = %(company)s"
+	values = {"company": settings.company, "user": frappe.session.user}
+	if not _is_approver():
+		cond += f" and {alias}.custom_quick_po_user = %(user)s"
+	return cond, values
+
+
+def _get_visible(name, settings):
+	"""A Quick PO order the viewer may see, or a PermissionError."""
+	po = frappe.db.get_value(
+		"Purchase Order",
+		{"name": cstr(name), "custom_quick_po": 1, "company": settings.company},
+		["name", "custom_quick_po_user", "docstatus"],
+		as_dict=True,
+	)
+	if not po or (po.custom_quick_po_user != frappe.session.user and not _is_approver()):
+		frappe.throw(_("You cannot open this order."), frappe.PermissionError)
+	return po
+
+
 # ── read methods ─────────────────────────────────────────────────────────────
 
 
@@ -118,7 +133,6 @@ def _like(txt):
 def get_context():
 	settings = _settings()
 	company = settings.company
-	types = _types(settings)
 	suppliers = frappe.get_all(
 		"Supplier",
 		filters={"disabled": 0, "custom_hide_from_quick_po": 0},
@@ -141,158 +155,101 @@ def get_context():
 	payment_methods = frappe.get_all(
 		"Mode of Payment", filters={"enabled": 1}, pluck="name", order_by="name asc"
 	)
-	order_count = frappe.db.count(
-		"Purchase Order",
-		{
-			"custom_quick_po": 1,
-			"custom_quick_po_user": frappe.session.user,
-			"company": company,
-			"docstatus": ["in", [1, 2]],
-		},
-	)
+	cond, values = _scope(settings)
+	pending = frappe.db.sql(
+		f"""select count(*) from `tabPurchase Order` po
+		where {cond} and po.docstatus = 0 and po.custom_approval_status = 'Pending'""",
+		values,
+	)[0][0]
 	return {
 		"company": company,
 		"currency": frappe.get_cached_value("Company", company, "default_currency"),
 		"suppliers": suppliers,
-		"item_types": [
-			{
-				"key": t.key,
-				"label": t.label,
-				"select_from_items": t.select_from_items,
-				"requires_project": t.requires_project,
-				"ready": bool(t.fallback_item or t.select_from_items),
-			}
-			for t in types.values()
-		],
 		"warehouses": _warehouses(settings),
 		"default_warehouse": settings.default_warehouse,
 		"payment_methods": payment_methods,
 		"projects": projects,
 		"today": nowdate(),
 		"arriving_by": add_days(nowdate(), 3),
-		"limit": flt(settings.max_order_amount),
 		"allow_new_supplier": cint(settings.allow_new_supplier),
 		"shipping_ready": bool(settings.shipping_account),
 		"sales_tax_ready": bool(settings.sales_tax_account),
-		"order_count": order_count,
-		"item_groups": frappe.get_all("Item Group", filters={"is_group": 0}, pluck="name", order_by="name asc"),
-		"uoms": frappe.get_all("UOM", filters={"enabled": 1}, pluck="name", order_by="name asc"),
-		"new_item_defaults": _new_item_defaults(types),
+		"can_approve": _is_approver(),
+		"pending_count": cint(pending),
+		"user": frappe.session.user,
 	}
 
 
-def _new_item_defaults(types):
-	"""Item group and stock flag the Create item dialog starts with, per item type."""
-	out = {}
-	for t in types.values():
-		group = None
-		leaves = [g for g in t.groups if not frappe.get_cached_value("Item Group", g, "is_group")]
-		if leaves:
-			counts = dict(frappe.db.sql(
-				"select item_group, count(*) from tabItem where item_group in %(g)s group by item_group",
-				{"g": tuple(leaves)},
-			))
-			group = max(leaves, key=lambda g: counts.get(g, 0))
-		elif t.fallback_item:
-			group = frappe.get_cached_value("Item", t.fallback_item, "item_group")
-		stock = 0
-		if group:
-			stock = cint(frappe.db.sql(
-				"select coalesce(sum(is_stock_item) * 2 > count(*), 0) from tabItem where item_group = %s and disabled = 0",
-				group,
-			)[0][0])
-		out[t.key] = {"item_group": group or "", "is_stock_item": stock}
-	return out
-
-
-@frappe.whitelist(methods=["POST"])
-def create_item(payload):
-	"""Create a purchasable item from the page's Create item dialog. Returns it like search_items."""
-	settings = _settings()
-	data = frappe._dict(frappe.parse_json(payload) or {})
-	name = " ".join(cstr(data.item_name).split())
-	if len(name) < 2 or len(name) > 140:
-		frappe.throw(_("Enter an item name of 2 to 140 characters."))
-	group = cstr(data.item_group).strip()
-	if not group or frappe.db.get_value("Item Group", group, "is_group") != 0:
-		frappe.throw(_("Choose an item group from the list."))
-	uom = cstr(data.stock_uom).strip() or "Nos"
-	if not frappe.db.get_value("UOM", uom, "enabled"):
-		frappe.throw(_("Choose a unit from the list."))
-	types = _types(settings)
-
-	existing = frappe.db.sql(
-		"""select name from `tabItem` where disabled = 0 and lower(item_name) = lower(%s)
-		order by is_purchase_item desc limit 1""",
-		name,
-	)
-	if existing:
-		code = existing[0][0]
-		if not frappe.db.get_value("Item", code, "is_purchase_item"):
-			frappe.throw(_("{0} already exists but cannot be purchased. Contact finance.").format(name))
-	else:
-		doc = frappe.get_doc(
-			{
-				"doctype": "Item",
-				"item_name": name,
-				"item_group": group,
-				"stock_uom": uom,
-				"is_stock_item": 1 if cint(data.is_stock_item) else 0,
-				"include_item_in_manufacturing": 0,
-				"is_purchase_item": 1,
-				"is_sales_item": 0,
-				"description": cstr(data.description).strip()[:1000] or name,
-			}
-		)
-		doc.insert(ignore_permissions=True)
-		code = doc.name
-	item = frappe.db.get_value(
-		"Item", code, ["name as item_code", "item_name", "stock_uom", "is_stock_item", "item_group"], as_dict=True
-	)
-	owner = _owner_type(types, item.item_group)
-	item.type_key = owner.key if owner else cstr(data.type_key)
-	item.last_rate = _last_rates(settings.company, [code]).get(code, 0)
-	item.created = not existing
-	return item
-
-
 @frappe.whitelist()
-def search_items(txt=None, type_key=None):
+def search_items(txt=None, supplier=None, start=0):
+	"""20 enabled purchase items per call. Items bought from the supplier come first."""
 	settings = _settings()
-	types = _types(settings)
 	txt = cstr(txt).strip()
-	if len(txt) < 2:
-		return []
-	t = types.get(cstr(type_key))
-	values = {"q": _like(txt), "start": _like(txt)[1:], "exact": txt}
+	start = max(cint(start), 0)
+	supplier = cstr(supplier).strip()
+	values = {
+		"company": settings.company,
+		"supplier": supplier,
+		"start": start,
+		"size": PAGE_SIZE + 1,
+	}
 	cond = ""
-	if t and t.select_from_items:
-		if not t.groups:
-			return []
-		cond += " and item_group in %(groups)s"
-		values["groups"] = tuple(t.groups)
-	fallbacks = [x.fallback_item for x in types.values() if x.fallback_item]
-	if fallbacks:
-		cond += " and name not in %(fallbacks)s"
-		values["fallbacks"] = tuple(fallbacks)
+	order = ""
+	bought = (
+		"""exists (select 1 from `tabPurchase Order Item` poi
+			join `tabPurchase Order` po on po.name = poi.parent
+			where poi.item_code = i.name and po.docstatus = 1 and po.company = %(company)s
+				and po.supplier = %(supplier)s)"""
+		if supplier
+		else "(1 = 0)"
+	)
+	if txt:
+		values.update(q=_like(txt), begin=_like(txt)[1:], exact=txt)
+		cond = " and (i.name like %(q)s or i.item_name like %(q)s)"
+		order = (
+			"(lower(i.item_name) = lower(%(exact)s) or lower(i.name) = lower(%(exact)s)) desc, "
+			f"{bought} desc, (i.item_name like %(begin)s) desc, "
+		)
+	else:
+		order = f"{bought} desc, "
 	rows = frappe.db.sql(
-		f"""select name as item_code, item_name, stock_uom, is_stock_item
-		from `tabItem`
-		where disabled = 0 and is_purchase_item = 1 and has_variants = 0
-			and (name like %(q)s or item_name like %(q)s) {cond}
-		order by (item_name = %(exact)s) desc, (item_name like %(start)s) desc, item_name asc
-		limit 6""",
+		f"""select i.name as item_code, i.item_name, i.item_group, i.stock_uom, i.is_stock_item,
+			i.last_purchase_rate, {bought} as bought
+		from `tabItem` i
+		where i.disabled = 0 and i.is_purchase_item = 1 and i.has_variants = 0 {cond}
+		order by {order} i.item_name asc, i.name asc
+		limit %(start)s, %(size)s""",
 		values,
 		as_dict=True,
 	)
+	has_more = len(rows) > PAGE_SIZE
+	rows = rows[:PAGE_SIZE]
 	rates = _last_rates(settings.company, [r.item_code for r in rows])
-	for r in rows:
-		owner = _owner_type(types, frappe.db.get_value("Item", r.item_code, "item_group"))
-		r.type_key = owner.key if owner else cstr(type_key)
-		r.last_rate = rates.get(r.item_code) or flt(
-			frappe.db.get_value("Item", r.item_code, "last_purchase_rate")
+	project_groups = _project_groups(settings)
+	exact = False
+	if txt:
+		exact = bool(
+			frappe.db.sql(
+				"""select 1 from `tabItem` where lower(name) = lower(%(t)s)
+				or lower(trim(item_name)) = lower(%(t)s) limit 1""",
+				{"t": " ".join(txt.split())},
+			)
 		)
-	return rows
+	items = []
+	for r in rows:
+		items.append(
+			{
+				"item_code": r.item_code,
+				"item_name": r.item_name,
+				"item_group": r.item_group,
+				"stock_uom": r.stock_uom,
+				"is_stock_item": cint(r.is_stock_item),
+				"needs_project": r.item_group in project_groups,
+				"bought": cint(r.bought),
+				"last_rate": rates.get(r.item_code) or flt(r.last_purchase_rate),
+			}
+		)
+	return {"items": items, "has_more": has_more, "exact": exact}
 
 
 @frappe.whitelist()
@@ -301,9 +258,6 @@ def get_buy_again(supplier=None):
 	supplier = cstr(supplier).strip()
 	if not supplier or not frappe.db.exists("Supplier", supplier):
 		return []
-	types = _types(settings)
-	fallbacks = {t.fallback_item: t.key for t in types.values() if t.fallback_item}
-	allowed = _all_groups(types)
 	rows = frappe.db.sql(
 		"""select poi.item_code, poi.item_name, poi.rate, poi.stock_uom, poi.item_group,
 			poi.custom_quick_po_type
@@ -317,64 +271,102 @@ def get_buy_again(supplier=None):
 	)
 	out, seen = [], set()
 	for r in rows:
-		line = _line_for_form(r, types, fallbacks, allowed)
-		key = (line["item_code"] or "", line["text"].lower())
-		if key in seen or not line["text"]:
+		if r.item_code in seen:
 			continue
-		seen.add(key)
+		seen.add(r.item_code)
+		line = _line_for_form(r, settings)
+		if not line:
+			continue
 		out.append(line)
 		if len(out) == 6:
 			break
 	return out
 
 
-def _line_for_form(row, types, fallbacks, allowed):
-	"""A Purchase Order Item as a line of the form: free text for fallback items."""
-	type_key = row.custom_quick_po_type if row.custom_quick_po_type in types else None
-	item_code = row.item_code
-	owner = _owner_type(types, row.item_group)
-	if owner and owner.select_from_items:
-		type_key = owner.key
-	if not type_key:
-		type_key = fallbacks.get(row.item_code) or (owner.key if owner else None) or ("misc" if "misc" in types else None)
+def _line_for_form(row, settings):
+	"""A Purchase Order Item as a line of the form. None if the item can no longer be ordered."""
+	item = frappe.db.get_value(
+		"Item",
+		row.item_code,
+		["name", "item_name", "item_group", "stock_uom", "is_stock_item", "disabled",
+			"is_purchase_item", "has_variants"],
+		as_dict=True,
+	)
+	if not item or item.disabled or item.has_variants or not item.is_purchase_item:
+		return None
 	return {
-		"item_code": item_code,
-		"is_stock_item": cint(frappe.get_cached_value("Item", item_code, "is_stock_item")) if item_code else 0,
-		"text": cstr(row.item_name),
-		"type_key": type_key or next(iter(types), None),
+		"item_code": item.name,
+		"text": cstr(item.item_name),
+		"item_group": item.item_group,
+		"is_stock_item": cint(item.is_stock_item),
+		"needs_project": item.item_group in _project_groups(settings),
+		"type": cstr(row.get("custom_quick_po_type")),
 		"rate": flt(row.rate, 3),
 		"qty": flt(row.get("qty")) or 1,
-		"uom": row.stock_uom,
+		"uom": item.stock_uom,
 	}
+
+
+def _status_label(r):
+	if r.docstatus == 0:
+		return r.custom_approval_status or "Pending"
+	if r.docstatus == 2:
+		return "Cancelled"
+	if r.status == "Closed":
+		return "Closed"
+	if flt(r.per_received) >= 100:
+		return "Received"
+	if flt(r.per_received) > 0:
+		return "Partly received"
+	return "On the way"
+
+
+def _status_cond(status):
+	if status == "Pending":
+		return " and po.docstatus = 0 and po.custom_approval_status = 'Pending'"
+	if status == "Approved":
+		return " and po.docstatus in (1, 2)"
+	if status == "Rejected":
+		return " and po.docstatus = 0 and po.custom_approval_status = 'Rejected'"
+	return " and (po.docstatus in (1, 2) or po.custom_approval_status in ('Pending', 'Rejected'))"
 
 
 @frappe.whitelist()
-def my_orders(search=None, status=None, start=0):
+def get_orders(search=None, status=None, start=0):
 	settings = _settings()
 	start = max(cint(start), 0)
-	cond = ""
-	values = {
-		"user": frappe.session.user,
-		"company": settings.company,
-		"start": start,
-		"size": PAGE_SIZE + 1,
-	}
+	approver = _is_approver()
+	cond, values = _scope(settings)
+	values.update(start=start, size=PAGE_SIZE + 1)
+
+	cards = {}
+	for key in ("All", "Pending", "Approved", "Rejected"):
+		count, total = frappe.db.sql(
+			f"""select count(*), coalesce(sum(po.grand_total), 0) from `tabPurchase Order` po
+			where {cond} {_status_cond(key)}""",
+			values,
+		)[0]
+		cards[key] = {"count": cint(count), "total": flt(total)}
+
+	where = cond + _status_cond(cstr(status) if status in STATUSES else "")
 	if cstr(search).strip():
 		values["q"] = _like(search)
-		cond += """ and (po.name like %(q)s or po.supplier like %(q)s or po.supplier_name like %(q)s
+		where += """ and (po.name like %(q)s or po.supplier like %(q)s or po.supplier_name like %(q)s
 			or po.order_confirmation_no like %(q)s
 			or exists (select 1 from `tabPurchase Order Item` i where i.parent = po.name
-				and (i.item_name like %(q)s or i.item_code like %(q)s)))"""
-	if status == "On the way":
-		cond += " and po.docstatus = 1 and po.status != 'Closed' and po.per_received < 100"
-	elif status == "Received":
-		cond += " and po.docstatus = 1 and po.status != 'Closed' and po.per_received >= 100"
+				and (i.item_name like %(q)s or i.item_code like %(q)s))"""
+		if approver:
+			where += """ or po.custom_quick_po_user like %(q)s
+				or exists (select 1 from `tabUser` u where u.name = po.custom_quick_po_user
+					and u.full_name like %(q)s)"""
+		where += ")"
 	rows = frappe.db.sql(
 		f"""select po.name, po.supplier, po.supplier_name, po.transaction_date, po.schedule_date,
-			po.order_confirmation_no, po.grand_total, po.currency, po.docstatus, po.status, po.per_received
+			po.order_confirmation_no, po.grand_total, po.currency, po.docstatus, po.status,
+			po.per_received, po.custom_approval_status, po.custom_rejection_reason,
+			po.custom_quick_po_user, po.modified
 		from `tabPurchase Order` po
-		where po.custom_quick_po = 1 and po.custom_quick_po_user = %(user)s
-			and po.company = %(company)s and po.docstatus in (1, 2) {cond}
+		where {where}
 		order by po.creation desc
 		limit %(start)s, %(size)s""",
 		values,
@@ -390,11 +382,17 @@ def my_orders(search=None, status=None, start=0):
 			{"names": tuple(r.name for r in rows)},
 			as_dict=True,
 		):
-			lines.setdefault(i.parent, []).append(
-				{"text": i.item_name, "qty": flt(i.qty), "uom": i.stock_uom}
+			lines.setdefault(i.parent, []).append({"text": i.item_name, "qty": flt(i.qty), "uom": i.stock_uom})
+	needs_no = {}
+	for r in rows:
+		if r.supplier not in needs_no:
+			needs_no[r.supplier] = cint(
+				frappe.db.get_value("Supplier", r.supplier, "custom_quick_po_order_no_required")
 			)
 	out = []
 	for r in rows:
+		mine = r.custom_quick_po_user == frappe.session.user
+		approval = "Approved" if r.docstatus in (1, 2) else (r.custom_approval_status or "Pending")
 		out.append(
 			{
 				"name": r.name,
@@ -405,23 +403,88 @@ def my_orders(search=None, status=None, start=0):
 				"order_no": r.order_confirmation_no,
 				"grand_total": flt(r.grand_total),
 				"currency": r.currency,
+				"approval": approval,
 				"status": _status_label(r),
+				"reason": r.custom_rejection_reason if approval == "Rejected" else None,
+				"requester": get_fullname(r.custom_quick_po_user) if r.custom_quick_po_user else "",
+				"mine": mine,
+				"can_decide": approver and r.docstatus == 0 and approval == "Pending",
+				"can_add_no": bool(mine and r.docstatus == 1 and not r.order_confirmation_no
+					and needs_no.get(r.supplier)),
+				"modified": cstr(r.modified),
 				"lines": lines.get(r.name, []),
 			}
 		)
-	return {"orders": out, "has_more": has_more}
+	return {"orders": out, "has_more": has_more, "cards": cards}
 
 
-def _status_label(r):
-	if r.docstatus == 2:
-		return "Cancelled"
-	if r.status == "Closed":
-		return "Closed"
-	if flt(r.per_received) >= 100:
-		return "Received"
-	if flt(r.per_received) > 0:
-		return "Partly received"
-	return "On the way"
+@frappe.whitelist()
+def get_order_details(name=None):
+	settings = _settings()
+	_get_visible(name, settings)
+	po = frappe.get_doc("Purchase Order", cstr(name))
+	approval = "Approved" if po.docstatus in (1, 2) else (po.custom_approval_status or "Pending")
+	receipt = frappe.db.get_value(
+		"File",
+		{"attached_to_doctype": "Purchase Order", "attached_to_name": po.name, "is_folder": 0},
+		"file_name",
+		order_by="creation asc",
+	)
+	return {
+		"name": po.name,
+		"supplier": po.supplier,
+		"supplier_name": po.supplier_name,
+		"date": po.transaction_date,
+		"arriving_by": po.schedule_date,
+		"warehouse": po.set_warehouse,
+		"project": po.project,
+		"order_no": po.order_confirmation_no,
+		"payment": po.custom_mode_of_payment,
+		"note": po.custom_quick_po_note,
+		"grand_total": flt(po.grand_total),
+		"approval": approval,
+		"status": _status_label(po),
+		"requester": get_fullname(po.custom_quick_po_user) if po.custom_quick_po_user else "",
+		"decided_by": get_fullname(po.custom_approval_by) if po.custom_approval_by else "",
+		"decided_on": cstr(po.custom_approval_on or ""),
+		"reason": po.custom_rejection_reason if approval == "Rejected" else None,
+		"receipt": receipt,
+		"modified": cstr(po.modified),
+		"can_decide": _is_approver() and po.docstatus == 0 and approval == "Pending",
+		"mine": po.custom_quick_po_user == frappe.session.user,
+		"lines": [
+			{
+				"item_code": i.item_code,
+				"text": i.item_name,
+				"type": i.custom_quick_po_type,
+				"qty": flt(i.qty),
+				"uom": i.uom,
+				"rate": flt(i.rate),
+				"amount": flt(i.amount),
+			}
+			for i in po.items
+		],
+		"charges": [{"label": t.description, "amount": flt(t.tax_amount)} for t in po.taxes],
+	}
+
+
+@frappe.whitelist()
+def get_receipt(name=None):
+	"""Send the order's receipt file to the requester or an approver."""
+	settings = _settings()
+	_get_visible(name, settings)
+	f = frappe.db.get_value(
+		"File",
+		{"attached_to_doctype": "Purchase Order", "attached_to_name": cstr(name), "is_folder": 0},
+		"name",
+		order_by="creation asc",
+	)
+	if not f:
+		frappe.throw(_("This order has no receipt."))
+	doc = frappe.get_doc("File", f)
+	frappe.local.response.filename = doc.file_name
+	frappe.local.response.filecontent = doc.get_content()
+	frappe.local.response.type = "download"
 
 
 @frappe.whitelist()
@@ -435,14 +498,11 @@ def get_order_again(name=None):
 			"custom_quick_po_user": frappe.session.user,
 			"company": settings.company,
 		},
-		["name", "supplier"],
+		["name", "supplier", "custom_approval_status", "docstatus", "custom_quick_po_note"],
 		as_dict=True,
 	)
 	if not po:
 		frappe.throw(_("You can only reorder your own orders."), frappe.PermissionError)
-	types = _types(settings)
-	fallbacks = {t.fallback_item: t.key for t in types.values() if t.fallback_item}
-	allowed = _all_groups(types)
 	items = frappe.get_all(
 		"Purchase Order Item",
 		filters={"parent": po.name, "parenttype": "Purchase Order"},
@@ -453,9 +513,13 @@ def get_order_again(name=None):
 		"Supplier", po.supplier, ["disabled", "custom_hide_from_quick_po"], as_dict=True
 	)
 	ok = usable and not usable.disabled and not usable.custom_hide_from_quick_po
+	rejected = po.docstatus == 0 and po.custom_approval_status == "Rejected"
+	lines = [x for x in (_line_for_form(i, settings) for i in items) if x]
 	return {
 		"supplier": po.supplier if ok else None,
-		"lines": [_line_for_form(i, types, fallbacks, allowed) for i in items],
+		"lines": lines,
+		"skipped": len(items) - len(lines),
+		"note": cstr(po.custom_quick_po_note) if rejected else "",
 	}
 
 
@@ -475,8 +539,7 @@ def create_order(payload):
 	if done:
 		return done
 
-	types = _types(settings)
-	validate_header(data, settings, types)
+	validate_header(data, settings)
 	supplier = get_or_create_supplier(data, settings)
 
 	# Two requests for one supplier wait here, so both cannot pass the checks below.
@@ -507,12 +570,13 @@ def create_order(payload):
 			"custom_quick_po": 1,
 			"custom_quick_po_user": user,
 			"custom_quick_po_request_id": request_id,
+			"custom_approval_status": "Pending",
 			"custom_mode_of_payment": data.mode_of_payment or None,
 			"custom_quick_po_note": cstr(data.note).strip()[:MAX_NOTE] or None,
 		}
 	)
 	for line in data.lines:
-		po.append("items", build_line(frappe._dict(line), data, settings, types))
+		po.append("items", build_line(frappe._dict(line), data, settings))
 	if not any(row.project for row in po.items):
 		po.project = None
 	add_charge(po, _("Shipping"), data.shipping, settings.shipping_account, settings,
@@ -520,6 +584,11 @@ def create_order(payload):
 	add_charge(po, _("Sales tax"), data.sales_tax, settings.sales_tax_account, settings,
 		_("Sales tax is not set up. Contact finance."))
 
+	po.set_missing_values()
+	for row in po.items:
+		if not row.expense_account:
+			row.expense_account = settings.default_expense_account
+	po.flags.quick_po_create = True
 	try:
 		po.insert(ignore_permissions=True)
 	except frappe.DuplicateEntryError:
@@ -530,22 +599,9 @@ def create_order(payload):
 
 	if abs(flt(po.grand_total) - flt(data.expected_total)) > 0.01:
 		frappe.throw(_("The total has changed. Review the order and try again."))
-	limit = flt(settings.max_order_amount)
-	if limit and flt(po.grand_total) > limit:
-		frappe.throw(
-			_("This order is above your limit of {0}. Contact finance.").format(
-				fmt_money(limit, currency=po.currency)
-			)
-		)
 
 	attach_receipt(po, data.receipt_file, user)
-	po.submit()
-	if settings.notify_users:
-		frappe.enqueue(
-			"cannabis_management.cannabis_management.page.quick_purchase_order.quick_purchase_order.notify",
-			po=po.name,
-			enqueue_after_commit=True,
-		)
+	frappe.enqueue(NOTIFY_NEW, po=po.name, enqueue_after_commit=True)
 	return {"name": po.name, "supplier": po.supplier, "supplier_name": po.supplier_name,
 		"grand_total": po.grand_total}
 
@@ -560,12 +616,14 @@ def _done(request_id, user, for_update=False):
 	)
 
 
-def validate_header(data, settings, types):
+def validate_header(data, settings):
 	lines = data.lines
 	if not isinstance(lines, list) or not lines:
 		frappe.throw(_("Add at least one item."))
 	if len(lines) > MAX_LINES:
 		frappe.throw(_("An order can have at most {0} items.").format(MAX_LINES))
+	if any(not isinstance(l, dict) for l in lines):
+		frappe.throw(_("Reload the page and try again."))
 
 	if not data.arriving_by:
 		frappe.throw(_("Enter the arrival date."))
@@ -586,8 +644,6 @@ def validate_header(data, settings, types):
 	else:
 		data.mode_of_payment = None
 
-	if any(not isinstance(l, dict) for l in lines):
-		frappe.throw(_("Reload the page and try again."))
 	data.project = cstr(data.project).strip() or None
 	if data.project:
 		project = frappe.db.get_value("Project", data.project, ["company", "status"], as_dict=True)
@@ -600,14 +656,13 @@ def validate_header(data, settings, types):
 			frappe.throw(_("Shipping and sales tax cannot be negative."))
 		data[field] = value
 
-	note = cstr(data.note)
-	if len(note) > MAX_NOTE:
+	if len(cstr(data.note)) > MAX_NOTE:
 		frappe.throw(_("The note can have at most {0} characters.").format(MAX_NOTE))
 
 
 def get_or_create_supplier(data, settings):
 	name = cstr(data.supplier).strip()
-	new_name = cstr(data.new_supplier).strip()
+	new_name = " ".join(cstr(data.new_supplier).split())
 	typed = name or new_name
 	if not typed:
 		frappe.throw(_("Choose a supplier."))
@@ -656,96 +711,98 @@ def get_or_create_supplier(data, settings):
 	return doc.name
 
 
-def check_order_no(company, supplier, order_no):
+def check_order_no(company, supplier, order_no, exclude=None):
 	if not order_no:
-		if cint(frappe.db.get_value("Supplier", supplier, "custom_quick_po_order_no_required")):
-			frappe.throw(_("Enter the order number."))
 		return
 	# A locking read also sees orders committed after this request started.
-	existing = frappe.db.get_value(
-		"Purchase Order",
-		{
-			"company": company,
-			"supplier": supplier,
-			"order_confirmation_no": order_no,
-			"docstatus": ["<", 2],
-		},
-		"name",
-		for_update=True,
+	existing = frappe.db.sql(
+		"""select name from `tabPurchase Order`
+		where company = %(company)s and supplier = %(supplier)s and order_confirmation_no = %(no)s
+			and docstatus < 2 and ifnull(custom_approval_status, '') != 'Rejected'
+			and name != %(exclude)s
+		limit 1 for update""",
+		{"company": company, "supplier": supplier, "no": order_no, "exclude": exclude or ""},
 	)
 	if existing:
-		frappe.throw(_("This order number is already on {0}.").format(existing))
+		frappe.throw(_("This order number is already on {0}.").format(existing[0][0]))
 
 
-def build_line(line, data, settings, types):
-	t = types.get(cstr(line.type_key))
-	if not t:
-		frappe.throw(_("This item type is not set up. Contact finance."))
+def get_or_create_item(line, settings):
+	fields = """name, item_name, description, stock_uom, item_group, disabled,
+		is_purchase_item, has_variants"""
+	code = cstr(line.item_code).strip()
+	text = " ".join(cstr(line.text).split())
+	if code:
+		rows = frappe.db.sql(f"select {fields} from `tabItem` where name = %s", code, as_dict=True)
+		if not rows:
+			frappe.throw(_("Choose an item."))
+	else:
+		if len(text) < 3:
+			frappe.throw(_("Enter at least 3 characters for a new item."))
+		if len(text) > 140:
+			frappe.throw(_("The item name is too long."))
+		# Usable items first, then the oldest, so a repeated name always gives the same item.
+		rows = frappe.db.sql(
+			f"""select {fields} from `tabItem`
+			where lower(name) = lower(%(t)s) or lower(trim(item_name)) = lower(%(t)s)
+			order by (disabled = 0 and is_purchase_item = 1 and has_variants = 0) desc, creation asc
+			limit 1""",
+			{"t": text},
+			as_dict=True,
+		)
+	if rows:
+		item = rows[0]
+		if item.disabled or item.has_variants or not item.is_purchase_item:
+			frappe.throw(_("This item cannot be used here. Contact finance."))
+		return item
+
+	if not settings.new_item_group or not settings.new_item_uom:
+		frappe.throw(_("New items are not set up. Contact finance."))
+	doc = frappe.get_doc(
+		{
+			"doctype": "Item",
+			"item_name": text,
+			"description": text,
+			"item_group": settings.new_item_group,
+			"stock_uom": settings.new_item_uom,
+			"is_stock_item": cint(settings.new_item_maintain_stock),
+			"is_purchase_item": 1,
+			"is_sales_item": 0,
+			"include_item_in_manufacturing": 0,
+			"custom_show_in_dashboard": 0,
+			"custom_created_from_quick_po": 1,
+		}
+	)
+	doc.insert(ignore_permissions=True)
+	return doc
+
+
+def build_line(line, data, settings):
 	qty = flt(line.qty, 3)
 	rate = flt(line.rate, 3)
-	text = cstr(line.text).strip()
 	if qty <= 0:
 		frappe.throw(_("Enter a quantity above 0."))
 	if rate <= 0:
 		frappe.throw(_("Enter a price above 0."))
-
+	item = get_or_create_item(line, settings)
 	row = frappe._dict(
+		item_code=item.name,
+		item_name=item.item_name,
+		description=item.description or item.item_name,
+		uom=item.stock_uom,
+		stock_uom=item.stock_uom,
 		qty=qty,
 		rate=rate,
 		schedule_date=getdate(data.arriving_by),
 		warehouse=data.warehouse,
 		cost_center=settings.cost_center,
 		conversion_factor=1,
-		custom_quick_po_type=t.key,
+		custom_quick_po_type=cstr(line.type).strip()[:140] or None,
 	)
-	item_code = cstr(line.item_code).strip()
-	if item_code and item_code != t.fallback_item:
-		item = frappe.db.get_value(
-			"Item",
-			item_code,
-			["name", "item_name", "description", "stock_uom", "disabled", "is_purchase_item",
-				"item_group", "has_variants"],
-			as_dict=True,
-		)
-		if (
-			not item
-			or item.disabled
-			or item.has_variants
-			or not item.is_purchase_item
-			or (t.select_from_items and item.item_group not in t.groups)
-		):
-			frappe.throw(_("Select an item from the list for {0}.").format(t.label))
-		# The item's own type decides the project rule, so a fresh frozen item picked
-		# under another type still needs a project.
-		owner = _owner_type(types, item.item_group)
-		if owner and owner.requires_project:
-			t = owner
-			row.custom_quick_po_type = owner.key
-		row.update(
-			item_code=item.name,
-			item_name=item.item_name,
-			description=item.description or item.item_name,
-			uom=item.stock_uom,
-			stock_uom=item.stock_uom,
-		)
-	else:
-		if t.select_from_items:
-			frappe.throw(_("Select an item from the list for {0}.").format(t.label))
-		if not t.fallback_item:
-			frappe.throw(_("This item type is not set up. Contact finance."))
-		if not text:
-			frappe.throw(_("Enter what you bought."))
-		uom = frappe.db.get_value("Item", t.fallback_item, "stock_uom")
-		row.update(
-			item_code=t.fallback_item,
-			item_name=text[:140],
-			description=text,
-			uom=uom,
-			stock_uom=uom,
-		)
-		if t.expense_account:
-			row.expense_account = t.expense_account
-	if t.requires_project:
+	# The item's group decides the project rule; Type is information only.
+	if item.item_group in _project_groups(settings):
+		if not cstr(line.item_code).strip():
+			frappe.throw(_("Choose an item."))
 		if not data.project:
 			frappe.throw(_("Choose a project."))
 		row.project = data.project
@@ -800,28 +857,177 @@ def attach_receipt(po, file_name, user):
 	)
 
 
-def notify(po):
+# ── approval ─────────────────────────────────────────────────────────────────
+
+
+@frappe.whitelist(methods=["POST"])
+def decide_order(name, action, modified, reason=None):
+	_check_user()
+	frappe.only_for(APPROVER)
 	settings = frappe.get_cached_doc(SETTINGS)
-	recipients = [r.user for r in settings.notify_users if r.user]
-	if not recipients:
+	reason = cstr(reason).strip()[:140]
+	if action not in ("approve", "reject"):
+		frappe.throw(_("Reload the page and try again."))
+	if action == "reject" and not reason:
+		frappe.throw(_("Enter a reason."))
+
+	# The lock makes a second approver wait, then fail the check below.
+	frappe.db.get_value("Purchase Order", cstr(name), "name", for_update=True)
+	po = frappe.get_doc("Purchase Order", cstr(name))
+	if not po.custom_quick_po or po.company != settings.company:
+		frappe.throw(_("This order cannot be approved here."), frappe.PermissionError)
+	if (
+		po.docstatus != 0
+		or po.custom_approval_status != "Pending"
+		or cstr(po.modified) != cstr(modified)
+	):
+		frappe.throw(_("This order has changed. Refresh and review it again."))
+
+	po.flags.quick_po_decision = True
+	po.flags.ignore_permissions = True
+	po.custom_approval_status = "Approved" if action == "approve" else "Rejected"
+	po.custom_approval_by = frappe.session.user
+	po.custom_approval_on = now_datetime()
+	po.custom_rejection_reason = reason if action == "reject" else None
+	if action == "approve":
+		po.submit()
+	else:
+		po.save()
+	frappe.enqueue(NOTIFY_DECISION, po=po.name, enqueue_after_commit=True)
+	return {"name": po.name, "status": po.custom_approval_status}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_order_number(name, order_no):
+	settings = _settings()
+	order_no = cstr(order_no).strip()[:140]
+	if not order_no:
+		frappe.throw(_("Enter the order number."))
+	po = frappe.db.get_value(
+		"Purchase Order",
+		{"name": cstr(name), "custom_quick_po": 1, "company": settings.company},
+		["name", "supplier", "docstatus", "custom_quick_po_user", "order_confirmation_no"],
+		as_dict=True,
+		for_update=True,
+	)
+	if not po or po.custom_quick_po_user != frappe.session.user:
+		frappe.throw(_("Only the requester can add the order number."), frappe.PermissionError)
+	if po.docstatus != 1:
+		frappe.throw(_("Add the order number after the order is approved."))
+	if po.order_confirmation_no:
+		frappe.throw(_("This order already has an order number."))
+	frappe.db.get_value("Supplier", po.supplier, "name", for_update=True)
+	check_order_no(settings.company, po.supplier, order_no, exclude=po.name)
+	frappe.db.set_value(
+		"Purchase Order", po.name,
+		{"order_confirmation_no": order_no, "order_confirmation_date": nowdate()},
+	)
+	return {"name": po.name, "order_no": order_no}
+
+
+# Purchase Order doc_events (hooks.py): validate and before_submit
+def quick_po_validate(doc, method=None):
+	if doc.flags.quick_po_create or doc.flags.quick_po_decision:
 		return
-	doc = frappe.get_doc("Purchase Order", po)
-	total = fmt_money(doc.grand_total, currency=doc.currency)
-	lines = "".join(
-		f"<li>{frappe.utils.escape_html(cstr(i.qty))} x {frappe.utils.escape_html(i.item_name)}</li>"
-		for i in doc.items
-	)
-	who = frappe.utils.get_fullname(doc.custom_quick_po_user or doc.owner)
+	if doc.is_new():
+		# A copy made with Duplicate is a normal order. An amended order keeps its approval.
+		if doc.custom_quick_po and not doc.amended_from:
+			for field in (
+				"custom_quick_po", "custom_quick_po_user", "custom_approval_status",
+				"custom_approval_by", "custom_approval_on", "custom_rejection_reason",
+			):
+				doc.set(field, 0 if field == "custom_quick_po" else None)
+		return
+	before = doc.get_doc_before_save()
+	if not before:
+		return
+	for field in ("custom_quick_po", "custom_quick_po_user", "custom_approval_status"):
+		if cstr(before.get(field) or "") != cstr(doc.get(field) or ""):
+			frappe.throw(_("Approval fields can only be changed on the Quick Purchase Order page."))
+
+
+def quick_po_before_submit(doc, method=None):
+	if doc.custom_quick_po and doc.custom_approval_status != "Approved":
+		frappe.throw(_("This order must be approved on the Quick Purchase Order page."))
+
+
+# ── notifications ────────────────────────────────────────────────────────────
+
+
+def _recipients(users):
+	out = []
+	for u in users:
+		if not u or u in ("Administrator", "Guest") or u in out:
+			continue
+		if cint(frappe.db.get_value("User", u, "enabled")):
+			out.append(u)
+	return out
+
+
+def _send(users, subject, html, doc):
+	users = _recipients(users)
+	if not users:
+		return
 	frappe.sendmail(
-		recipients=recipients,
-		subject=_("Quick PO {0}: {1}, {2}").format(doc.name, doc.supplier_name, total),
-		message=(
-			f"<p>{frappe.utils.escape_html(who)} submitted "
-			f"<a href='{frappe.utils.get_url_to_form('Purchase Order', doc.name)}'>{doc.name}</a> "
-			f"for {frappe.utils.escape_html(doc.supplier_name)}, {total}.</p><ul>{lines}</ul>"
-			+ (f"<p>Order number: {frappe.utils.escape_html(doc.order_confirmation_no)}</p>" if doc.order_confirmation_no else "")
-			+ (f"<p>Note: {frappe.utils.escape_html(doc.custom_quick_po_note)}</p>" if doc.custom_quick_po_note else "")
-		),
-		reference_doctype="Purchase Order",
-		reference_name=doc.name,
+		recipients=users, subject=subject, message=html,
+		reference_doctype="Purchase Order", reference_name=doc.name,
 	)
+	for u in users:
+		frappe.get_doc(
+			{
+				"doctype": "Notification Log",
+				"for_user": u,
+				"type": "Alert",
+				"document_type": "Purchase Order",
+				"document_name": doc.name,
+				"subject": subject,
+				"email_content": html,
+				"link": PAGE_URL,
+			}
+		).insert(ignore_permissions=True)
+
+
+def _summary(doc):
+	total = fmt_money(doc.grand_total, currency=doc.currency)
+	who = get_fullname(doc.custom_quick_po_user or doc.owner)
+	lines = "".join(
+		f"<li>{escape_html(cstr(flt(i.qty)))} x {escape_html(i.item_name)}</li>" for i in doc.items
+	)
+	link = f"<p><a href='{get_url(PAGE_URL)}'>{_('Open Quick Purchase Order')}</a></p>"
+	return total, who, lines, link
+
+
+def notify_new(po):
+	settings = frappe.get_cached_doc(SETTINGS)
+	doc = frappe.get_doc("Purchase Order", po)
+	total, who, lines, link = _summary(doc)
+	html = (
+		f"<p>{escape_html(who)} asks to buy from {escape_html(doc.supplier_name)}, {total}. "
+		f"Order {doc.name} is waiting for approval.</p><ul>{lines}</ul>"
+		+ (f"<p>Note: {escape_html(doc.custom_quick_po_note)}</p>" if doc.custom_quick_po_note else "")
+		+ link
+	)
+	_send(
+		[r.user for r in settings.notify_users],
+		_("Approve {0}: {1}, {2}, {3}").format(doc.name, who, doc.supplier_name, total),
+		html, doc,
+	)
+
+
+def notify_decision(po):
+	doc = frappe.get_doc("Purchase Order", po)
+	total, who, lines, link = _summary(doc)
+	by = get_fullname(doc.custom_approval_by)
+	if doc.custom_approval_status == "Approved":
+		subject = _("Approved: {0}, {1}, {2}").format(doc.name, doc.supplier_name, total)
+		body = (
+			f"<p>{escape_html(by)} approved {doc.name} for {escape_html(doc.supplier_name)}, "
+			f"{total}. You can buy it now.</p>"
+		)
+	else:
+		subject = _("Rejected: {0}, {1}, {2}").format(doc.name, doc.supplier_name, total)
+		body = (
+			f"<p>{escape_html(by)} rejected {doc.name} for {escape_html(doc.supplier_name)}, {total}.</p>"
+			f"<p>Reason: {escape_html(doc.custom_rejection_reason)}</p>"
+		)
+	_send([doc.custom_quick_po_user], subject, body + f"<ul>{lines}</ul>" + link, doc)

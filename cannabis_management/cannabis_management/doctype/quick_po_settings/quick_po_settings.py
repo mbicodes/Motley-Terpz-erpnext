@@ -9,19 +9,14 @@ from frappe.model.document import Document
 class QuickPOSettings(Document):
 	def validate(self):
 		company = self.company
-		keys = set()
-		for row in self.item_types:
-			row.type_key = (row.type_key or "").strip().lower()
-			if row.type_key in keys:
-				frappe.throw(_("Item type key {0} is used twice.").format(row.type_key))
-			keys.add(row.type_key)
-			if row.expense_account:
-				self._same_company("Account", row.expense_account, company)
-			if row.select_from_items and not (row.item_groups or "").strip():
-				frappe.throw(_("Item type {0} needs at least one item group.").format(row.label))
-		for field in ("shipping_account", "sales_tax_account"):
+		for field in ("shipping_account", "sales_tax_account", "default_expense_account"):
 			if self.get(field):
 				self._same_company("Account", self.get(field), company)
+		for field in ("new_item_group", "project_item_group"):
+			if self.get(field) and frappe.db.get_value("Item Group", self.get(field), "is_group") is None:
+				frappe.throw(_("Item Group {0} not found.").format(self.get(field)))
+		if self.new_item_group and frappe.db.get_value("Item Group", self.new_item_group, "is_group"):
+			frappe.throw(_("New Item Group must not be a group of groups."))
 		if self.cost_center:
 			self._same_company("Cost Center", self.cost_center, company)
 		for row in self.warehouses:

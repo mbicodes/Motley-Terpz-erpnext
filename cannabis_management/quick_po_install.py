@@ -1,41 +1,49 @@
 # Copyright (c) 2026, alltechvirtual.com and contributors
-"""Set up Quick Purchase Order: role, custom fields, the four fallback items,
-Quick PO Settings and the supplier flags. Safe to run more than once: nothing that
-already exists is changed, except the supplier flags it sets.
+"""Set up Quick Purchase Order: custom fields, the Quick PO Items item group, Quick PO
+Settings, property setters and the supplier flags. Safe to run more than once.
 
 Run: frappe.get_attr("cannabis_management.quick_po_install.install")()
-It does not give the role to anyone. Assign Quick PO User to Leo when finance agrees.
 """
 
 import frappe
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+from frappe.custom.doctype.property_setter.property_setter import make_property_setter
 
-ROLE = "Quick PO User"
 COMPANY = "Master Touch Manufacturing"
 OFTEN_USED = ["Amazon", "ULINE", "Home Depot", "COSTCO", "GRAINGER", "O2 Vapes", "Sticker Plug LA"]
 ORDER_NO_REQUIRED = ["Amazon", "ULINE", "GRAINGER"]
 HIDDEN = ["Master Touch Manufacturing (MTM)", "Motley Terpz", "TSBC Ranch", "MTPZ"]
 WAREHOUSES = ["Main Storage - MTM", "Cage Storage - MTM", "Freezer - MTM", "Freezer 2 - MTM",
 	"Freezer 3 - MTM", "Freezer 4 - MTM"]
+NEW_ITEM_GROUP = "Quick PO Items"
+EXPENSE_ACCOUNT = "Consumable - Expense - MTM"
 FF_GROUP = "Fresh Frozen Main"
-
-# item name, item group
-NEW_ITEMS = {
-	"cons": ("Lab Consumables", "Lab Expenses"),
-	"pack": ("Packaging Supplies", "Services"),
-	"serv": ("Repair and Service", "Services"),
-	"misc": ("General Supplies", "Services"),
-}
+NOTIFY = ["muhammad@motleyterpz.com"]
+OLD_SHARED_ITEMS = ["STO-ITEM-2026-02722", "STO-ITEM-2026-02723", "STO-ITEM-2026-02724",
+	"STO-ITEM-2026-02725"]
 
 CUSTOM_FIELDS = {
 	"Purchase Order": [
 		{"fieldname": "custom_quick_po", "fieldtype": "Check", "label": "Quick PO",
-			"insert_after": "order_confirmation_date", "read_only": 1},
+			"insert_after": "order_confirmation_date", "read_only": 1, "no_copy": 1},
 		{"fieldname": "custom_quick_po_user", "fieldtype": "Link", "options": "User",
-			"label": "Quick PO User", "insert_after": "custom_quick_po", "read_only": 1,
-			"depends_on": "custom_quick_po"},
+			"label": "Quick PO Requester", "insert_after": "custom_quick_po", "read_only": 1,
+			"depends_on": "custom_quick_po", "no_copy": 1},
+		{"fieldname": "custom_approval_status", "fieldtype": "Select",
+			"options": "\nPending\nApproved\nRejected", "label": "Approval Status",
+			"insert_after": "custom_quick_po_user", "read_only": 1, "no_copy": 1,
+			"depends_on": "custom_quick_po", "in_list_view": 1, "in_standard_filter": 1},
+		{"fieldname": "custom_approval_by", "fieldtype": "Link", "options": "User",
+			"label": "Approval By", "insert_after": "custom_approval_status", "read_only": 1,
+			"no_copy": 1, "depends_on": "custom_approval_by"},
+		{"fieldname": "custom_approval_on", "fieldtype": "Datetime", "label": "Approval On",
+			"insert_after": "custom_approval_by", "read_only": 1, "no_copy": 1,
+			"depends_on": "custom_approval_on"},
+		{"fieldname": "custom_rejection_reason", "fieldtype": "Small Text", "label": "Rejection Reason",
+			"insert_after": "custom_approval_on", "read_only": 1, "no_copy": 1,
+			"depends_on": "custom_rejection_reason"},
 		{"fieldname": "custom_mode_of_payment", "fieldtype": "Link", "options": "Mode of Payment",
-			"label": "Paid By (Quick PO)", "insert_after": "custom_quick_po_user", "read_only": 1,
+			"label": "Paid By (Quick PO)", "insert_after": "custom_rejection_reason", "read_only": 1,
 			"depends_on": "custom_quick_po", "description": "Record only. Posts nothing."},
 		{"fieldname": "custom_quick_po_note", "fieldtype": "Small Text", "label": "Quick PO Note",
 			"insert_after": "custom_mode_of_payment", "read_only": 1, "depends_on": "custom_quick_po"},
@@ -44,8 +52,13 @@ CUSTOM_FIELDS = {
 			"no_copy": 1},
 	],
 	"Purchase Order Item": [
-		{"fieldname": "custom_quick_po_type", "fieldtype": "Data", "label": "Quick PO Type",
-			"insert_after": "item_name", "hidden": 1, "read_only": 1},
+		{"fieldname": "custom_quick_po_type", "fieldtype": "Data", "label": "Type",
+			"insert_after": "item_name", "hidden": 0, "read_only": 1},
+	],
+	"Item": [
+		{"fieldname": "custom_created_from_quick_po", "fieldtype": "Check",
+			"label": "Created From Quick PO", "insert_after": "disabled", "read_only": 1,
+			"no_copy": 1, "in_standard_filter": 1},
 	],
 	"Supplier": [
 		{"fieldname": "custom_quick_po_often_used", "fieldtype": "Check",
@@ -59,78 +72,84 @@ CUSTOM_FIELDS = {
 
 
 def install():
-	ensure_role()
 	create_custom_fields(CUSTOM_FIELDS, update=True)
-	items = ensure_items()
-	ensure_settings(items)
+	for field in ("order_confirmation_no", "order_confirmation_date"):
+		make_property_setter("Purchase Order", field, "allow_on_submit", 1, "Check",
+			validate_fields_for_doctype=False)
+	ensure_item_group()
+	ensure_settings()
+	backfill_approval()
+	disable_old_items()
 	flag_suppliers()
 	frappe.db.commit()
-	print("Quick PO installed. Items:", items)
+	print("Quick PO installed.")
 
 
-def ensure_role():
-	if not frappe.db.exists("Role", ROLE):
-		frappe.get_doc({"doctype": "Role", "role_name": ROLE, "desk_access": 1}).insert(
-			ignore_permissions=True
+def ensure_item_group():
+	if frappe.db.exists("Item Group", NEW_ITEM_GROUP):
+		return
+	abbr = frappe.get_cached_value("Company", COMPANY, "abbr")
+	auto_income = f"{NEW_ITEM_GROUP} - Income - {abbr}"
+	existed = frappe.db.exists("Account", auto_income)
+	doc = frappe.get_doc({
+		"doctype": "Item Group",
+		"item_group_name": NEW_ITEM_GROUP,
+		"parent_item_group": "All Item Groups",
+		"is_group": 0,
+		"item_group_defaults": [{"company": COMPANY, "expense_account": EXPENSE_ACCOUNT,
+			"default_warehouse": "Main Storage - MTM", "buying_cost_center": "Main - MTM"}],
+	})
+	doc.insert(ignore_permissions=True)
+	# The Item Group hook adds an income account; purchase-only items do not need one.
+	if not existed and frappe.db.exists("Account", auto_income):
+		frappe.db.sql(
+			"""update `tabItem Default` set income_account = null
+			where parenttype = 'Item Group' and parent = %s and income_account = %s""",
+			(NEW_ITEM_GROUP, auto_income),
 		)
+		frappe.delete_doc("Account", auto_income, ignore_permissions=True, force=True)
 
 
-def ensure_items():
-	out = {}
-	for key, (item_name, group) in NEW_ITEMS.items():
-		code = frappe.db.get_value(
-			"Item", {"item_name": item_name, "is_stock_item": 0, "disabled": 0}, "name"
-		)
-		if not code:
-			doc = frappe.get_doc(
-				{
-					"doctype": "Item",
-					"item_name": item_name,
-					"item_group": group,
-					"stock_uom": "Nos",
-					"is_stock_item": 0,
-					"include_item_in_manufacturing": 0,
-					"is_purchase_item": 1,
-					"is_sales_item": 0,
-					"description": f"{item_name}. Used by Quick Purchase Order for typed items.",
-				}
-			)
-			doc.insert(ignore_permissions=True)
-			code = doc.name
-		out[key] = code
-	return out
-
-
-def ensure_settings(items):
+def ensure_settings():
 	s = frappe.get_single("Quick PO Settings")
-	if s.company:
-		return  # already set up: finance owns it now
-	s.company = COMPANY
-	s.default_warehouse = "Main Storage - MTM"
-	s.cost_center = "Main - MTM"
-	s.shipping_account = "Freight and Forwarding Charges - MTM"
-	s.sales_tax_account = None
-	s.max_order_amount = 0
-	s.allow_new_supplier = 1
-	s.set("warehouses", [{"warehouse": w} for w in WAREHOUSES if frappe.db.exists("Warehouse", w)])
-	s.set(
-		"item_types",
-		[
-			{"type_key": "cons", "label": "Lab consumables", "fallback_item": items["cons"],
-				"expense_account": "Consumable - Expense - MTM"},
-			{"type_key": "equip", "label": "Lab equipment", "fallback_item": "STO-ITEM-2026-01709",
-				"expense_account": "Electronic Equipments - MTM"},
-			{"type_key": "pack", "label": "Packaging / hardware", "item_groups": "Hardware Inventory",
-				"fallback_item": items["pack"]},
-			{"type_key": "ff", "label": "Fresh frozen / material", "select_from_items": 1,
-				"item_groups": FF_GROUP, "requires_project": 1},
-			{"type_key": "serv", "label": "Repair / service", "fallback_item": items["serv"],
-				"expense_account": "Repairs and maintenance - MTM"},
-			{"type_key": "misc", "label": "Something else", "fallback_item": items["misc"]},
-		],
-	)
+	if not s.company:
+		s.company = COMPANY
+		s.default_warehouse = "Main Storage - MTM"
+		s.cost_center = "Main - MTM"
+		s.shipping_account = "Freight and Forwarding Charges - MTM"
+		s.sales_tax_account = None
+		s.allow_new_supplier = 1
+		s.set("warehouses", [{"warehouse": w} for w in WAREHOUSES if frappe.db.exists("Warehouse", w)])
+	if not s.new_item_group:
+		s.new_item_group = NEW_ITEM_GROUP
+	if not s.new_item_uom:
+		s.new_item_uom = "Nos"
+	if not s.default_expense_account and frappe.db.exists("Account", EXPENSE_ACCOUNT):
+		s.default_expense_account = EXPENSE_ACCOUNT
+	if not s.project_item_group and frappe.db.exists("Item Group", FF_GROUP):
+		s.project_item_group = FF_GROUP
+	if not s.notify_users:
+		s.set("notify_users", [{"user": u} for u in NOTIFY if frappe.db.exists("User", u)])
 	s.flags.ignore_permissions = True
 	s.save()
+
+
+def backfill_approval():
+	"""Orders made before approval existed were submitted at once: they count as approved."""
+	frappe.db.sql(
+		"""update `tabPurchase Order` set custom_approval_status = 'Approved'
+		where custom_quick_po = 1 and docstatus in (1, 2) and ifnull(custom_approval_status, '') = ''"""
+	)
+
+
+def disable_old_items():
+	"""The shared items of the first build: disable each one no order uses."""
+	for code in OLD_SHARED_ITEMS:
+		if not frappe.db.exists("Item", code):
+			continue
+		used = frappe.db.exists("Purchase Order Item", {"item_code": code})
+		if not used:
+			frappe.db.set_value("Item", code, "disabled", 1)
 
 
 def flag_suppliers():
@@ -146,8 +165,15 @@ def flag_suppliers():
 			frappe.db.set_value("Supplier", name, "custom_hide_from_quick_po", 1, update_modified=False)
 
 
+def remove_item_type_doctype():
+	"""Run after the code no longer uses Quick PO Item Type."""
+	if frappe.db.exists("DocType", "Quick PO Item Type"):
+		frappe.db.delete("Singles", {"doctype": "Quick PO Settings", "field": ["in", ["max_order_amount"]]})
+		frappe.delete_doc("DocType", "Quick PO Item Type", ignore_permissions=True, force=True)
+
+
 def add_dashboard_tile(user="leo@motleyterpz.com"):
-	"""Pin the page on the user's My Dashboard (shown once the user has the role)."""
+	"""Pin the page on the user's My Dashboard."""
 	name = frappe.db.get_value("My Dashboard Setup", {"user": user}, "name")
 	if not name:
 		doc = frappe.get_doc({"doctype": "My Dashboard Setup", "user": user})
