@@ -1,22 +1,24 @@
 # Copyright (c) 2026, alltechvirtual.com and contributors
 """Quick Purchase Order: one desk page where any desk user requests a purchase and follows it.
 
-Each request is saved as a draft Purchase Order with approval status Pending. A System
-Manager approves (the order is submitted) or rejects it with a reason on the same page.
+Each request is saved as a draft Purchase Order with approval status Pending. A user with the
+role Quick PO Approver approves (the order is submitted) or rejects it with a reason on the same
+page. The creator then records what arrived as a draft Purchase Receipt, which is approved
+(submitted) or rejected the same way.
 Every method checks the session user itself; the company, accounts and cost center always
 come from Quick PO Settings, and ignore_permissions is used only on the Supplier, Item,
-Purchase Order and File of a request.
+Purchase Order, Purchase Receipt and File of a request.
 Spec: "Quick Purchase Order: development spec", M.Huzaifa, Dec 22 2026.
 """
 
 import frappe
 from frappe import _
 from frappe.utils import (
-	add_days, cint, cstr, escape_html, flt, fmt_money, get_fullname, get_url, getdate, now_datetime,
-	nowdate,
+	add_days, cint, cstr, escape_html, flt, fmt_money, get_datetime, get_fullname, get_url, getdate,
+	now_datetime, nowdate, nowtime,
 )
 
-APPROVER = "System Manager"
+APPROVER = "Quick PO Approver"
 SETTINGS = "Quick PO Settings"
 MAX_FILE_BYTES = 10 * 1024 * 1024
 FILE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "pdf"}
@@ -27,6 +29,13 @@ STATUSES = ("Pending", "Approved", "Rejected")
 _PATH = "cannabis_management.cannabis_management.page.quick_purchase_order.quick_purchase_order."
 NOTIFY_NEW = _PATH + "notify_new"
 NOTIFY_DECISION = _PATH + "notify_decision"
+NOTIFY_RECEIPT_NEW = _PATH + "notify_receipt_new"
+NOTIFY_RECEIPT_DECISION = _PATH + "notify_receipt_decision"
+WAITING = "Receipt waiting for approval"
+RECEIPT_FIELDS = (
+	"custom_quick_po", "custom_quick_po_user", "custom_quick_po_request_id", "custom_approval_status",
+	"custom_approval_by", "custom_approval_on", "custom_rejection_reason",
+)
 PAGE_URL = "/app/quick-purchase-order"
 
 
@@ -161,6 +170,12 @@ def get_context():
 		where {cond} and po.docstatus = 0 and po.custom_approval_status = 'Pending'""",
 		values,
 	)[0][0]
+	rcond, rvalues = _receipt_scope(settings)
+	pending_receipts = frappe.db.sql(
+		f"""select count(*) from `tabPurchase Receipt` pr
+		where {rcond} and pr.docstatus = 0 and pr.custom_approval_status = 'Pending'""",
+		rvalues,
+	)[0][0]
 	return {
 		"company": company,
 		"currency": frappe.get_cached_value("Company", company, "default_currency"),
@@ -176,6 +191,7 @@ def get_context():
 		"sales_tax_ready": bool(settings.sales_tax_account),
 		"can_approve": _is_approver(),
 		"pending_count": cint(pending),
+		"pending_receipts": cint(pending_receipts),
 		"user": frappe.session.user,
 	}
 
@@ -307,13 +323,15 @@ def _line_for_form(row, settings):
 	}
 
 
-def _status_label(r):
+def _status_label(r, waiting=False):
 	if r.docstatus == 0:
 		return r.custom_approval_status or "Pending"
 	if r.docstatus == 2:
 		return "Cancelled"
 	if r.status == "Closed":
 		return "Closed"
+	if waiting:
+		return WAITING
 	if flt(r.per_received) >= 100:
 		return "Received"
 	if flt(r.per_received) > 0:
@@ -389,12 +407,15 @@ def get_orders(search=None, status=None, start=0):
 			needs_no[r.supplier] = cint(
 				frappe.db.get_value("Supplier", r.supplier, "custom_quick_po_order_no_required")
 			)
-	standard = _standard_form_reasons(
-		[r.name for r in rows if approver and _receivable(r)], settings
-	)
+	user = frappe.session.user
+	receivable = [r.name for r in rows if _receivable(r) and (approver or r.custom_quick_po_user == user)]
+	standard = _standard_form_reasons(receivable, settings)
+	open_qty = _open_qty_by_order(receivable)
+	waiting = _waiting_orders([r.name for r in rows if r.docstatus == 1])
 	out = []
 	for r in rows:
-		mine = r.custom_quick_po_user == frappe.session.user
+		mine = r.custom_quick_po_user == user
+		can_open = r.name in receivable and open_qty.get(r.name, 0) > 0
 		approval = "Approved" if r.docstatus in (1, 2) else (r.custom_approval_status or "Pending")
 		out.append(
 			{
@@ -407,15 +428,16 @@ def get_orders(search=None, status=None, start=0):
 				"grand_total": flt(r.grand_total),
 				"currency": r.currency,
 				"approval": approval,
-				"status": _status_label(r),
+				"status": _status_label(r, r.name in waiting),
 				"reason": r.custom_rejection_reason if approval == "Rejected" else None,
 				"requester": get_fullname(r.custom_quick_po_user) if r.custom_quick_po_user else "",
 				"mine": mine,
 				"can_decide": approver and r.docstatus == 0 and approval == "Pending",
 				"can_add_no": bool(mine and r.docstatus == 1 and not r.order_confirmation_no
 					and needs_no.get(r.supplier)),
-				"can_receive": bool(approver and _receivable(r) and r.name not in standard),
-				"receive_in_erp": bool(approver and _receivable(r) and r.name in standard),
+				"can_receive": bool(mine and can_open and r.name not in standard),
+				"receive_in_erp": bool(can_open and r.name in standard),
+				"erp_link": bool(approver and can_open and r.name in standard),
 				"modified": cstr(r.modified),
 				"lines": lines.get(r.name, []),
 			}
@@ -436,15 +458,17 @@ def get_order_details(name=None):
 		order_by="creation asc",
 	)
 	approver = _is_approver()
-	receivable = approver and _receivable(po)
-	standard = _standard_form_reasons([po.name], settings).get(po.name) if receivable else None
-	receipts = frappe.db.sql(
-		"""select distinct pr.name, pr.posting_date, pr.docstatus from `tabPurchase Receipt` pr
-		join `tabPurchase Receipt Item` pri on pri.parent = pr.name
-		where pri.purchase_order = %s and pr.docstatus < 2 order by pr.creation""",
-		po.name,
-		as_dict=True,
-	)
+	mine = po.custom_quick_po_user == frappe.session.user
+	receivable = _receivable(po) and (approver or mine)
+	pending = _pending_receipt_qty([po.name])
+	open_by_line = {
+		i.name: flt(flt(i.qty) - flt(i.received_qty) - pending.get(i.name, 0), i.precision("qty"))
+		for i in po.items
+	}
+	can_open = receivable and any(q > 0 for q in open_by_line.values())
+	standard = _standard_form_reasons([po.name], settings).get(po.name) if can_open else None
+	receipts = _receipts_of_orders([po.name]).get(po.name, [])
+	waiting = any(x["status"] == "Pending" for x in receipts)
 	return {
 		"name": po.name,
 		"supplier": po.supplier,
@@ -458,7 +482,7 @@ def get_order_details(name=None):
 		"note": po.custom_quick_po_note,
 		"grand_total": flt(po.grand_total),
 		"approval": approval,
-		"status": _status_label(po),
+		"status": _status_label(po, waiting),
 		"requester": get_fullname(po.custom_quick_po_user) if po.custom_quick_po_user else "",
 		"decided_by": get_fullname(po.custom_approval_by) if po.custom_approval_by else "",
 		"decided_on": cstr(po.custom_approval_on or ""),
@@ -466,15 +490,17 @@ def get_order_details(name=None):
 		"receipt": receipt,
 		"modified": cstr(po.modified),
 		"can_decide": approver and po.docstatus == 0 and approval == "Pending",
-		"can_receive": bool(receivable and not standard),
+		"can_receive": bool(mine and can_open and not standard),
 		"receive_in_erp": standard,
-		"receipts": [{"name": x.name, "date": x.posting_date, "draft": x.docstatus == 0} for x in receipts],
-		"mine": po.custom_quick_po_user == frappe.session.user,
+		"erp_link": bool(approver and standard),
+		"receipts": receipts,
+		"mine": mine,
 		"lines": [
 			{
 				"name": i.name,
 				"received_qty": flt(i.received_qty),
-				"open_qty": flt(flt(i.qty) - flt(i.received_qty), i.precision("qty")),
+				"pending_qty": pending.get(i.name, 0),
+				"open_qty": max(open_by_line[i.name], 0),
 				"item_code": i.item_code,
 				"text": i.item_name,
 				"type": i.custom_quick_po_type,
@@ -548,7 +574,7 @@ def get_order_again(name=None):
 
 
 def _standard_form_reasons(names, settings):
-	"""For each order name, why it must be received in the standard form (or no key)."""
+	"""For each order name, why an approver must receive it in the standard form (or no key)."""
 	out = {}
 	if not names:
 		return out
@@ -565,13 +591,14 @@ def _standard_form_reasons(names, settings):
 			out.setdefault(r.parent, _("It has a fresh frozen line, which needs METRC and weight details."))
 		elif cint(r.has_batch_no):
 			out.setdefault(r.parent, _("It has an item with batch tracking, so a batch must be chosen."))
+	# A draft made in the standard form, outside this page.
 	for (parent,) in frappe.db.sql(
 		"""select distinct pri.purchase_order from `tabPurchase Receipt Item` pri
 		join `tabPurchase Receipt` pr on pr.name = pri.parent
-		where pri.purchase_order in %(n)s and pr.docstatus = 0""",
+		where pri.purchase_order in %(n)s and pr.docstatus = 0 and ifnull(pr.custom_quick_po, 0) = 0""",
 		{"n": names},
 	):
-		out[parent] = _("A draft Purchase Receipt already exists. Submit or delete it first.")
+		out[parent] = _("A draft Purchase Receipt made in ERPNext exists.")
 	return out
 
 
@@ -584,43 +611,179 @@ def _receivable(r):
 	)
 
 
+def _pending_receipt_qty(orders):
+	"""Quantity per Purchase Order Item in draft receipts that wait for approval."""
+	if not orders:
+		return {}
+	return {
+		r[0]: flt(r[1])
+		for r in frappe.db.sql(
+			"""select pri.purchase_order_item, sum(pri.qty) from `tabPurchase Receipt Item` pri
+			join `tabPurchase Receipt` pr on pr.name = pri.parent
+			where pri.purchase_order in %(n)s and pr.docstatus = 0 and pr.custom_quick_po = 1
+				and pr.custom_approval_status = 'Pending'
+			group by pri.purchase_order_item""",
+			{"n": tuple(orders)},
+		)
+	}
+
+
+def _open_qty_by_order(orders):
+	"""Total quantity still open per order: ordered - received - waiting for approval."""
+	if not orders:
+		return {}
+	pending = _pending_receipt_qty(orders)
+	out = {}
+	for r in frappe.db.sql(
+		"""select name, parent, qty, received_qty from `tabPurchase Order Item`
+		where parent in %(n)s and delivered_by_supplier != 1""",
+		{"n": tuple(orders)},
+		as_dict=True,
+	):
+		left = flt(r.qty) - flt(r.received_qty) - pending.get(r.name, 0)
+		out[r.parent] = out.get(r.parent, 0) + max(left, 0)
+	return out
+
+
+def _waiting_orders(orders):
+	"""Orders that have a receipt waiting for approval."""
+	if not orders:
+		return set()
+	return {
+		r[0]
+		for r in frappe.db.sql(
+			"""select distinct pri.purchase_order from `tabPurchase Receipt Item` pri
+			join `tabPurchase Receipt` pr on pr.name = pri.parent
+			where pri.purchase_order in %(n)s and pr.docstatus = 0 and pr.custom_quick_po = 1
+				and pr.custom_approval_status = 'Pending'""",
+			{"n": tuple(orders)},
+		)
+	}
+
+
+def _receipt_status(r):
+	if r.docstatus == 2:
+		return "Cancelled"
+	if r.docstatus == 1:
+		return "Approved" if cint(r.custom_quick_po) else "Submitted"
+	if cint(r.custom_quick_po):
+		return r.custom_approval_status or "Pending"
+	return "Draft"
+
+
+def _receipts_of_orders(orders):
+	"""Every receipt of each order, oldest first, with its status."""
+	out = {}
+	if not orders:
+		return out
+	user, approver = frappe.session.user, _is_approver()
+	for r in frappe.db.sql(
+		"""select distinct pri.purchase_order, pr.name, pr.posting_date, pr.docstatus, pr.creation,
+			pr.custom_quick_po, pr.custom_approval_status, pr.custom_quick_po_user, pr.is_return
+		from `tabPurchase Receipt` pr
+		join `tabPurchase Receipt Item` pri on pri.parent = pr.name
+		where pri.purchase_order in %(n)s
+		order by pr.creation""",
+		{"n": tuple(orders)},
+		as_dict=True,
+	):
+		quick = cint(r.custom_quick_po)
+		out.setdefault(r.purchase_order, []).append(
+			{
+				"name": r.name,
+				"date": r.posting_date,
+				"status": _receipt_status(r),
+				"is_return": cint(r.is_return),
+				"draft": r.docstatus == 0,
+				# Open it on this page, or (approvers only) in ERPNext.
+				"on_page": bool(quick and (approver or r.custom_quick_po_user == user)),
+				"erp_link": approver,
+			}
+		)
+	return out
+
+
+def _charges_already_on_receipt(po_name):
+	"""Shipping and sales tax go on the first receipt only: one that is submitted or waits."""
+	return bool(
+		frappe.db.sql(
+			"""select 1 from `tabPurchase Receipt` pr
+			where pr.is_return = 0
+				and (pr.docstatus = 1 or (pr.docstatus = 0 and pr.custom_quick_po = 1
+					and pr.custom_approval_status = 'Pending'))
+				and exists (select 1 from `tabPurchase Receipt Item` pri
+					where pri.parent = pr.name and pri.purchase_order = %(po)s)
+				and exists (select 1 from `tabPurchase Taxes and Charges` t
+					where t.parenttype = 'Purchase Receipt' and t.parent = pr.name)
+			limit 1""",
+			{"po": po_name},
+		)
+	)
+
+
+def _receipt_done(request_id, user, for_update=False):
+	return frappe.db.get_value(
+		"Purchase Receipt",
+		{"custom_quick_po_request_id": request_id, "custom_quick_po_user": user},
+		["name", "custom_approval_status", "docstatus"],
+		as_dict=True,
+		for_update=for_update,
+	)
+
+
+def _done_receipt(r):
+	return {"receipt": r.name, "status": "Approved" if r.docstatus == 1 else (r.custom_approval_status or "Pending")}
+
+
 @frappe.whitelist(methods=["POST"])
-def create_receipt(name, lines):
-	"""Create and submit a Purchase Receipt for an approved Quick PO order. System Manager only."""
+def create_receipt(name, lines, request_id=None):
+	"""The order creator records what arrived. Saves a draft Purchase Receipt that waits for approval."""
 	from erpnext.buying.doctype.purchase_order.purchase_order import set_missing_values
 	from frappe.model.mapper import get_mapped_doc
 
-	_check_user()
-	frappe.only_for(APPROVER)
 	settings = _settings()
-	# The lock makes a second click wait. The open quantity check then stops it.
-	po = frappe.get_doc("Purchase Order", cstr(name), for_update=True)
-	if (
-		not po.custom_quick_po
-		or po.company != settings.company
-		or po.docstatus != 1
-		or po.status in ("Closed", "On Hold")
-	):
+	user = frappe.session.user
+	request_id = cstr(request_id).strip()[:140]
+	if not request_id:
+		frappe.throw(_("Reload the page and try again."))
+	done = _receipt_done(request_id, user)
+	if done:
+		return _done_receipt(done)
+
+	# The lock makes a second click wait. The request id and open quantity checks then stop it.
+	po = frappe.db.get_value(
+		"Purchase Order", cstr(name),
+		["name", "custom_quick_po", "custom_quick_po_user"], as_dict=True, for_update=True,
+	)
+	if not po or not cint(po.custom_quick_po) or po.custom_quick_po_user != user:
+		frappe.throw(_("Only the person who made this order can receive it here."), frappe.PermissionError)
+	done = _receipt_done(request_id, user, for_update=True)
+	if done:
+		return _done_receipt(done)
+	po = frappe.get_doc("Purchase Order", po.name)
+	if po.company != settings.company or po.docstatus != 1 or po.status in ("Closed", "On Hold"):
 		frappe.throw(_("This order cannot be received here."))
 	if _standard_form_reasons([po.name], settings).get(po.name):
-		frappe.throw(_("Receive this order in ERPNext."))
+		frappe.throw(_("An approver receives this order in ERPNext."))
 
+	pending = _pending_receipt_qty([po.name])
 	wanted = {}
 	for line in frappe.parse_json(lines) or []:
-		wanted[cstr(line.get("name"))] = line
+		if isinstance(line, dict):
+			wanted[cstr(line.get("name"))] = line
 	for item in po.items:
 		line = wanted.get(item.name)
 		if not line:
 			continue
 		prec = item.precision("qty")
-		open_qty = flt(item.qty - item.received_qty, prec)
+		open_qty = max(flt(item.qty - item.received_qty - pending.get(item.name, 0), prec), 0)
 		if flt(line.get("open_qty"), prec) != open_qty:
 			frappe.throw(_("This order has changed. Refresh and review it again."))
 		qty = flt(line.get("qty"), prec)
 		if qty < 0 or qty > open_qty:
 			frappe.throw(_("You cannot receive more than the open quantity."))
 
-	# Same mapping as ERPNext's make_purchase_receipt. Approvers have no Purchase Order
+	# Same mapping as ERPNext's make_purchase_receipt. Requesters have no Purchase Order
 	# permission on Live, so map without the user's own permission check.
 	def fill_missing(source, target):
 		# get_party_details and item lookups check the user's own permission unless this is set.
@@ -670,17 +833,280 @@ def create_receipt(name, lines):
 	pr.set("items", keep)
 	for i, row in enumerate(pr.items, 1):
 		row.idx = i
-	if flt(po.per_received) > 0:
-		# Shipping and sales tax are already on the first receipt.
+	if _charges_already_on_receipt(po.name):
 		pr.set("taxes", [])
 	pr.posting_date = nowdate()
-	pr.set_posting_time = 1
+	pr.update(
+		{
+			"custom_quick_po": 1,
+			"custom_quick_po_user": user,
+			"custom_quick_po_request_id": request_id,
+			"custom_approval_status": "Pending",
+			"custom_approval_by": None,
+			"custom_approval_on": None,
+			"custom_rejection_reason": None,
+		}
+	)
 	pr.run_method("calculate_taxes_and_totals")
+	pr.flags.quick_po_create = True
 	pr.flags.ignore_permissions = True
-	pr.insert()
-	pr.submit()
-	po.reload()
-	return {"receipt": pr.name, "status": _status_label(po)}
+	try:
+		pr.insert()
+	except frappe.DuplicateEntryError:
+		done = _receipt_done(request_id, user, for_update=True)
+		if done:
+			return _done_receipt(done)
+		raise
+	frappe.enqueue(NOTIFY_RECEIPT_NEW, pr=pr.name, actor=user, enqueue_after_commit=True)
+	return {"receipt": pr.name, "status": "Pending"}
+
+
+def _receipt_scope(settings, alias="pr"):
+	"""SQL condition and values for the receipts the viewer may see."""
+	cond = f"{alias}.custom_quick_po = 1 and {alias}.company = %(company)s"
+	values = {"company": settings.company, "user": frappe.session.user}
+	if not _is_approver():
+		cond += f" and {alias}.custom_quick_po_user = %(user)s"
+	return cond, values
+
+
+def _receipt_status_cond(status):
+	if status == "Pending":
+		return " and pr.docstatus = 0 and pr.custom_approval_status = 'Pending'"
+	if status == "Approved":
+		return " and pr.docstatus in (1, 2)"
+	if status == "Rejected":
+		return " and pr.docstatus = 0 and pr.custom_approval_status = 'Rejected'"
+	return " and (pr.docstatus in (1, 2) or pr.custom_approval_status in ('Pending', 'Rejected'))"
+
+
+@frappe.whitelist()
+def get_receipts(search=None, status=None, start=0):
+	settings = _settings()
+	start = max(cint(start), 0)
+	approver = _is_approver()
+	user = frappe.session.user
+	cond, values = _receipt_scope(settings)
+	values.update(start=start, size=PAGE_SIZE + 1)
+
+	cards = {}
+	for key in ("All", "Pending", "Approved", "Rejected"):
+		count, total = frappe.db.sql(
+			f"""select count(*), coalesce(sum(pr.grand_total), 0) from `tabPurchase Receipt` pr
+			where {cond} {_receipt_status_cond(key)}""",
+			values,
+		)[0]
+		cards[key] = {"count": cint(count), "total": flt(total)}
+
+	where = cond + _receipt_status_cond(cstr(status) if status in STATUSES else "")
+	if cstr(search).strip():
+		values["q"] = _like(search)
+		where += """ and (pr.name like %(q)s or pr.supplier like %(q)s or pr.supplier_name like %(q)s
+			or exists (select 1 from `tabPurchase Receipt Item` i where i.parent = pr.name
+				and (i.item_name like %(q)s or i.item_code like %(q)s or i.purchase_order like %(q)s))"""
+		if approver:
+			where += """ or pr.custom_quick_po_user like %(q)s
+				or exists (select 1 from `tabUser` u where u.name = pr.custom_quick_po_user
+					and u.full_name like %(q)s)"""
+		where += ")"
+	rows = frappe.db.sql(
+		f"""select pr.name, pr.supplier, pr.supplier_name, pr.posting_date, pr.grand_total, pr.currency,
+			pr.docstatus, pr.custom_quick_po, pr.custom_approval_status, pr.custom_rejection_reason,
+			pr.custom_quick_po_user, pr.modified
+		from `tabPurchase Receipt` pr
+		where {where}
+		order by pr.creation desc
+		limit %(start)s, %(size)s""",
+		values,
+		as_dict=True,
+	)
+	has_more = len(rows) > PAGE_SIZE
+	rows = rows[:PAGE_SIZE]
+	lines, orders = {}, {}
+	if rows:
+		for i in frappe.db.sql(
+			"""select parent, item_name, qty, uom, purchase_order from `tabPurchase Receipt Item`
+			where parent in %(names)s order by idx""",
+			{"names": tuple(r.name for r in rows)},
+			as_dict=True,
+		):
+			lines.setdefault(i.parent, []).append({"text": i.item_name, "qty": flt(i.qty), "uom": i.uom})
+			if i.purchase_order and i.purchase_order not in orders.setdefault(i.parent, []):
+				orders[i.parent].append(i.purchase_order)
+	out = []
+	for r in rows:
+		status = _receipt_status(r)
+		out.append(
+			{
+				"name": r.name,
+				"supplier": r.supplier,
+				"supplier_name": r.supplier_name,
+				"date": r.posting_date,
+				"grand_total": flt(r.grand_total),
+				"currency": r.currency,
+				"status": status,
+				"approval": "Approved" if r.docstatus in (1, 2) else status,
+				"reason": r.custom_rejection_reason if status == "Rejected" else None,
+				"requester": get_fullname(r.custom_quick_po_user) if r.custom_quick_po_user else "",
+				"mine": r.custom_quick_po_user == user,
+				"can_decide": approver and r.docstatus == 0 and status == "Pending",
+				"modified": cstr(r.modified),
+				"orders": orders.get(r.name, []),
+				"lines": lines.get(r.name, []),
+			}
+		)
+	return {"receipts": out, "has_more": has_more, "cards": cards}
+
+
+def _get_visible_receipt(name, settings):
+	pr = frappe.db.get_value(
+		"Purchase Receipt",
+		{"name": cstr(name), "custom_quick_po": 1, "company": settings.company},
+		["name", "custom_quick_po_user"],
+		as_dict=True,
+	)
+	if not pr or (pr.custom_quick_po_user != frappe.session.user and not _is_approver()):
+		frappe.throw(_("You cannot open this receipt."), frappe.PermissionError)
+	return pr
+
+
+@frappe.whitelist()
+def get_receipt_details(name=None):
+	settings = _settings()
+	_get_visible_receipt(name, settings)
+	pr = frappe.get_doc("Purchase Receipt", cstr(name))
+	status = _receipt_status(pr)
+	ordered = {}
+	po_items = [i.purchase_order_item for i in pr.items if i.purchase_order_item]
+	if po_items:
+		ordered = {
+			r.name: r
+			for r in frappe.get_all(
+				"Purchase Order Item",
+				filters={"name": ["in", po_items]},
+				fields=["name", "qty", "received_qty"],
+			)
+		}
+	orders = []
+	for i in pr.items:
+		if i.purchase_order and i.purchase_order not in orders:
+			orders.append(i.purchase_order)
+	return {
+		"name": pr.name,
+		"supplier": pr.supplier,
+		"supplier_name": pr.supplier_name,
+		"date": pr.posting_date,
+		"grand_total": flt(pr.grand_total),
+		"status": status,
+		"approval": "Approved" if pr.docstatus in (1, 2) else status,
+		"requester": get_fullname(pr.custom_quick_po_user) if pr.custom_quick_po_user else "",
+		"decided_by": get_fullname(pr.custom_approval_by) if pr.custom_approval_by else "",
+		"decided_on": cstr(pr.custom_approval_on or ""),
+		"reason": pr.custom_rejection_reason if status == "Rejected" else None,
+		"orders": orders,
+		"warehouse": pr.set_warehouse or (pr.items[0].warehouse if pr.items else None),
+		"modified": cstr(pr.modified),
+		"mine": pr.custom_quick_po_user == frappe.session.user,
+		"can_decide": _is_approver() and pr.docstatus == 0 and status == "Pending",
+		"erp_link": _is_approver(),
+		"lines": [
+			{
+				"text": i.item_name,
+				"item_code": i.item_code,
+				"qty": flt(i.qty),
+				"ordered_qty": flt((ordered.get(i.purchase_order_item) or {}).get("qty")),
+				"received_qty": flt((ordered.get(i.purchase_order_item) or {}).get("received_qty")),
+				"uom": i.uom,
+				"rate": flt(i.rate),
+				"amount": flt(i.amount),
+				"order": i.purchase_order,
+				"warehouse": i.warehouse,
+			}
+			for i in pr.items
+		],
+		"charges": [{"label": t.description, "amount": flt(t.tax_amount)} for t in pr.taxes],
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def decide_receipt(name, action, modified, reason=None):
+	_check_user()
+	frappe.only_for(APPROVER)
+	settings = frappe.get_cached_doc(SETTINGS)
+	reason = cstr(reason).strip()[:140]
+	if action not in ("approve", "reject"):
+		frappe.throw(_("Reload the page and try again."))
+	if action == "reject" and not reason:
+		frappe.throw(_("Enter a reason."))
+
+	# The lock makes a second approver wait, then fail the check below.
+	frappe.db.get_value("Purchase Receipt", cstr(name), "name", for_update=True)
+	if not frappe.db.exists("Purchase Receipt", cstr(name)):
+		frappe.throw(_("This receipt cannot be approved here."), frappe.PermissionError)
+	pr = frappe.get_doc("Purchase Receipt", cstr(name))
+	if not cint(pr.custom_quick_po) or pr.company != settings.company:
+		frappe.throw(_("This receipt cannot be approved here."), frappe.PermissionError)
+	if (
+		pr.docstatus != 0
+		or pr.custom_approval_status != "Pending"
+		or cstr(pr.modified) != cstr(modified)
+	):
+		frappe.throw(_("This receipt has changed. Refresh and review it again."))
+
+	pr.flags.quick_po_decision = True
+	pr.flags.ignore_permissions = True
+	pr.custom_approval_status = "Approved" if action == "approve" else "Rejected"
+	pr.custom_approval_by = frappe.session.user
+	pr.custom_approval_on = now_datetime()
+	pr.custom_rejection_reason = reason if action == "reject" else None
+	if action == "approve":
+		pr.posting_date = nowdate()
+		pr.posting_time = nowtime()
+		pr.set_posting_time = 1
+		pr.submit()
+	else:
+		pr.save()
+	frappe.enqueue(NOTIFY_RECEIPT_DECISION, pr=pr.name, actor=frappe.session.user, enqueue_after_commit=True)
+	return {"name": pr.name, "status": pr.custom_approval_status}
+
+
+# Purchase Receipt doc_events (hooks.py): validate and before_submit
+def quick_po_receipt_validate(doc, method=None):
+	if doc.flags.quick_po_create or doc.flags.quick_po_decision:
+		return
+	if doc.is_new():
+		# Copies, amendments and returns are not approved: they need their own approval.
+		for field in RECEIPT_FIELDS:
+			doc.set(field, 0 if field == "custom_quick_po" else None)
+		return
+	before = doc.get_doc_before_save()
+	if not before:
+		return
+	for field in RECEIPT_FIELDS:
+		old, new = before.get(field), doc.get(field)
+		if field == "custom_approval_on":
+			old = get_datetime(old) if old else None
+			new = get_datetime(new) if new else None
+		elif field == "custom_quick_po":
+			old, new = cint(old), cint(new)
+		else:
+			old, new = cstr(old or ""), cstr(new or "")
+		if old != new:
+			frappe.throw(_("Approval fields can only be changed on the Quick Purchase Order page."))
+
+
+def quick_po_receipt_before_submit(doc, method=None):
+	if cint(doc.custom_quick_po):
+		if doc.custom_approval_status != "Approved":
+			frappe.throw(_("This receipt must be approved on the Quick Purchase Order page."))
+		return
+	orders = {d.purchase_order for d in doc.items if d.purchase_order}
+	if (
+		orders
+		and APPROVER not in frappe.get_roles()
+		and frappe.db.exists("Purchase Order", {"name": ["in", list(orders)], "custom_quick_po": 1})
+	):
+		frappe.throw(_("Only an approver can submit a receipt for a Quick PO order."))
 
 
 # ── create_order ─────────────────────────────────────────────────────────────
@@ -744,6 +1170,8 @@ def create_order(payload):
 	add_charge(po, _("Sales tax"), data.sales_tax, settings.sales_tax_account, settings,
 		_("Sales tax is not set up. Contact finance."))
 
+	# get_party_details checks the user's own Supplier permission unless this is set.
+	po.flags.ignore_permissions = True
 	po.set_missing_values()
 	for row in po.items:
 		if not row.expense_account:
@@ -761,7 +1189,7 @@ def create_order(payload):
 		frappe.throw(_("The total has changed. Review the order and try again."))
 
 	attach_receipt(po, data.receipt_file, user)
-	frappe.enqueue(NOTIFY_NEW, po=po.name, enqueue_after_commit=True)
+	frappe.enqueue(NOTIFY_NEW, po=po.name, actor=user, enqueue_after_commit=True)
 	return {"name": po.name, "supplier": po.supplier, "supplier_name": po.supplier_name,
 		"grand_total": po.grand_total}
 
@@ -1053,7 +1481,7 @@ def decide_order(name, action, modified, reason=None):
 		po.submit()
 	else:
 		po.save()
-	frappe.enqueue(NOTIFY_DECISION, po=po.name, enqueue_after_commit=True)
+	frappe.enqueue(NOTIFY_DECISION, po=po.name, actor=frappe.session.user, enqueue_after_commit=True)
 	return {"name": po.name, "status": po.custom_approval_status}
 
 
@@ -1112,82 +1540,203 @@ def quick_po_before_submit(doc, method=None):
 
 
 # ── notifications ────────────────────────────────────────────────────────────
+# Sent from a background job after the commit. A failure is logged and undoes nothing.
 
 
-def _recipients(users):
+def _approvers():
+	"""Enabled desk users with the approver role. Administrator is never notified."""
+	return frappe.db.sql_list(
+		"""select distinct u.name from `tabUser` u
+		join `tabHas Role` hr on hr.parent = u.name and hr.parenttype = 'User'
+		where hr.role = %s and u.enabled = 1 and u.user_type = 'System User'
+			and u.name not in ('Administrator', 'Guest')
+		order by u.name""",
+		APPROVER,
+	)
+
+
+def _recipients(users, actor=None):
 	out = []
 	for u in users:
-		if not u or u in ("Administrator", "Guest") or u in out:
+		# Nobody is told about their own request or decision.
+		if not u or u in ("Administrator", "Guest") or u == actor or u in out:
 			continue
 		if cint(frappe.db.get_value("User", u, "enabled")):
 			out.append(u)
 	return out
 
 
-def _send(users, subject, html, doc):
-	users = _recipients(users)
+def _send_email_on():
+	"""Send Email in Quick PO Settings. On until it has been saved off."""
+	row = frappe.db.sql(
+		"select value from `tabSingles` where doctype = %s and field = 'send_email'", SETTINGS
+	)
+	return not row or bool(cint(row[0][0]))
+
+
+def _button(url, label):
+	return (
+		f"<p style='margin:18px 0'><a href='{url}' style='display:inline-block;padding:10px 18px;"
+		"border-radius:20px;background:#4d129e;color:#fff;text-decoration:none;font-weight:600'>"
+		f"{escape_html(label)}</a></p>"
+	)
+
+
+def _send(users, subject, html, doctype, name, link, actor=None):
+	users = _recipients(users, actor)
 	if not users:
 		return
-	frappe.sendmail(
-		recipients=users, subject=subject, message=html,
-		reference_doctype="Purchase Order", reference_name=doc.name,
-	)
+	if _send_email_on():
+		frappe.sendmail(
+			recipients=users, subject=subject, message=html,
+			reference_doctype=doctype, reference_name=name,
+		)
 	for u in users:
 		frappe.get_doc(
 			{
 				"doctype": "Notification Log",
 				"for_user": u,
+				"from_user": actor if actor and actor != "Administrator" else None,
 				"type": "Alert",
-				"document_type": "Purchase Order",
-				"document_name": doc.name,
+				"document_type": doctype,
+				"document_name": name,
 				"subject": subject,
 				"email_content": html,
-				"link": PAGE_URL,
+				"link": link,
 			}
 		).insert(ignore_permissions=True)
 
 
-def _summary(doc):
+def _safely(fn, *args):
+	try:
+		fn(*args)
+	except Exception:
+		frappe.log_error(title="Quick PO notification failed")
+
+
+def _summary(doc, who_field="custom_quick_po_user"):
 	total = fmt_money(doc.grand_total, currency=doc.currency)
-	who = get_fullname(doc.custom_quick_po_user or doc.owner)
+	who = get_fullname(doc.get(who_field) or doc.owner)
 	lines = "".join(
-		f"<li>{escape_html(cstr(flt(i.qty)))} x {escape_html(i.item_name)}</li>" for i in doc.items
+		f"<li>{escape_html(fmt_qty(i.qty))} {escape_html(i.uom or '')} x {escape_html(i.item_name)}</li>"
+		for i in doc.items
 	)
-	link = f"<p><a href='{get_url(PAGE_URL)}'>{_('Open Quick Purchase Order')}</a></p>"
-	return total, who, lines, link
+	return total, who, lines
 
 
-def notify_new(po):
-	settings = frappe.get_cached_doc(SETTINGS)
+def fmt_qty(qty):
+	return "{:g}".format(flt(qty, 3))
+
+
+def _order_link(name):
+	return f"{PAGE_URL}?order={name}"
+
+
+def _receipt_link(name):
+	return f"{PAGE_URL}?receipt={name}"
+
+
+def notify_new(po, actor=None):
+	_safely(_notify_new, po, actor)
+
+
+def _notify_new(po, actor):
 	doc = frappe.get_doc("Purchase Order", po)
-	total, who, lines, link = _summary(doc)
+	total, who, lines = _summary(doc)
+	link = _order_link(doc.name)
 	html = (
 		f"<p>{escape_html(who)} asks to buy from {escape_html(doc.supplier_name)}, {total}. "
-		f"Order {doc.name} is waiting for approval.</p><ul>{lines}</ul>"
+		f"Order {escape_html(doc.name)} is waiting for approval.</p><ul>{lines}</ul>"
+		+ (f"<p>Order number: {escape_html(doc.order_confirmation_no)}</p>" if doc.order_confirmation_no else "")
 		+ (f"<p>Note: {escape_html(doc.custom_quick_po_note)}</p>" if doc.custom_quick_po_note else "")
-		+ link
+		+ _button(get_url(link), _("Open order {0}").format(doc.name))
 	)
 	_send(
-		[r.user for r in settings.notify_users],
+		_approvers(),
 		_("Approve {0}: {1}, {2}, {3}").format(doc.name, who, doc.supplier_name, total),
-		html, doc,
+		html, "Purchase Order", doc.name, link, actor or doc.custom_quick_po_user,
 	)
 
 
-def notify_decision(po):
+def notify_decision(po, actor=None):
+	_safely(_notify_decision, po, actor)
+
+
+def _notify_decision(po, actor):
 	doc = frappe.get_doc("Purchase Order", po)
-	total, who, lines, link = _summary(doc)
+	total, who, lines = _summary(doc)
 	by = get_fullname(doc.custom_approval_by)
+	link = _order_link(doc.name)
 	if doc.custom_approval_status == "Approved":
 		subject = _("Approved: {0}, {1}, {2}").format(doc.name, doc.supplier_name, total)
 		body = (
-			f"<p>{escape_html(by)} approved {doc.name} for {escape_html(doc.supplier_name)}, "
+			f"<p>{escape_html(by)} approved {escape_html(doc.name)} for {escape_html(doc.supplier_name)}, "
 			f"{total}. You can buy it now.</p>"
 		)
 	else:
 		subject = _("Rejected: {0}, {1}, {2}").format(doc.name, doc.supplier_name, total)
 		body = (
-			f"<p>{escape_html(by)} rejected {doc.name} for {escape_html(doc.supplier_name)}, {total}.</p>"
+			f"<p>{escape_html(by)} rejected {escape_html(doc.name)} for "
+			f"{escape_html(doc.supplier_name)}, {total}.</p>"
 			f"<p>Reason: {escape_html(doc.custom_rejection_reason)}</p>"
 		)
-	_send([doc.custom_quick_po_user], subject, body + f"<ul>{lines}</ul>" + link, doc)
+	body += f"<ul>{lines}</ul>" + _button(get_url(link), _("Open order {0}").format(doc.name))
+	_send([doc.custom_quick_po_user], subject, body, "Purchase Order", doc.name, link,
+		actor or doc.custom_approval_by)
+
+
+def _orders_text(doc):
+	orders = []
+	for i in doc.items:
+		if i.purchase_order and i.purchase_order not in orders:
+			orders.append(i.purchase_order)
+	return ", ".join(orders)
+
+
+def notify_receipt_new(pr, actor=None):
+	_safely(_notify_receipt_new, pr, actor)
+
+
+def _notify_receipt_new(pr, actor):
+	doc = frappe.get_doc("Purchase Receipt", pr)
+	total, who, lines = _summary(doc)
+	link = _receipt_link(doc.name)
+	html = (
+		f"<p>{escape_html(who)} received goods from {escape_html(doc.supplier_name)}, {total}, "
+		f"for order {escape_html(_orders_text(doc))}. Receipt {escape_html(doc.name)} is waiting "
+		f"for approval.</p><ul>{lines}</ul>"
+		+ _button(get_url(link), _("Open receipt {0}").format(doc.name))
+	)
+	_send(
+		_approvers(),
+		_("Approve receipt {0}: {1}, {2}, {3}").format(doc.name, who, doc.supplier_name, total),
+		html, "Purchase Receipt", doc.name, link, actor or doc.custom_quick_po_user,
+	)
+
+
+def notify_receipt_decision(pr, actor=None):
+	_safely(_notify_receipt_decision, pr, actor)
+
+
+def _notify_receipt_decision(pr, actor):
+	doc = frappe.get_doc("Purchase Receipt", pr)
+	total, who, lines = _summary(doc)
+	by = get_fullname(doc.custom_approval_by)
+	link = _receipt_link(doc.name)
+	orders = escape_html(_orders_text(doc))
+	if doc.custom_approval_status == "Approved":
+		subject = _("Receipt approved: {0}, {1}, {2}").format(doc.name, doc.supplier_name, total)
+		body = (
+			f"<p>{escape_html(by)} approved receipt {escape_html(doc.name)} for order {orders}, "
+			f"{escape_html(doc.supplier_name)}, {total}. It is now recorded in ERPNext.</p>"
+		)
+	else:
+		subject = _("Receipt rejected: {0}, {1}, {2}").format(doc.name, doc.supplier_name, total)
+		body = (
+			f"<p>{escape_html(by)} rejected receipt {escape_html(doc.name)} for order {orders}, "
+			f"{escape_html(doc.supplier_name)}, {total}. Its quantities are open again.</p>"
+			f"<p>Reason: {escape_html(doc.custom_rejection_reason)}</p>"
+		)
+	body += f"<ul>{lines}</ul>" + _button(get_url(link), _("Open receipt {0}").format(doc.name))
+	_send([doc.custom_quick_po_user], subject, body, "Purchase Receipt", doc.name, link,
+		actor or doc.custom_approval_by)

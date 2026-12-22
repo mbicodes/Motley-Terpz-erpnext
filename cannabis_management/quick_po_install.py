@@ -1,6 +1,6 @@
 # Copyright (c) 2026, alltechvirtual.com and contributors
-"""Set up Quick Purchase Order: custom fields, the Quick PO Items item group, Quick PO
-Settings, property setters and the supplier flags. Safe to run more than once.
+"""Set up Quick Purchase Order: the Quick PO Approver role, custom fields, the Quick PO Items
+item group, Quick PO Settings, property setters and the supplier flags. Safe to run more than once.
 
 Run: frappe.get_attr("cannabis_management.quick_po_install.install")()
 """
@@ -18,7 +18,7 @@ WAREHOUSES = ["Main Storage - MTM", "Cage Storage - MTM", "Freezer - MTM", "Free
 NEW_ITEM_GROUP = "Quick PO Items"
 EXPENSE_ACCOUNT = "Consumable - Expense - MTM"
 FF_GROUP = "Fresh Frozen Main"
-NOTIFY = ["muhammad@motleyterpz.com"]
+APPROVER_ROLE = "Quick PO Approver"
 OLD_SHARED_ITEMS = ["STO-ITEM-2026-02722", "STO-ITEM-2026-02723", "STO-ITEM-2026-02724",
 	"STO-ITEM-2026-02725"]
 
@@ -51,6 +51,29 @@ CUSTOM_FIELDS = {
 			"insert_after": "custom_quick_po_note", "read_only": 1, "hidden": 1, "unique": 1,
 			"no_copy": 1},
 	],
+	"Purchase Receipt": [
+		{"fieldname": "custom_quick_po", "fieldtype": "Check", "label": "Quick PO",
+			"insert_after": "return_against", "read_only": 1, "no_copy": 1},
+		{"fieldname": "custom_quick_po_user", "fieldtype": "Link", "options": "User",
+			"label": "Quick PO Receiver", "insert_after": "custom_quick_po", "read_only": 1,
+			"depends_on": "custom_quick_po", "no_copy": 1},
+		{"fieldname": "custom_quick_po_request_id", "fieldtype": "Data", "label": "Quick PO Request ID",
+			"insert_after": "custom_quick_po_user", "read_only": 1, "hidden": 1, "unique": 1,
+			"no_copy": 1},
+		{"fieldname": "custom_approval_status", "fieldtype": "Select",
+			"options": "\nPending\nApproved\nRejected", "label": "Approval Status",
+			"insert_after": "custom_quick_po_request_id", "read_only": 1, "no_copy": 1,
+			"depends_on": "custom_quick_po", "in_list_view": 1, "in_standard_filter": 1},
+		{"fieldname": "custom_approval_by", "fieldtype": "Link", "options": "User",
+			"label": "Approval By", "insert_after": "custom_approval_status", "read_only": 1,
+			"no_copy": 1, "depends_on": "custom_approval_by"},
+		{"fieldname": "custom_approval_on", "fieldtype": "Datetime", "label": "Approval On",
+			"insert_after": "custom_approval_by", "read_only": 1, "no_copy": 1,
+			"depends_on": "custom_approval_on"},
+		{"fieldname": "custom_rejection_reason", "fieldtype": "Small Text", "label": "Rejection Reason",
+			"insert_after": "custom_approval_on", "read_only": 1, "no_copy": 1,
+			"depends_on": "custom_rejection_reason"},
+	],
 	"Purchase Order Item": [
 		{"fieldname": "custom_quick_po_type", "fieldtype": "Data", "label": "Type",
 			"insert_after": "item_name", "hidden": 0, "read_only": 1},
@@ -72,6 +95,7 @@ CUSTOM_FIELDS = {
 
 
 def install():
+	ensure_role()
 	create_custom_fields(CUSTOM_FIELDS, update=True)
 	for field in ("order_confirmation_no", "order_confirmation_date"):
 		make_property_setter("Purchase Order", field, "allow_on_submit", 1, "Check",
@@ -81,6 +105,7 @@ def install():
 	backfill_approval()
 	disable_old_items()
 	flag_suppliers()
+	remove_notify_user_doctype()
 	frappe.db.commit()
 	print("Quick PO installed.")
 
@@ -128,10 +153,25 @@ def ensure_settings():
 		s.default_expense_account = EXPENSE_ACCOUNT
 	if not s.project_item_group and frappe.db.exists("Item Group", FF_GROUP):
 		s.project_item_group = FF_GROUP
-	if not s.notify_users:
-		s.set("notify_users", [{"user": u} for u in NOTIFY if frappe.db.exists("User", u)])
+	if not frappe.db.exists("Singles", {"doctype": "Quick PO Settings", "field": "send_email"}):
+		s.send_email = 1
 	s.flags.ignore_permissions = True
 	s.save()
+
+
+def ensure_role():
+	"""Approvers of orders and receipts. Administrator passes every role check anyway."""
+	if not frappe.db.exists("Role", APPROVER_ROLE):
+		frappe.get_doc({"doctype": "Role", "role_name": APPROVER_ROLE, "desk_access": 1}).insert(
+			ignore_permissions=True
+		)
+
+
+def remove_notify_user_doctype():
+	"""Approvers are the users with the role: the old notify list is gone."""
+	frappe.db.delete("Singles", {"doctype": "Quick PO Settings", "field": "notify_users"})
+	if frappe.db.exists("DocType", "Quick PO Notify User"):
+		frappe.delete_doc("DocType", "Quick PO Notify User", ignore_permissions=True, force=True)
 
 
 def backfill_approval():

@@ -200,3 +200,10 @@ html[data-theme="dark"] body .qpo .qpo-o-reason { color: #ff8a65; }
 
 .qpo-rcv{width:7em;max-width:100%;}
 a.qpo-chip{text-decoration:none;display:inline-flex;align-items:center;}
+
+/* three tabs (New order, Orders, Receipts) must fit a 390 px phone without widening the page */
+@media (max-width: 720px) {
+	.qpo .qpo-tabs { gap: 2px; }
+	.qpo .qpo-tab { padding: 0 6px; font-size: 14px; white-space: normal; line-height: 1.15; }
+	.qpo .qpo-tab-badge { min-width: 18px; padding: 0 5px; margin-left: 2px; font-size: 11px; line-height: 18px; }
+}

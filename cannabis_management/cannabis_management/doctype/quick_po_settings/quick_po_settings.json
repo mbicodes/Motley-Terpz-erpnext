@@ -3,11 +3,6 @@
  "creation": "2026-12-22 18:00:00.000000",
  "doctype": "DocType",
  "engine": "InnoDB",
- "module": "Cannabis Management",
- "name": "Quick PO Settings",
- "owner": "Administrator",
- "modified": "2026-12-22 22:00:00.000000",
- "modified_by": "Administrator",
  "field_order": [
   "company",
   "default_warehouse",
@@ -29,7 +24,7 @@
   "allow_new_supplier",
   "new_supplier_group",
   "column_break_sup",
-  "notify_users"
+  "send_email"
  ],
  "fields": [
   {
@@ -75,11 +70,11 @@
    "options": "Account"
   },
   {
+   "description": "Empty blocks orders with sales tax",
    "fieldname": "sales_tax_account",
    "fieldtype": "Link",
    "label": "Sales Tax Account",
-   "options": "Account",
-   "description": "Empty blocks orders with sales tax"
+   "options": "Account"
   },
   {
    "fieldname": "column_break_acc",
@@ -91,42 +86,42 @@
    "label": "New items"
   },
   {
+   "description": "Items typed on the page are created in this group.",
    "fieldname": "new_item_group",
    "fieldtype": "Link",
-   "options": "Item Group",
    "label": "New Item Group",
-   "description": "Items typed on the page are created in this group."
+   "options": "Item Group"
   },
   {
+   "default": "Nos",
    "fieldname": "new_item_uom",
    "fieldtype": "Link",
-   "options": "UOM",
    "label": "New Item Unit",
-   "default": "Nos"
+   "options": "UOM"
   },
   {
+   "description": "Cannot be changed on an item once it has transactions.",
    "fieldname": "new_item_maintain_stock",
    "fieldtype": "Check",
-   "label": "New Items Maintain Stock",
-   "description": "Cannot be changed on an item once it has transactions."
+   "label": "New Items Maintain Stock"
   },
   {
    "fieldname": "column_break_items",
    "fieldtype": "Column Break"
   },
   {
+   "description": "Used on a line when the item and its group give no expense account.",
    "fieldname": "default_expense_account",
    "fieldtype": "Link",
-   "options": "Account",
    "label": "Default Expense Account",
-   "description": "Used on a line when the item and its group give no expense account."
+   "options": "Account"
   },
   {
+   "description": "Items under this group need a project.",
    "fieldname": "project_item_group",
    "fieldtype": "Link",
-   "options": "Item Group",
    "label": "Project Item Group",
-   "description": "Items under this group need a project."
+   "options": "Item Group"
   },
   {
    "fieldname": "section_suppliers",
@@ -134,10 +129,10 @@
    "label": "Suppliers and Notifications"
   },
   {
+   "default": "1",
    "fieldname": "allow_new_supplier",
    "fieldtype": "Check",
-   "label": "Allow New Supplier",
-   "default": "1"
+   "label": "Allow New Supplier"
   },
   {
    "fieldname": "new_supplier_group",
@@ -150,41 +145,46 @@
    "fieldtype": "Column Break"
   },
   {
-   "fieldname": "notify_users",
-   "fieldtype": "Table MultiSelect",
-   "label": "Notify Users",
-   "options": "Quick PO Notify User",
-   "description": "Emailed for each new order"
+   "default": "1",
+   "description": "Email approvers and requesters as well as the ERP bell. Approvers are the users with the role Quick PO Approver.",
+   "fieldname": "send_email",
+   "fieldtype": "Check",
+   "label": "Send Email"
   }
  ],
- "istable": 0,
  "issingle": 1,
+ "istable": 0,
  "links": [],
+ "modified": "2026-12-22 23:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cannabis Management",
+ "name": "Quick PO Settings",
+ "owner": "Administrator",
  "permissions": [
   {
-   "role": "System Manager",
-   "read": 1,
-   "write": 1,
    "create": 1,
    "delete": 0,
    "email": 0,
    "print": 0,
-   "share": 0
+   "read": 1,
+   "role": "System Manager",
+   "share": 0,
+   "write": 1
   },
   {
-   "role": "Accounts Manager",
-   "read": 1,
-   "write": 1,
    "create": 1,
    "delete": 0,
    "email": 0,
    "print": 0,
-   "share": 0
+   "read": 1,
+   "role": "Accounts Manager",
+   "share": 0,
+   "write": 1
   }
  ],
+ "row_format": "Dynamic",
  "sort_field": "modified",
  "sort_order": "DESC",
  "states": [],
- "track_changes": 1,
- "row_format": "Dynamic"
+ "track_changes": 1
 }

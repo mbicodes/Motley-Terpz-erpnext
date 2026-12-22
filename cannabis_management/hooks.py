@@ -402,7 +402,9 @@ doc_events = {
     },
     "Purchase Receipt": {
         "before_validate": "cannabis_management.inter_company.drop_foreign_contact",
+        "validate": "cannabis_management.cannabis_management.page.quick_purchase_order.quick_purchase_order.quick_po_receipt_validate",
         "before_submit": [
+            "cannabis_management.cannabis_management.page.quick_purchase_order.quick_purchase_order.quick_po_receipt_before_submit",
             "cannabis_management.overrides.warehouse_account_utils.validate_item_group_mapping",
         ],
     },
