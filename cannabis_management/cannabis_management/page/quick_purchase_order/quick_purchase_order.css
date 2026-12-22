@@ -154,3 +154,10 @@ html[data-theme="dark"] body .qpo { --q-line: rgba(255, 255, 255, .1); --q-field
 	.qpo .qpo-items-foot .qpo-soft-btn { width: 100%; }
 	.qpo .qpo-o-total { min-width: 0; margin-left: auto; }
 }
+
+/* supplier dropdown must float over the next cards: cards never clip, the open one sits on top */
+.qpo .qpo-card { overflow: visible !important; position: relative; }
+.qpo .qpo-sup-card.open { z-index: 6; }
+/* item link: a linked item shows like a picked value */
+.qpo .qpo-in-field.linked { border-color: var(--q-accent); font-weight: 600; }
+.qpo .qpo-create { border-style: dashed; border-color: var(--q-accent); color: var(--q-accent); font-weight: 700; background: var(--q-soft); }

@@ -60,7 +60,7 @@ class QuickPO {
 	// ── state ──────────────────────────────────────────────────────────────
 	blank_line(o) {
 		const first = (this.ctx.item_types[0] || {}).key || '';
-		return Object.assign({ id: ++this.uid, name: '', type: first, qty: '', price: '', last: 0, item_code: null, uom: '', found: [] }, o || {});
+		return Object.assign({ id: ++this.uid, name: '', type: first, qty: '', price: '', last: 0, item_code: null, uom: '', stock: 0, found: [], searched: '' }, o || {});
 	}
 
 	empty() {
@@ -96,6 +96,7 @@ class QuickPO {
 			const t = this.types[l.type];
 			if (!t || !t.ready) out.push(__('This item type is not set up. Contact finance.'));
 			else if (t.select_from_items && !l.item_code) out.push(__('Select an item from the list for {0}.', [t.label]));
+			else if (!l.item_code && l.name.trim()) out.push(__('Pick or create the item "{0}"', [l.name.trim()]));
 		});
 		if (sup && sup.order_no_required && !s.ref.trim()) out.push(__('Order number'));
 		if (!s.arrive || s.arrive < this.ctx.today) out.push(__('Arrival date'));
@@ -129,7 +130,7 @@ class QuickPO {
 			</div>
 			${body}`);
 		if (s.tab === 'new' && s.step !== 'done') this.refresh();
-		if (s.sup_open) setTimeout(() => this.$in.find('#qpo-sup-search').trigger('focus'), 0);
+		if (s.sup_open) setTimeout(() => { const el = this.$in.find('#qpo-sup-search')[0]; if (el) el.focus({ preventScroll: true }); }, 0);
 	}
 
 	html_form() {
@@ -140,7 +141,7 @@ class QuickPO {
 		return `
 		<div class="qpo-grid">
 			<div class="qpo-main">
-				<section class="qpo-card">
+				<section class="qpo-card qpo-sup-card${s.sup_open ? ' open' : ''}">
 					<h2>${__('Where did you buy it?')}</h2>
 					<div class="qpo-sup">
 						<div class="qpo-lb"><span id="qpo-sup-label">${__('Supplier')}</span>
@@ -194,7 +195,7 @@ class QuickPO {
 		return `
 		<div class="qpo-line" data-line="${l.id}">
 			<div class="qpo-line-row">
-				<label class="qpo-lb qpo-l-name">${__('Item')}<input class="qpo-in-field" data-lf="name" value="${esc(l.name)}" placeholder="${__('e.g. Nitrile gloves, large')}" autocomplete="off" maxlength="500"></label>
+				<label class="qpo-lb qpo-l-name">${__('Item')}<input class="qpo-in-field" data-lf="name" value="${esc(l.name)}" placeholder="${__('Search or create an item')}" autocomplete="off" maxlength="140"></label>
 				<label class="qpo-lb qpo-l-type">${__('Type')}<select class="qpo-in-field" data-lf="type">${types}</select></label>
 				<label class="qpo-lb qpo-l-qty"><span class="qpo-qty-label"></span><input class="qpo-in-field" data-lf="qty" inputmode="decimal" value="${esc(l.qty)}" placeholder="0"></label>
 				<label class="qpo-lb qpo-l-price">${__('Price each ($)')}<input class="qpo-in-field" data-lf="price" inputmode="decimal" value="${esc(l.price)}" placeholder="0.00"></label>
@@ -222,15 +223,20 @@ class QuickPO {
 			const t = this.types[l.type] || {};
 			$l.find('.qpo-qty-label').text(l.uom && l.uom !== 'Nos' ? __('Qty ({0})', [l.uom.toLowerCase()]) : __('Qty'));
 			$l.find('.qpo-l-total').text(usd(cents(num(l.qty) * num(l.price))));
-			const found = (l.found || []).filter(f => !(l.item_code && f.item_code === l.item_code));
-			$l.find('.qpo-found').html(found.map((f, i) => `<button type="button" class="qpo-sugg" data-act="use" data-i="${i}"><b>${esc(f.item_name)}</b>${f.last_rate ? ` <span>${__('last {0}', [rate_text(f.last_rate)])}</span>` : ''}</button>`).join(''));
+			const found = l.item_code ? [] : (l.found || []);
+			const txt = l.name.trim();
+			const can_create = !l.item_code && txt.length >= 2 && l.searched === txt && !t.select_from_items;
+			$l.find('.qpo-found').html(found.map((f, i) => `<button type="button" class="qpo-sugg" data-act="use" data-i="${i}"><b>${esc(f.item_name)}</b>${f.last_rate ? ` <span>${__('last {0}', [rate_text(f.last_rate)])}</span>` : ''}</button>`).join('')
+				+ (can_create ? `<button type="button" class="qpo-sugg qpo-create" data-act="create-item">+ ${__('Create a new item "{0}"', [esc(txt)])}</button>` : ''));
+			$l.find('[data-lf="name"]').toggleClass('linked', !!l.item_code);
 			const p = num(l.price), up = l.last && p ? (p - l.last) / l.last : 0;
 			let hint = '', warn = false;
 			if (!t.ready && t.key) { hint = __('This item type is not set up. Contact finance.'); warn = true; }
 			else if (Math.abs(up) >= 0.05) { hint = __('{0}% {1} the last price, {2}', [Math.round(Math.abs(up) * 100), up > 0 ? __('above') : __('below'), rate_text(l.last)]); warn = true; }
 			else if (t.select_from_items && !l.item_code && l.name.trim()) { hint = __('Select an item from the list for {0}.', [t.label]); warn = true; }
-			else if (l.item_code) hint = __('Stock item. It will be added to inventory when received.');
-			else if (l.name.trim().length > 2 && !found.length && t.select_from_items === 0 && l.type === 'pack') hint = __('Not in the item list. It will be ordered but not counted in stock.');
+			else if (l.item_code && l.stock) hint = __('Stock item {0}. It will be added to inventory when received.', [l.item_code]);
+			else if (l.item_code) hint = __('Item {0}.', [l.item_code]);
+			else if (txt.length >= 2 && l.searched === txt && !found.length) hint = __('Not in the item list. Create it to order it.');
 			$l.find('.qpo-hint').text(hint).toggleClass('warn', warn).toggle(!!hint);
 		});
 		this.refresh_aside();
@@ -379,7 +385,7 @@ class QuickPO {
 		else if (a === 'again') {
 			const g = s.again[+$b.data('i')];
 			s.lines = s.lines.filter(x => x.name || x.qty || x.price).concat(this.blank_line({
-				name: g.text, type: g.type_key, qty: '1', price: String(g.rate || ''), last: g.rate || 0, item_code: g.item_code, uom: g.uom }));
+				name: g.text, type: g.type_key, qty: '1', price: String(g.rate || ''), last: g.rate || 0, item_code: g.item_code, uom: g.uom, stock: g.is_stock_item }));
 			this.edit({}); this.render();
 		} else if (a === 'add-line') { s.lines.push(this.blank_line()); this.edit({}); this.render(); this.$in.find('.qpo-line:last [data-lf="name"]').trigger('focus'); }
 		else if (a === 'remove-line') {
@@ -387,10 +393,9 @@ class QuickPO {
 			if (!s.lines.length) s.lines = [this.blank_line()];
 			this.edit({}); this.render();
 		} else if (a === 'use') {
-			const f = (l.found || []).filter(x => !(l.item_code && x.item_code === l.item_code))[+$b.data('i')];
-			Object.assign(l, { name: f.item_name, item_code: f.item_code, uom: f.stock_uom, type: f.type_key || l.type, last: f.last_rate || 0,
-				price: f.last_rate ? String(f.last_rate) : l.price, qty: l.qty || '1', found: [] });
-			this.edit({}); this.render();
+			this.link_item(l, (l.found || [])[+$b.data('i')]);
+		} else if (a === 'create-item') {
+			this.create_item_dialog(l);
 		} else if (a === 'ask') { if (!this.missing().length) { s.step = 'confirm'; this.refresh_aside(); this.$in.find('.qpo-yes').trigger('focus'); } }
 		else if (a === 'back') { s.step = 'form'; this.refresh_aside(); }
 		else if (a === 'clear') { Object.assign(s, this.empty()); this.render(); }
@@ -438,13 +443,13 @@ class QuickPO {
 		if (l[f] === v && f !== 'type') return;
 		if (f === 'name') {
 			l.name = v;
-			if (l.item_code) { l.item_code = null; l.uom = ''; l.last = 0; }
-			else l.last = 0;
+			if (l.item_code) { l.item_code = null; l.uom = ''; l.stock = 0; }
+			l.last = 0;
 			this.search(l);
 		} else if (f === 'type') {
 			if (l.type === v) return;
 			l.type = v;
-			if (l.item_code && (this.types[v] || {}).select_from_items) { l.item_code = null; l.uom = ''; }
+			if (l.item_code && (this.types[v] || {}).select_from_items) { l.item_code = null; l.uom = ''; l.stock = 0; }
 			this.search(l);
 		} else l[f] = v;
 		this.edit({});
@@ -454,14 +459,12 @@ class QuickPO {
 	search(l) {
 		clearTimeout(l.timer);
 		const txt = l.name.trim();
-		if (txt.length < 2) { l.found = []; return; }
+		if (txt.length < 2 || l.item_code) { l.found = []; return; }
 		l.timer = setTimeout(() => {
 			frappe.call({ method: M + 'search_items', args: { txt, type_key: l.type } }).then(r => {
 				if (l.name.trim() !== txt || !this.line(l.id)) return;
-				l.found = (r.message || []).filter(f => !same(f.item_name, txt) || !l.item_code);
-				// typed exactly an item name: use that item
-				const exact = l.found.find(f => same(f.item_name, txt));
-				if (exact && !l.item_code && (this.types[l.type] || {}).select_from_items) Object.assign(l, { item_code: exact.item_code, uom: exact.stock_uom, last: exact.last_rate || 0 });
+				l.found = r.message || [];
+				l.searched = txt;
 				this.refresh();
 			});
 		}, 250);
@@ -490,6 +493,46 @@ class QuickPO {
 			})
 			.catch(() => frappe.msgprint(__('Upload an image or PDF up to 10 MB.')))
 			.finally(() => { s.uploading = false; if (s.tab === 'new' && s.step !== 'done') this.render(); });
+	}
+
+	link_item(l, f) {
+		if (!l || !f) return;
+		Object.assign(l, { name: f.item_name, item_code: f.item_code, uom: f.stock_uom, stock: f.is_stock_item, type: f.type_key || l.type,
+			last: f.last_rate || 0, price: f.last_rate ? String(f.last_rate) : l.price, qty: l.qty || '1', found: [], searched: '' });
+		this.edit({});
+		this.render();
+		const $next = this.$in.find(`.qpo-line[data-line="${l.id}"] [data-lf="${l.price ? 'qty' : 'price'}"]`);
+		if ($next.length) $next[0].focus({ preventScroll: true });
+	}
+
+	create_item_dialog(l) {
+		const c = this.ctx, def = (c.new_item_defaults || {})[l.type] || {};
+		const d = new frappe.ui.Dialog({
+			title: __('Create a new item'),
+			fields: [
+				{ fieldname: 'item_name', fieldtype: 'Data', label: __('Item name'), reqd: 1, default: l.name.trim(), length: 140 },
+				{ fieldname: 'item_group', fieldtype: 'Autocomplete', label: __('Item group'), reqd: 1, options: c.item_groups, default: def.item_group || '' },
+				{ fieldname: 'stock_uom', fieldtype: 'Autocomplete', label: __('Unit'), reqd: 1, options: c.uoms, default: 'Nos' },
+				{ fieldname: 'is_stock_item', fieldtype: 'Check', label: __('Keep stock of this item'), default: def.is_stock_item ? 1 : 0,
+					description: __('Leave off for supplies, services and equipment that are not counted in inventory.') },
+				{ fieldname: 'description', fieldtype: 'Small Text', label: __('Description (optional)') },
+			],
+			primary_action_label: __('Create item'),
+			primary_action: v => {
+				if (!c.item_groups.includes(v.item_group)) { frappe.msgprint(__('Choose an item group from the list.')); return; }
+				if (!c.uoms.includes(v.stock_uom)) { frappe.msgprint(__('Choose a unit from the list.')); return; }
+				d.get_primary_btn().prop('disabled', true);
+				frappe.call({ method: M + 'create_item', type: 'POST', args: { payload: JSON.stringify(Object.assign({}, v, { type_key: l.type })) } })
+					.then(r => {
+						d.hide();
+						const it = r.message;
+						frappe.show_alert({ message: it.created ? __('Item {0} created', [it.item_code]) : __('{0} already exists. Using it.', [it.item_name]), indicator: 'green' });
+						if (this.line(l.id)) this.link_item(l, it);
+					})
+					.always(() => d.get_primary_btn().prop('disabled', false));
+			},
+		});
+		d.show();
 	}
 
 	submit() {
@@ -534,7 +577,7 @@ class QuickPO {
 			Object.assign(this.s, fresh, {
 				supplier: d.supplier || '',
 				lines: d.lines.map(x => this.blank_line({ name: x.text, type: x.type_key, qty: String(x.qty), price: String(x.rate), last: x.rate,
-					item_code: x.item_code, uom: x.item_code ? x.uom : '' })),
+					item_code: x.item_code, uom: x.item_code ? x.uom : '', stock: x.is_stock_item })),
 			});
 			if (!this.s.lines.length) this.s.lines = [this.blank_line()];
 			this.render();

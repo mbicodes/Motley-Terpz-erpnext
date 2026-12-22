@@ -175,7 +175,85 @@ def get_context():
 		"shipping_ready": bool(settings.shipping_account),
 		"sales_tax_ready": bool(settings.sales_tax_account),
 		"order_count": order_count,
+		"item_groups": frappe.get_all("Item Group", filters={"is_group": 0}, pluck="name", order_by="name asc"),
+		"uoms": frappe.get_all("UOM", filters={"enabled": 1}, pluck="name", order_by="name asc"),
+		"new_item_defaults": _new_item_defaults(types),
 	}
+
+
+def _new_item_defaults(types):
+	"""Item group and stock flag the Create item dialog starts with, per item type."""
+	out = {}
+	for t in types.values():
+		group = None
+		leaves = [g for g in t.groups if not frappe.get_cached_value("Item Group", g, "is_group")]
+		if leaves:
+			counts = dict(frappe.db.sql(
+				"select item_group, count(*) from tabItem where item_group in %(g)s group by item_group",
+				{"g": tuple(leaves)},
+			))
+			group = max(leaves, key=lambda g: counts.get(g, 0))
+		elif t.fallback_item:
+			group = frappe.get_cached_value("Item", t.fallback_item, "item_group")
+		stock = 0
+		if group:
+			stock = cint(frappe.db.sql(
+				"select coalesce(sum(is_stock_item) * 2 > count(*), 0) from tabItem where item_group = %s and disabled = 0",
+				group,
+			)[0][0])
+		out[t.key] = {"item_group": group or "", "is_stock_item": stock}
+	return out
+
+
+@frappe.whitelist(methods=["POST"])
+def create_item(payload):
+	"""Create a purchasable item from the page's Create item dialog. Returns it like search_items."""
+	settings = _settings()
+	data = frappe._dict(frappe.parse_json(payload) or {})
+	name = " ".join(cstr(data.item_name).split())
+	if len(name) < 2 or len(name) > 140:
+		frappe.throw(_("Enter an item name of 2 to 140 characters."))
+	group = cstr(data.item_group).strip()
+	if not group or frappe.db.get_value("Item Group", group, "is_group") != 0:
+		frappe.throw(_("Choose an item group from the list."))
+	uom = cstr(data.stock_uom).strip() or "Nos"
+	if not frappe.db.get_value("UOM", uom, "enabled"):
+		frappe.throw(_("Choose a unit from the list."))
+	types = _types(settings)
+
+	existing = frappe.db.sql(
+		"""select name from `tabItem` where disabled = 0 and lower(item_name) = lower(%s)
+		order by is_purchase_item desc limit 1""",
+		name,
+	)
+	if existing:
+		code = existing[0][0]
+		if not frappe.db.get_value("Item", code, "is_purchase_item"):
+			frappe.throw(_("{0} already exists but cannot be purchased. Contact finance.").format(name))
+	else:
+		doc = frappe.get_doc(
+			{
+				"doctype": "Item",
+				"item_name": name,
+				"item_group": group,
+				"stock_uom": uom,
+				"is_stock_item": 1 if cint(data.is_stock_item) else 0,
+				"include_item_in_manufacturing": 0,
+				"is_purchase_item": 1,
+				"is_sales_item": 0,
+				"description": cstr(data.description).strip()[:1000] or name,
+			}
+		)
+		doc.insert(ignore_permissions=True)
+		code = doc.name
+	item = frappe.db.get_value(
+		"Item", code, ["name as item_code", "item_name", "stock_uom", "is_stock_item", "item_group"], as_dict=True
+	)
+	owner = _owner_type(types, item.item_group)
+	item.type_key = owner.key if owner else cstr(data.type_key)
+	item.last_rate = _last_rates(settings.company, [code]).get(code, 0)
+	item.created = not existing
+	return item
 
 
 @frappe.whitelist()
@@ -186,18 +264,25 @@ def search_items(txt=None, type_key=None):
 	if len(txt) < 2:
 		return []
 	t = types.get(cstr(type_key))
-	groups = t.groups if (t and t.select_from_items) else _all_groups(types)
-	if not groups:
-		return []
+	values = {"q": _like(txt), "start": _like(txt)[1:], "exact": txt}
+	cond = ""
+	if t and t.select_from_items:
+		if not t.groups:
+			return []
+		cond += " and item_group in %(groups)s"
+		values["groups"] = tuple(t.groups)
+	fallbacks = [x.fallback_item for x in types.values() if x.fallback_item]
+	if fallbacks:
+		cond += " and name not in %(fallbacks)s"
+		values["fallbacks"] = tuple(fallbacks)
 	rows = frappe.db.sql(
-		"""select name as item_code, item_name, stock_uom, is_stock_item
+		f"""select name as item_code, item_name, stock_uom, is_stock_item
 		from `tabItem`
 		where disabled = 0 and is_purchase_item = 1 and has_variants = 0
-			and item_group in %(groups)s
-			and (name like %(q)s or item_name like %(q)s)
-		order by (item_name like %(start)s) desc, item_name asc
-		limit 3""",
-		{"groups": tuple(groups), "q": _like(txt), "start": _like(txt)[1:]},
+			and (name like %(q)s or item_name like %(q)s) {cond}
+		order by (item_name = %(exact)s) desc, (item_name like %(start)s) desc, item_name asc
+		limit 6""",
+		values,
 		as_dict=True,
 	)
 	rates = _last_rates(settings.company, [r.item_code for r in rows])
@@ -246,15 +331,15 @@ def get_buy_again(supplier=None):
 def _line_for_form(row, types, fallbacks, allowed):
 	"""A Purchase Order Item as a line of the form: free text for fallback items."""
 	type_key = row.custom_quick_po_type if row.custom_quick_po_type in types else None
-	if row.item_code in fallbacks or row.item_group not in allowed:
-		item_code = None
-		type_key = type_key or fallbacks.get(row.item_code) or ("misc" if "misc" in types else None)
-	else:
-		item_code = row.item_code
-		if not type_key:
-			type_key = next((t.key for t in types.values() if row.item_group in t.groups), None)
+	item_code = row.item_code
+	owner = _owner_type(types, row.item_group)
+	if owner and owner.select_from_items:
+		type_key = owner.key
+	if not type_key:
+		type_key = fallbacks.get(row.item_code) or (owner.key if owner else None) or ("misc" if "misc" in types else None)
 	return {
 		"item_code": item_code,
+		"is_stock_item": cint(frappe.get_cached_value("Item", item_code, "is_stock_item")) if item_code else 0,
 		"text": cstr(row.item_name),
 		"type_key": type_key or next(iter(types), None),
 		"rate": flt(row.rate, 3),
@@ -622,13 +707,12 @@ def build_line(line, data, settings, types):
 				"item_group", "has_variants"],
 			as_dict=True,
 		)
-		groups = t.groups if t.select_from_items else _all_groups(types)
 		if (
 			not item
 			or item.disabled
 			or item.has_variants
 			or not item.is_purchase_item
-			or item.item_group not in groups
+			or (t.select_from_items and item.item_group not in t.groups)
 		):
 			frappe.throw(_("Select an item from the list for {0}.").format(t.label))
 		# The item's own type decides the project rule, so a fresh frozen item picked
