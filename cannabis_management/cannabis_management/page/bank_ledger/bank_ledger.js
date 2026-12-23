@@ -15,7 +15,7 @@ const day = s => s ? s.slice(5) + '-' + s.slice(0, 4) : '';
 const uuid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
 	: 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
 const opts = (list, val) => list.map(([v, l]) => `<option value="${esc(v)}"${v === val ? ' selected' : ''}>${esc(l)}</option>`).join('');
-const link = (dt, no) => `<a href="/app/${frappe.router.slug(dt)}/${encodeURIComponent(no)}">${esc(no)}</a>`;
+const link = (dt, no, tab) => `<a${tab ? ' target="_blank" rel="noopener"' : ''} href="/app/${frappe.router.slug(dt)}/${encodeURIComponent(no)}">${esc(no)}</a>`;
 // "250", ">100", "<=50"; a half typed filter such as ">" hides nothing
 function amount_hit(v, q) {
 	const m = q.replace(/[$,\s]/g, '').match(/^(>=|<=|>|<|=)?(-?\d*\.?\d+)$/);
@@ -52,7 +52,7 @@ class BankTracking {
 			this.d = r.message;
 			this.nums = [...new Set(this.d.banks.map(b => b.bank))];
 			this.bank_cos = [...new Set(this.d.banks.map(b => b.company))]
-				.sort((a, b) => (b === this.d.bank_owner) - (a === this.d.bank_owner) || a.localeCompare(b));
+				.sort((a, b) => (b === this.d.main) - (a === this.d.main) || a.localeCompare(b));
 			if (first) this.shell();
 			this.render();
 		}, () => { if (!this.d) this.$r.find('.bkl-in').html(BG + `<p class="bkl-none">${__('Reload the page and try again.')}</p>`); });
@@ -85,22 +85,24 @@ class BankTracking {
 		}
 		return out;
 	}
-	// companies without a bank of their own are settled by the bank owner, so they show under it
-	in_co(c) { const s = this.s; return !s.co || c === s.co || (s.co === this.d.bank_owner && !this.bank_cos.includes(c)); }
 	pending() {
-		return this.d[this.s.view].filter(r => this.in_co(r.company) && this.in_dates(r.due) && this.hit(r.no, 'inv') && this.hit(r.who, 'who')
+		return this.d[this.s.view].filter(r => (!this.s.co || r.company === this.s.co) && this.in_dates(r.due) && this.hit(r.no, 'inv') && this.hit(r.who, 'who')
 			&& this.hit(r.company, 'company') && this.amt_hit(r.amount, 'amt'));
 	}
-	// banks an invoice of this company can use: its own, and the bank owner's through intercompany accounts
-	pay_banks(company) {
-		return this.nums.map(b => ({ b, own: this.has(b, company) }))
-			.filter(x => x.own || (this.d.ic.includes(company) && this.has(x.b, this.d.bank_owner)))
-			.sort((a, b) => b.own - a.own)
-			.map(({ b, own }) => ({ bank: b, own, payer: own ? company : this.d.bank_owner }));
+	// only the company's own banks may pay or receive for it
+	pay_banks(company) { return this.nums.filter(b => this.has(b, company)); }
+	// the message that stops a payment of a company without a bank
+	no_bank(company) { return this.bank_cos.includes(company) ? '' : __('{0} has no bank account. Payment is not allowed.', [company]); }
+	// payments of this party that are not applied to an invoice yet
+	unallocated(type, party) { return this.d.unallocated.filter(u => u.party_type === type && u.party === party); }
+	unalloc_html(type, party) {
+		const list = this.unallocated(type, party);
+		if (!list.length) return '';
+		const by = {};
+		for (const u of list) (by[u.company] = by[u.company] || []).push(u);
+		return `<div class="bkl-un">${Object.entries(by).map(([co, l]) => `<div><b>${__('Unallocated {0}', [usd(cents(l.reduce((t, u) => t + u.amount, 0)))])}</b> · ${esc(co)} · ${l.slice(0, 3).map(u => link(u.dt, u.no, 1)).join(', ')}${l.length > 3 ? ' ' + __('and {0} more', [l.length - 3]) : ''}</div>`).join('')}
+			${type === 'Supplier' ? `<p>${__('This vendor has unallocated payments. Review before paying.')}</p>` : ''}</div>`;
 	}
-	// businesses a direct payment can be booked for, and the banks for it
-	party_cos() { return this.bank_cos.concat(this.d.ic.filter(c => !this.bank_cos.includes(c))); }
-	party_banks(company) { const l = this.pay_banks(company), own = l.filter(x => x.own); return own.length ? own : l; }
 	// open invoices of the chosen party, the one due first on top
 	owed(company) {
 		const s = this.s;
@@ -108,7 +110,7 @@ class BankTracking {
 			.sort((a, b) => a.due.localeCompare(b.due) || a.no.localeCompare(b.no));
 	}
 	parties() { return this.d[this.s.dlg === 'vout' ? 'vendors' : 'customers']; }
-	move_banks(company) { return this.nums.filter(b => this.has(b, company)); }
+	move_banks(company) { return this.pay_banks(company); }
 
 	// ── markup ─────────────────────────────────────────────────────────────
 	shell() {
@@ -131,7 +133,7 @@ class BankTracking {
 		<div class="bkl-tbl"><div class="bkl-scroll"><table><thead data-p="head"></thead><tbody data-p="body"></tbody></table></div></div>
 		<div data-p="foot"></div></div><div data-p="dlg"></div><div data-p="toast"></div>`);
 		if (!this.d.can_transfer) this.$r.find('[data-a="move"]').prop('disabled', true).attr('title', __('You do not have permission to post transfers.'));
-		if (!this.d.can_pay && !this.d.can_transfer) this.$r.find('[data-a="direct"]').prop('disabled', true).attr('title', __('You do not have permission to post payments.'));
+		if (!this.d.can_pay) this.$r.find('[data-a="direct"]').prop('disabled', true).attr('title', __('You do not have permission to post payments.'));
 	}
 	$p(k) { return this.$r.find(`[data-p="${k}"]`); }
 	pills(list, cur, act) {
@@ -214,7 +216,7 @@ class BankTracking {
 		} else if (direct) form = this.party_form(L);
 		else {
 			form = `<div class="bkl-inv"><b>${esc(r.who)}</b><div>${esc(r.no)} · ${esc(r.company)} · ${usd(r.amount)} ${__('pending')}</div></div>
-				<div class="bkl-form">${L(s.view === 'pay' ? __('Pay From') : __('Receive Into'), `<select data-k="payBank">${this.bank_opts(this.pay_banks(r.company).map(x => [x.bank, x.payer]), s.payBank)}</select>`)}
+				${this.unalloc_html(s.view === 'pay' ? 'Supplier' : 'Customer', r.party)}<div class="bkl-form">${L(s.view === 'pay' ? __('Pay From') : __('Receive Into'), `<select data-k="payBank">${this.bank_opts(this.pay_banks(r.company).map(b => [b, r.company]), s.payBank)}</select>`)}
 				${L(__('Amount'), `<input data-k="amt" inputmode="decimal" autocomplete="off" value="${esc(s.amt)}">`)}</div>`;
 		}
 		this.$p('dlg').html(`<div class="bkl-dlg"><button class="bkl-shade" data-a="close" tabindex="-1" aria-label="${__('Close')}"></button>
@@ -231,10 +233,11 @@ class BankTracking {
 		const mine = this.owed(s.book), due = cents(mine.reduce((t, x) => t + x.amount, 0));
 		const info = !mine.length ? __('No pending invoices in {0}', [s.book]) : mine.length === 1 ? __('{0} pending in 1 invoice', [usd(due)]) : __('{0} pending in {1} invoices', [usd(due), mine.length]);
 		return `<div class="bkl-inv who"><div><b>${esc(this.who(s.party))}</b><div>${esc(info)}</div></div><button class="bkl-b" data-a="change">${__('Change')}</button></div>
+			${this.unalloc_html(out ? 'Supplier' : 'Customer', s.party)}
 			<div class="bkl-form">${L(out ? __('Money Out') : __('Money In'), `<input data-k="amt" inputmode="decimal" placeholder="0.00" autocomplete="off" value="${esc(s.amt)}">`)}
-			${L(out ? __('Pay From') : __('Receive Into'), `<select data-k="payBank">${this.bank_opts(this.party_banks(s.book).map(x => [x.bank, x.payer]), s.payBank)}</select>`)}
+			${L(out ? __('Pay From') : __('Receive Into'), `<select data-k="payBank">${this.bank_opts(this.pay_banks(s.book).map(b => [b, s.book]), s.payBank)}</select>`)}
 			${L(__('Transaction Date'), `<input type="date" data-k="date" value="${esc(s.date)}">`)}
-			${L(__('Business'), `<select data-k="book">${opts(this.party_cos().map(c => [c, c]), s.book)}</select>`)}
+			${L(__('Business'), `<select data-k="book">${opts(this.d.companies.map(c => [c.name, c.name]), s.book)}</select>`)}
 			${L(__('Transaction Notes'), `<input data-k="note" maxlength="500" autocomplete="off" value="${esc(s.note)}">`, 1)}</div>
 			${mine.length ? `<label class="bkl-chk"><input type="checkbox" data-c="auto"${s.auto ? ' checked' : ''}>${__('Apply to oldest pending invoices')}</label>` : ''}`;
 	}
@@ -274,19 +277,17 @@ class BankTracking {
 			stop = stop || !s.date;
 		} else if (direct && !s.party) { hint = inward ? __('Select a customer to continue.') : __('Select a vendor to continue.'); stop = true; }
 		else {
-			const use = (direct ? this.party_banks(co) : this.pay_banks(co)).find(x => x.bank === s.payBank);
-			const sp = direct && amt > 0 ? this.split(amt) : null, rule = direct ? (this.d.no_advance[co] || {})[inward ? 'Customer' : 'Supplier'] : '';
-			if (!use) { hint = __('{0} has no bank that can be used here.', [co]); stop = bad = true; }
-			else if (!(use.own ? this.d.can_pay : this.d.can_transfer)) { hint = __('You do not have permission to post this.'); stop = bad = true; }
+			const sp = direct && amt > 0 ? this.split(amt) : null, none = this.no_bank(co);
+			if (none) { hint = none; stop = bad = true; }
+			else if (!this.pay_banks(co).includes(s.payBank)) { hint = __('Choose a bank.'); stop = bad = true; }
+			else if (!this.d.can_pay) { hint = __('You do not have permission to post this.'); stop = bad = true; }
 			else if (direct && !(amt > 0)) hint = __('Enter the amount.');
-			else if (sp && sp.left > 0 && rule === 'any') { hint = __('{0} would stay as an advance, and advances for {1} cannot be posted here yet.', [usd(sp.left), co]); stop = bad = true; }
-			else if (sp && !sp.n && rule) { hint = __('{0} has no advance account for this. Set it in the Company record, or apply the payment to an invoice.', [co]); stop = bad = true; }
+			else if (sp && !sp.n && (this.d.no_advance[co] || []).includes(inward ? 'Customer' : 'Supplier')) { hint = __('{0} has no advance account for this. Set it in the Company record, or apply the payment to an invoice.', [co]); stop = bad = true; }
 			else if (r && amt > r.amount) { hint = __('Only {0} is pending on this invoice.', [usd(r.amount)]); stop = bad = true; }
 			else {
-				const after = cents(this.bal(use.bank, use.payer) + (inward ? amt : -amt));
-				hint = (sp ? this.spread(sp.n, sp.left) + ' ' : '') + __('Bank {0} after this: {1}.', [use.bank, usd(after)]);
+				const after = cents(this.bal(s.payBank, co) + (inward ? amt : -amt));
+				hint = (sp ? this.spread(sp.n, sp.left) + ' ' : '') + __('Bank {0} after this: {1}.', [s.payBank, usd(after)]);
 				if (!inward && after < 0) { hint = __('Bank will be overdrawn.') + ' ' + hint; bad = true; }
-				if (!use.own) hint += ' ' + __('{0} settles this for {1}, with an intercompany entry.', [use.payer, co]);
 			}
 			if (direct && !s.date) stop = true;
 		}
@@ -322,7 +323,7 @@ class BankTracking {
 			s[k] = v;
 			if (['co', 'd1', 'd2'].includes(k)) { s.limit = ROWS; this.r_rows(); }
 			else if (k === 'ps') this.r_found();
-			else if (k === 'book') { this.direct() ? this.fit_pay_bank() : this.fit_banks(); this.r_dlg(); this.$r.find('[data-k="book"]').trigger('focus'); }
+			else if (k === 'book') { this.direct() ? this.fit_pay_bank(v) : this.fit_banks(); this.r_dlg(); this.$r.find('[data-k="book"]').trigger('focus'); }
 			else this.r_hint();
 		});
 		this.$r.on('change', '[data-c]', e => { s[e.currentTarget.dataset.c] = e.currentTarget.checked; this.r_hint(); });
@@ -364,9 +365,9 @@ class BankTracking {
 		this.fit_banks();
 		this.show_dlg('amt');
 	}
-	fit_pay_bank() {
-		const banks = this.party_banks(this.s.book);
-		if (!banks.some(x => x.bank === this.s.payBank)) this.s.payBank = (banks[0] || {}).bank || '';
+	fit_pay_bank(company) {
+		const banks = this.pay_banks(company);
+		if (!banks.includes(this.s.payBank)) this.s.payBank = banks[0] || '';
 	}
 	on_direct(v) {
 		const s = this.s;
@@ -374,11 +375,11 @@ class BankTracking {
 		this.show_dlg('ps');
 	}
 	on_pick(v) {
-		const s = this.s, cos = this.party_cos();
+		const s = this.s, cos = this.d.companies.map(c => c.name);
 		s.party = v;
 		// the business that is filtered, else the one of the party's latest invoice
-		s.book = [s.co, (this.owed().filter(r => cos.includes(r.company)).pop() || {}).company, this.d.bank_owner, cos[0]].find(c => cos.includes(c));
-		this.fit_pay_bank();
+		s.book = [s.co, (this.owed().pop() || {}).company, this.d.main, cos[0]].find(c => cos.includes(c));
+		this.fit_pay_bank(s.book);
 		this.r_dlg();
 		this.$r.find('.bkl-box [data-k="amt"]').trigger('focus');
 	}
@@ -388,8 +389,7 @@ class BankTracking {
 		const r = this.row();
 		if (!r) return;
 		this.s.amt = r.amount.toFixed(2);
-		const banks = this.pay_banks(r.company);
-		if (!banks.some(x => x.bank === this.s.payBank && x.own)) this.s.payBank = (banks[0] || {}).bank || '';
+		this.fit_pay_bank(r.company);
 		this.show_dlg('payBank');
 	}
 	on_close() {

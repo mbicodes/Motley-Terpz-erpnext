@@ -82,6 +82,8 @@ html[data-theme="dark"] .bkl input[type="date"] { color-scheme: dark; }
 .bkl .bkl-found p { margin: 0; padding: 14px; color: var(--k-mut); }
 .bkl .bkl-chk { margin: 0; display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 15px; font-weight: 400; cursor: pointer; }
 .bkl .bkl-chk input[type="checkbox"] { width: 20px !important; min-width: 20px; height: 20px !important; margin: 0 !important; accent-color: #5a1ab0; flex: none; }
+.bkl .bkl-un { border: 1px solid var(--k-warn); border-radius: 12px; padding: 10px 14px; font-size: 13px; line-height: 1.6; color: var(--k-ink); overflow-wrap: anywhere; }
+.bkl .bkl-un a { color: var(--k-acc); font-weight: 600; } .bkl .bkl-un p { margin: 4px 0 0; font-weight: 600; font-size: 14px; color: var(--k-warn); }
 .bkl .bkl-hint { line-height: 1.55; color: var(--k-mut); font-variant-numeric: tabular-nums; white-space: pre-wrap; } .bkl .bkl-hint.neg { color: var(--k-neg); }
 .bkl .bkl-df { display: flex; gap: 10px; justify-content: flex-end; }
 .bkl .bkl-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1041; background: #1d1d1f; color: #fff; border-radius: 14px; padding: 8px 8px 8px 20px; display: flex; gap: 14px; align-items: center; max-width: calc(100vw - 32px); }

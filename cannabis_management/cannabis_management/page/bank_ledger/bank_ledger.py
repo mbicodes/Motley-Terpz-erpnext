@@ -5,8 +5,7 @@ Balances and rows come straight from the GL. Writing always goes through standar
 - invoice paid / received in a bank of its own company: Payment Entry against the invoice
 - payment to a vendor / from a customer without choosing an invoice: Payment Entry, applied to the
   invoices due first when asked, the rest stays unallocated
-- payment of a company without that bank (e.g. MTM): the bank is TSBC Ranch's, so two Journal
-  Entries are posted, one per company, through the IC accounts (same as finance books them by hand)
+- a company without a bank account cannot pay or receive here
 The user's own Journal Entry / Payment Entry permissions apply; nothing ignores permissions.
 """
 
@@ -18,24 +17,8 @@ from frappe.utils import cint, cstr, flt, getdate, nowdate
 
 ROLES = {"Accounts Manager", "Accounts User", "System Manager"}
 BANK_ORDER = ["7008", "1115", "0521", "6502"]
-BANK_OWNER = "TSBC Ranch"  # pays / receives for companies that do not have the bank
+MAIN_COMPANY = "TSBC Ranch"  # listed first
 UNDO_SECONDS = 15 * 60
-
-# the bank owner's and the invoice company's intercompany accounts, per invoice company
-IC = {
-	"Master Touch Manufacturing": {
-		"owner_receivable": "IC Receivable MTM - TSBC",
-		"owner_payable": "IC Payable - MTM - TSBC",
-		"receivable": "IC Receivable - TSBC - MTM",
-		"payable": "IC Payable - TSBC - MTM",
-	},
-	"Motley Terpz": {
-		"owner_receivable": "IC Receivable Motley - TSBC",
-		"owner_payable": "IC Payable MT - TSBC",
-		"receivable": "IC Receivable - TSBC - MT",
-		"payable": "Inter-Company Payable TSBC - MT",
-	},
-}
 
 
 # ── access ────────────────────────────────────────────────────────────────
@@ -91,15 +74,15 @@ def get_data():
 	return {
 		"today": cstr(today),
 		"companies": [c for c in companies if allowed is None or c.name in allowed],
-		"bank_owner": BANK_OWNER,
-		"ic": [c for c in IC if allowed is None or {c, BANK_OWNER} <= allowed],
+		"main": MAIN_COMPANY,
 		"banks": _balances(banks),
 		"rows": _rows(banks),
 		"pay": _invoices("Purchase Invoice", allowed),
 		"get": _invoices("Sales Invoice", allowed),
 		"vendors": _parties("Supplier"),
 		"customers": _parties("Customer"),
-		"no_advance": {c.name: _no_advance(c.name) for c in companies},
+		"no_advance": {b.company: _no_advance(b.company) for b in banks},
+		"unallocated": _unallocated(allowed),
 		"can_transfer": bool(frappe.has_permission("Journal Entry", "submit")),
 		"can_pay": bool(frappe.has_permission("Payment Entry", "submit")),
 	}
@@ -215,15 +198,31 @@ def _parties(doctype):
 
 
 def _no_advance(company):
-	"""Where money without an invoice cannot be booked: 'any' = no part of a payment may stay as an advance,
-	'whole' = at least one invoice must be settled with it."""
-	if not any(b.company == company for b in _banks()):
-		return {"Supplier": "any", "Customer": "any"}  # which account it belongs in is not decided yet
+	"""Party types whose payment ERPNext refuses in this company unless it settles an invoice:
+	advances go to their own account there, and that account is not set in the Company record."""
 	c = frappe.get_cached_doc("Company", company)
 	if not c.book_advance_payments_in_separate_party_account:
-		return {}
+		return []
 	accounts = {"Supplier": c.default_advance_paid_account, "Customer": c.default_advance_received_account}
-	return {party_type: "whole" for party_type, account in accounts.items() if not account}
+	return [party_type for party_type, account in accounts.items() if not account]
+
+
+def _unallocated(allowed):
+	"""Payments (Payment Entry or Journal Entry) of outside parties not applied to any invoice yet, oldest first."""
+	cond = "and l.company in %(companies)s" if allowed is not None else ""
+	return frappe.db.sql(
+		f"""select l.party_type, l.party, l.company, l.against_voucher_type dt, l.against_voucher_no no,
+			round(-sum(l.amount), 2) amount
+		from `tabPayment Ledger Entry` l
+		left join `tabSupplier` s on l.party_type = 'Supplier' and s.name = l.party
+		left join `tabCustomer` c on l.party_type = 'Customer' and c.name = l.party
+		where l.delinked = 0 and l.against_voucher_type in ('Payment Entry', 'Journal Entry')
+			and ifnull(coalesce(s.is_internal_supplier, c.is_internal_customer), 1) = 0 {cond}
+		group by l.party_type, l.party, l.company, l.against_voucher_type, l.against_voucher_no
+		having amount > 0.004 order by min(l.posting_date), no""",
+		{"companies": tuple(allowed or [""])},
+		as_dict=True,
+	)
 
 
 # ── writing ───────────────────────────────────────────────────────────────
@@ -234,6 +233,16 @@ def _amount(value):
 	if amount <= 0:
 		frappe.throw(_("Enter an amount greater than zero."))
 	return amount
+
+
+def _bank_account(bank, company):
+	"""The company's own account of this bank. Nobody else's bank may pay or receive for it."""
+	own = _account(bank, company)
+	if own:
+		return own
+	if not any(b.company == company for b in _banks()):
+		frappe.throw(_("{0} has no bank account. Payment is not allowed.").format(company))
+	frappe.throw(_("{0} cannot use bank {1}. Choose another bank.").format(company, bank))
 
 
 def _once(request_id):
@@ -302,22 +311,16 @@ def pay_invoice(doctype, name, bank, amount, request_id):
 	amount = _amount(amount)
 	inv = frappe.get_doc(doctype, name, for_update=True)
 	_check_company(inv.company)
+	account = _bank_account(bank, inv.company)
 	if inv.docstatus != 1:
 		frappe.throw(_("{0} is not submitted.").format(name))
 	if amount > flt(inv.outstanding_amount, 2):
 		frappe.throw(_("Amount is more than the pending {0}. Refresh the page.").format(
 			frappe.utils.fmt_money(inv.outstanding_amount, currency="USD")))
 	_once(request_id)
-	account = _account(bank, inv.company)
-	if account:
-		docs = [_payment_entry(inv, account, amount)]
-	else:
-		party_type = "Supplier" if doctype == "Purchase Invoice" else "Customer"
-		row = _invoice_row(inv, party_type)
-		docs = _intercompany(party_type, row.party, row.who, inv.company, bank, nowdate(), [(row, amount)])
-	for d in docs:
-		d.submit()
-	return _remember(docs)
+	pe = _payment_entry(inv, account, amount)
+	pe.submit()
+	return _remember([pe])
 
 
 def _payment_entry(inv, account, amount):
@@ -341,59 +344,6 @@ def _payment_entry(inv, account, amount):
 	return pe
 
 
-def _internal(doctype, company):
-	field = "is_internal_" + doctype.lower()
-	party = frappe.db.get_value(doctype, {field: 1, "represents_company": company, "disabled": 0})
-	if not party:
-		frappe.throw(_("No internal {0} is set up for {1}.").format(_(doctype), company))
-	return party
-
-
-def _invoice_row(inv, party_type):
-	field = party_type.lower()
-	return frappe._dict(
-		dt=inv.doctype, no=inv.name, party=inv.get(field), who=inv.get(f"{field}_name") or inv.get(field),
-		account=inv.credit_to if party_type == "Supplier" else inv.debit_to,
-	)
-
-
-def _intercompany(party_type, party, who, company, bank, date, used, note=""):
-	"""used: [(invoice row, amount)]; one line per invoice in the company's own books."""
-	account, ic = _account(bank, BANK_OWNER), IC.get(company)
-	if not account or not ic:
-		frappe.throw(_("{0} cannot use bank {1}. Choose another bank.").format(company, bank))
-	_check_company(BANK_OWNER)
-	dr, cr = "debit_in_account_currency", "credit_in_account_currency"
-	amount = flt(sum(a for _r, a in used), 2)
-	names = ", ".join(r.no for r, _a in used[:3]) + (_(" and {0} more").format(len(used) - 3) if len(used) > 3 else "")
-	lines = lambda side: [  # noqa: E731
-		{"account": r.account, "party_type": party_type, "party": party, side: a,
-			"reference_type": r.dt, "reference_name": r.no} for r, a in used
-	]
-	if party_type == "Supplier":
-		remark = _("{0} paid from bank {1} for {2} ({3})").format(who, bank, company, names)
-		owner = [
-			{"account": ic["owner_receivable"], "party_type": "Customer", "party": _internal("Customer", company), dr: amount},
-			{"account": account, cr: amount},
-		]
-		other = [
-			*lines(dr),
-			{"account": ic["payable"], "party_type": "Supplier", "party": _internal("Supplier", BANK_OWNER), cr: amount},
-		]
-	else:
-		remark = _("{0} received in bank {1} for {2} ({3})").format(who, bank, company, names)
-		owner = [
-			{"account": account, dr: amount},
-			{"account": ic["owner_payable"], "party_type": "Supplier", "party": _internal("Supplier", company), cr: amount},
-		]
-		other = [
-			{"account": ic["receivable"], "party_type": "Customer", "party": _internal("Customer", BANK_OWNER), dr: amount},
-			*lines(cr),
-		]
-	remark = " · ".join(x for x in (remark, note) if x)
-	return [_journal(BANK_OWNER, date, owner, remark), _journal(company, date, other, remark)]
-
-
 @frappe.whitelist(methods=["POST"])
 def pay_party(party_type, party, company, bank, amount, request_id, date=None, note=None, apply_oldest=0):
 	"""Pay a vendor or receive from a customer without choosing an invoice."""
@@ -401,13 +351,13 @@ def pay_party(party_type, party, company, bank, amount, request_id, date=None, n
 	if party_type not in ("Supplier", "Customer"):
 		frappe.throw(_("Choose a vendor or a customer."))
 	_check_company(company)
+	account = _bank_account(bank, company)
 	amount, date, note = _amount(amount), getdate(date or nowdate()), cstr(note).strip()[:500]
 	field = party_type.lower()
-	who = frappe.db.get_value(party_type, party, [f"{field}_name", "disabled", f"is_internal_{field}"])
-	if not who or who[1] or who[2]:
+	found = frappe.db.get_value(party_type, party, ["disabled", f"is_internal_{field}"])
+	if not found or any(found):
 		frappe.throw(_("{0} cannot be used here. Refresh the page.").format(party))
 	frappe.has_permission(party_type, "read", party, throw=True)
-	who = who[0] or party
 
 	used, left = [], amount
 	for row in _oldest(party_type, party, company) if cint(apply_oldest) else []:
@@ -415,22 +365,13 @@ def pay_party(party_type, party, company, bank, amount, request_id, date=None, n
 			break
 		used.append((row, min(left, row.amount)))
 		left = flt(left - used[-1][1], 2)
-	rule = _no_advance(company).get(party_type)
-	if left and rule == "any":
-		frappe.throw(_("{0} would stay as an advance, and advances for {1} cannot be posted here yet.").format(
-			frappe.utils.fmt_money(left, currency="USD"), company))
-	if not used and rule:
+	if not used and party_type in _no_advance(company):
 		frappe.throw(_("{0} has no advance account for this. Set it in the Company record, or apply the payment to an invoice.").format(company))
 
 	_once(request_id)
-	account = _account(bank, company)
-	if account:
-		docs = [_party_entry(party_type, party, company, account, amount, date, note, used)]
-	else:
-		docs = _intercompany(party_type, party, who, company, bank, date, used, note)
-	for d in docs:
-		d.submit()
-	return {**_remember(docs), "applied": len(used), "advance": left}
+	pe = _party_entry(party_type, party, company, account, amount, date, note, used)
+	pe.submit()
+	return {**_remember([pe]), "applied": len(used), "advance": left}
 
 
 def _oldest(party_type, party, company):
