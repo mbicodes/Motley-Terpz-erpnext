@@ -1,4 +1,4 @@
-"""Bank Ledger: every bank, transfers between banks and pending payments on one desk page.
+"""Bank Tracking (route bank-ledger): every bank, transfers between banks and pending payments on one desk page.
 
 Balances and rows come straight from the GL. Writing always goes through standard documents:
 - transfer between two banks of one company: Journal Entry
@@ -85,16 +85,14 @@ def get_data():
 	banks = _banks()
 	allowed = _companies()
 	today = getdate(nowdate())
-	since = min(getdate(f"{today.year}-01-01"), frappe.utils.add_days(today, -30))
 	companies = frappe.get_all("Company", fields=["name", "abbr"], order_by="name")
 	return {
 		"today": cstr(today),
-		"since": cstr(since),
 		"companies": [c for c in companies if allowed is None or c.name in allowed],
 		"bank_owner": BANK_OWNER,
 		"ic": [c for c in IC if allowed is None or {c, BANK_OWNER} <= allowed],
 		"banks": _balances(banks),
-		"rows": _rows(banks, since),
+		"rows": _rows(banks),
 		"pay": _invoices("Purchase Invoice", allowed),
 		"get": _invoices("Sales Invoice", allowed),
 		"draft": _drafts(banks, allowed),
@@ -122,35 +120,40 @@ def _balances(banks):
 	]
 
 
-def _rows(banks, since):
+def _rows(banks):
+	"""Every bank entry there is, newest first; user is who made the voucher."""
 	if not banks:
 		return []
 	by_account = {b.account: b for b in banks}
 	accounts = tuple(by_account)
 	gl = frappe.db.sql(
 		"""select gl.posting_date, gl.account, gl.debit, gl.credit, gl.voucher_type, gl.voucher_no, gl.against,
-			je.user_remark, pe.payment_type, pe.party_name, pe.party
+			je.user_remark, pe.party_type, pe.party_name, pe.party, coalesce(je.owner, pe.owner, gl.owner) owner
 		from `tabGL Entry` gl
 		left join `tabJournal Entry` je on gl.voucher_type = 'Journal Entry' and je.name = gl.voucher_no
 		left join `tabPayment Entry` pe on gl.voucher_type = 'Payment Entry' and pe.name = gl.voucher_no
-		where gl.is_cancelled = 0 and gl.posting_date >= %(since)s and gl.account in %(accounts)s
+		where gl.is_cancelled = 0 and gl.account in %(accounts)s
 		order by gl.posting_date desc, gl.creation desc, gl.name desc""",
-		{"since": since, "accounts": accounts},
+		{"accounts": accounts},
 		as_dict=True,
 	)
 	suffixes = tuple(f" - {a}" for a in frappe.get_all("Company", pluck="abbr"))
+	users = _user_names({r.owner for r in gl})
 	out = []
 	for r in gl:
 		b = by_account[r.account]
 		against = [x.strip() for x in cstr(r.against).split(",") if x.strip()]
 		other = next((by_account[x] for x in against if x in by_account and x != r.account), None)
 		if other and len(against) == 1:
-			kind, detail = "Transfer", _("Bank {0}").format(other.bank)
+			kind, detail = "Bank Transfer", _("Bank {0}").format(other.bank)
 		elif r.voucher_type == "Payment Entry":
-			kind = "Received" if flt(r.debit) else "Paid"
+			kind = {
+				("Customer", True): "Customer Receipt", ("Customer", False): "Customer Refund",
+				("Supplier", False): "Supplier Payment", ("Supplier", True): "Supplier Refund",
+			}.get((r.party_type, bool(flt(r.debit))), "Payment Entry")
 			detail = r.party_name or r.party or ", ".join(against)
 		else:
-			kind = "Journal"
+			kind = "Journal Entry" if r.voucher_type == "Journal Entry" else r.voucher_type
 			detail = ", ".join(_strip(x, suffixes) for x in against[:2])
 			if len(against) > 2:
 				detail += _(" and {0} more").format(len(against) - 2)
@@ -158,8 +161,18 @@ def _rows(banks, since):
 			"date": cstr(r.posting_date), "bank": b.bank, "company": b.company,
 			"in": flt(r.debit, 2), "out": flt(r.credit, 2),
 			"dt": r.voucher_type, "no": r.voucher_no, "type": kind,
-			"detail": detail, "note": cstr(r.user_remark).strip()[:140],
+			"detail": detail, "note": cstr(r.user_remark).strip()[:500], "user": users[r.owner],
 		})
+	return out
+
+
+def _user_names(ids):
+	"""{user id: name to show}. Administrator is shared, so it is not shown as one person's name."""
+	full = dict(frappe.get_all("User", filters={"name": ["in", list(ids)]}, fields=["name", "full_name"], as_list=True)) if ids else {}
+	out = {}
+	for user in ids:
+		name = user if user == "Administrator" else cstr(full.get(user)).strip() or cstr(user).split("@")[0]
+		out[user] = name.title() if name.islower() else name
 	return out
 
 
