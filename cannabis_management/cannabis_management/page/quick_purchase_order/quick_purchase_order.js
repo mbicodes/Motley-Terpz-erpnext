@@ -31,10 +31,7 @@ const SVG = {
 };
 
 const CARDS = [['All', __('All orders')], ['Pending', __('Pending approval')], ['Approved', __('Approved')], ['Rejected', __('Rejected')]];
-const RCARDS = [['All', __('All receipts')], ['Pending', __('Pending approval')], ['Approved', __('Approved')], ['Rejected', __('Rejected')]];
-const WAITING = 'Receipt waiting for approval';
-const TONE = { 'Pending': 'wait', 'Rejected': 'bad', 'Received': 'good', 'Partly received': 'info', 'On the way': 'info', 'Cancelled': 'bad', 'Closed': 'muted',
-	'Approved': 'good', 'Submitted': 'good', 'Draft': 'muted', [WAITING]: 'wait' };
+const RCARDS = [['All', __('All receipts')]].concat(CARDS.slice(1));
 const status_text = st => st === 'Pending' ? __('Pending approval') : __(st);
 const ERP_TEXT = __('An approver receives this order in ERPNext.');
 // ?order=PUR-ORD-… or ?receipt=MAT-PRE-… (links in the emails and the bell) open that record
@@ -65,7 +62,7 @@ class QuickPO {
 	constructor(wrapper) {
 		this.$main = $(wrapper).find('.layout-main-section');
 		this.uid = 0;
-		this.s = { tab: 'new', step: 'form', q: '', filter: 'All', orders: [], cards: null, has_more: false, loading: false,
+		this.s = { tab: 'new', step: 'form', act: null, open: '', det: {}, q: '', filter: 'All', orders: [], cards: null, has_more: false, loading: false,
 			rq: '', rfilter: 'All', receipts: [], rcards: null, rhas_more: false, rloading: false };
 		this.$main.html('<div class="qpo mg" data-mg-native><div class="mg-bg" aria-hidden="true"><i></i></div><div class="qpo-in"><p class="qpo-muted">' + __('Loading…') + '</p></div></div>');
 		this.$root = this.$main.find('.qpo');
@@ -77,7 +74,7 @@ class QuickPO {
 			this.ctx.suppliers.forEach(x => { this.sup_by_name[x.name] = x; });
 			Object.assign(this.s, this.empty());
 			const c = this.ctx;
-			if (c.can_approve) { this.s.filter = 'Pending'; this.s.rfilter = 'Pending'; }
+			this.reset_lists();
 			if (c.can_approve && c.pending_count) this.s.tab = 'list';
 			else if (c.can_approve && c.pending_receipts) this.s.tab = 'receipts';
 			const t = url_target();
@@ -88,6 +85,12 @@ class QuickPO {
 		}, () => this.$in.html('<p class="qpo-muted">' + __('Reload the page and try again.') + '</p>'));
 	}
 
+	// each visit to a list starts on the default card, with no search and nothing open
+	reset_lists() {
+		const f = this.ctx.can_approve ? 'Pending' : 'All';
+		Object.assign(this.s, { filter: f, rfilter: f, q: '', rq: '', act: null, open: '', det: {} });
+	}
+
 	// ── state ──────────────────────────────────────────────────────────────
 	blank_line(o) {
 		return Object.assign({ id: ++this.uid, name: '', item_code: null, is_new: false, type: '', qty: '', price: '', last: 0,
@@ -95,10 +98,12 @@ class QuickPO {
 	}
 
 	empty() {
+		this.no_seq = (this.no_seq || 0) + 1;
+		clearTimeout(this.no_timer);
 		return {
 			step: 'form', request_id: uuid(), supplier: '', is_new: false, sup_open: false, sup_q: '',
 			item_open: null, item_q: '',
-			lines: [this.blank_line()], again: [], ship: '', tax: '', ref: '', arrive: this.ctx.arriving_by,
+			lines: [this.blank_line()], again: [], ship: '', tax: '', ref: '', dupe: '', arrive: this.ctx.arriving_by,
 			deliver: this.ctx.default_warehouse, project: '', pay: '', file: null, file_label: '', uploading: false,
 			note: '', sending: false, done: null,
 		};
@@ -119,13 +124,14 @@ class QuickPO {
 		const s = this.s, used = this.used(), out = [];
 		if (!s.supplier) out.push(__('Supplier'));
 		if (!used.length) out.push(__('At least one item'));
-		if (used.some(l => !l.item_code && !l.is_new)) out.push(__('Choose an item.'));
+		if (used.some(l => !l.item_code && !l.is_new)) out.push(__('Item name'));
 		if (used.some(l => !num(l.qty))) out.push(__('Quantity'));
 		if (used.some(l => !num(l.price))) out.push(__('Price'));
 		if (used.some(l => decimals(l.price) > 3 || decimals(l.qty) > 3)) out.push(__('Use at most 3 decimals'));
 		if (!s.arrive || s.arrive < this.ctx.today) out.push(__('Arrival date'));
 		if (!s.deliver) out.push(__('Deliver to'));
 		if (this.need_project() && !s.project) out.push(__('Project'));
+		if (s.dupe) out.push(__('A different order number'));
 		if (num(s.tax) && !this.ctx.sales_tax_ready) out.push(__('Sales tax is not set up. Contact finance.'));
 		if (num(s.ship) && !this.ctx.shipping_ready) out.push(__('Shipping is not set up. Contact finance.'));
 		if (s.uploading) out.push(__('Receipt is still uploading'));
@@ -144,15 +150,13 @@ class QuickPO {
 		else if (s.tab === 'new') body = this.html_form();
 		else if (s.tab === 'receipts') body = this.html_receipts();
 		else body = this.html_list();
-		const pend = c.pending_count ? ` <span class="qpo-tab-badge">${c.pending_count}</span>` : '';
-		const rpend = c.can_approve && c.pending_receipts ? ` <span class="qpo-tab-badge">${c.pending_receipts}</span>` : '';
 		this.$in.html(`
 			<div class="qpo-head">
 				<div>
 					<h1>${__('Quick Purchase Order')}</h1>
-					<p>${esc(c.company)}</p>
+					<p>${esc(__('{0}, signed in as {1}.', [c.company, c.user_name]))}</p>
 				</div>
-				<div class="qpo-tabs" role="group">${tab('new', __('New order'))}${tab('list', __('Orders') + pend)}${tab('receipts', __('Receipts') + rpend)}</div>
+				<div class="qpo-tabs" role="group">${tab('new', __('New order'))}${tab('list', this.tab_label('list'))}${tab('receipts', this.tab_label('receipts'))}</div>
 			</div>
 			${body}`);
 		if (s.tab === 'new' && s.step !== 'done') this.refresh();
@@ -160,6 +164,11 @@ class QuickPO {
 		if (s.tab === 'receipts') this.refresh_receipts();
 		if (s.sup_open) setTimeout(() => { const el = this.$in.find('#qpo-sup-search')[0]; if (el) el.focus({ preventScroll: true }); }, 0);
 		if (s.item_open) setTimeout(() => { const el = this.$in.find('#qpo-item-search')[0]; if (el) el.focus({ preventScroll: true }); }, 0);
+	}
+
+	tab_label(key) {
+		const n = key === 'list' ? this.ctx.pending_count : this.ctx.pending_receipts;
+		return (key === 'list' ? __('Orders') : __('Receipts')) + (n ? `<span class="qpo-tab-badge">${n}<span class="sr-only"> ${__('pending')}</span></span>` : '');
 	}
 
 	html_form() {
@@ -171,7 +180,7 @@ class QuickPO {
 		<div class="qpo-grid">
 			<div class="qpo-main">
 				<section class="qpo-card qpo-sup-card${s.sup_open ? ' open' : ''}">
-					<h2>${__('Where will you buy it?')}</h2>
+					<h2>${__('Where are you buying from?')}</h2>
 					<div class="qpo-sup">
 						<div class="qpo-lb"><span id="qpo-sup-label">${__('Supplier')}</span>
 							<button type="button" class="qpo-sup-btn" data-act="sup-toggle" aria-expanded="${s.sup_open}" aria-labelledby="qpo-sup-label qpo-sup-value">
@@ -202,12 +211,13 @@ class QuickPO {
 				<section class="qpo-card">
 					<h2>${__('Order details')}</h2>
 					<div class="qpo-details">
-						<label class="qpo-lb"><span class="qpo-ref-label"></span><input class="qpo-in-field" data-f="ref" value="${esc(s.ref)}" placeholder="${__('You can add it after approval')}" autocomplete="off" maxlength="140"></label>
+						<label class="qpo-lb"><span class="qpo-ref-label"></span><input class="qpo-in-field" data-f="ref" value="${esc(s.ref)}" placeholder="${__('Add now or after approval')}" autocomplete="off" maxlength="140"></label>
 						<label class="qpo-lb">${__('Arriving by')}<input class="qpo-in-field" type="date" data-f="arrive" min="${c.today}" value="${esc(s.arrive)}"></label>
 						<label class="qpo-lb">${__('Deliver to')}<select class="qpo-in-field" data-f="deliver">${opts(c.warehouses, s.deliver)}</select></label>
 						<label class="qpo-lb qpo-project">${__('Project')}<select class="qpo-in-field" data-f="project">${opts(c.projects.map(p => ({ value: p.name, label: p.name + (p.project_name && p.project_name !== p.name ? ' · ' + p.project_name : '') })), s.project, __('Choose a project'))}</select></label>
 					</div>
-					<label class="qpo-lb qpo-pay">${__('How will it be paid?')}<select class="qpo-in-field" data-f="pay">${opts(c.payment_methods, s.pay, __('Not decided yet'))}</select></label>
+					<p class="qpo-alert qpo-dupe" role="alert" hidden></p>
+					<label class="qpo-lb qpo-pay">${__('How will it be paid?')}<select class="qpo-in-field" data-f="pay">${opts(c.payment_methods, s.pay, __('Not selected'))}</select><span class="qpo-help">${__('Leave empty if not decided yet.')}</span></label>
 					<div class="qpo-files">
 						<label class="qpo-lb">${__('Screenshot or receipt')}
 							<span class="qpo-drop">${esc(s.uploading ? __('Uploading…') : (s.file_label || __('Add a photo or PDF')))}<input type="file" data-f="file" accept="image/*,application/pdf"></span></label>
@@ -232,12 +242,12 @@ class QuickPO {
 						${open ? `
 						<div class="qpo-scrim" data-act="item-close" aria-hidden="true"></div>
 						<div class="qpo-pop">
-							<div class="qpo-pop-search"><input class="qpo-in-field" id="qpo-item-search" value="${esc(this.s.item_q)}" aria-label="${__('Search items')}" placeholder="${__('Search items or type a new one')}" autocomplete="off" maxlength="140"></div>
+							<div class="qpo-pop-search"><input class="qpo-in-field" id="qpo-item-search" value="${esc(this.s.item_q)}" aria-label="${__('Search items')}" placeholder="${__('Search or type a new item')}" autocomplete="off" maxlength="140"></div>
 							<div class="qpo-pop-list qpo-item-list"></div>
 						</div>` : ''}
 					</div>
 				</div>
-				<label class="qpo-lb qpo-l-type">${__('Type (optional)')}<input class="qpo-in-field" data-lf="type" value="${esc(l.type)}" placeholder="${__('For example: lab supplies')}" autocomplete="off" maxlength="140"></label>
+				<label class="qpo-lb qpo-l-type">${__('Type (optional)')}<input class="qpo-in-field" data-lf="type" value="${esc(l.type)}" placeholder="${__('e.g. Lab supplies')}" autocomplete="off" maxlength="140"></label>
 				<label class="qpo-lb qpo-l-qty"><span class="qpo-qty-label"></span><input class="qpo-in-field" data-lf="qty" inputmode="decimal" value="${esc(l.qty)}" placeholder="0"></label>
 				<label class="qpo-lb qpo-l-price">${__('Price each ($)')}<input class="qpo-in-field" data-lf="price" inputmode="decimal" value="${esc(l.price)}" placeholder="0.00"></label>
 				<div class="qpo-l-total"></div>
@@ -252,8 +262,9 @@ class QuickPO {
 		const s = this.s, $in = this.$in, sup = this.sup();
 		if (s.sup_open) this.refresh_sup_list();
 		if (s.item_open) this.refresh_item_list();
-		$in.find('.qpo-ref-label').text(sup && sup.order_no_required ? __('{0} order number (optional now)', [s.supplier]) : __('Order number (if any)'));
+		$in.find('.qpo-ref-label').text(sup && sup.order_no_required ? __('{0} order number (optional)', [s.supplier]) : __('Order number (optional)'));
 		$in.find('.qpo-project').toggle(this.need_project());
+		$in.find('.qpo-dupe').prop('hidden', !s.dupe).text(s.dupe ? __('This order number is already on {0}. Check Orders before entering it again.', [s.dupe]) : '');
 		const again = s.again || [];
 		$in.find('.qpo-again').html(again.length ? `<span>${__('Buy again:')}</span>` + again.map((a, i) =>
 			`<button type="button" class="qpo-chip" data-act="again" data-i="${i}">+ ${esc(a.text)}</button>`).join('') : '');
@@ -265,8 +276,7 @@ class QuickPO {
 			let hint = '', warn = false;
 			if (Math.abs(up) >= 0.05) { hint = __('{0}% {1} the last price, {2}', [Math.round(Math.abs(up) * 100), up > 0 ? __('above') : __('below'), rate_text(l.last)]); warn = true; }
 			else if (l.is_new) { hint = __('New item. It will be created with this order.'); warn = true; }
-			else if (l.item_code && l.stock) hint = __('Stock item {0}. It will be added to inventory when received.', [l.item_code]);
-			else if (l.item_code) hint = __('Item {0}.', [l.item_code]);
+			else if (l.item_code && l.stock) hint = __('Stock item. It will be added to inventory when received.');
 			$l.find('.qpo-hint').text(hint).toggleClass('warn', warn).toggle(!!hint);
 		});
 		this.refresh_aside();
@@ -277,7 +287,7 @@ class QuickPO {
 		const rows = this.used().filter(l => l.name.trim()).map(l => [(l.qty || '0') + ' x ' + l.name, usd(cents(num(l.qty) * num(l.price)))]);
 		if (num(s.ship)) rows.push([__('Shipping'), usd(num(s.ship))]);
 		if (num(s.tax)) rows.push([__('Sales tax'), usd(num(s.tax))]);
-		if (s.pay && rows.length) rows.push([__('Paid by'), s.pay]);
+		if (s.pay && rows.length) rows.push([__('Payment'), s.pay]);
 		if (!rows.length) rows.push([__('No items yet'), '']);
 		const confirming = s.step === 'confirm' && !missing.length;
 		this.$in.find('.qpo-aside').html(`
@@ -289,7 +299,7 @@ class QuickPO {
 			${missing.length ? `<div class="qpo-a-missing"><b>${__('Still needed')}</b><ul>${missing.map(m => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
 			${confirming ? `
 			<div class="qpo-confirm">
-				<div><b>${__('Send this order for {0}?', [usd(total)])}</b><p>${__('An approver will approve it before you buy.')}</p></div>
+				<div><b>${__('Send this order for {0}?', [usd(total)])}</b><p>${__('An approver must approve it. You can\'t edit it while it is pending.')}</p></div>
 				<div class="qpo-confirm-btns">
 					<button type="button" class="qpo-yes" data-act="submit"${s.sending ? ' disabled' : ''}>${s.sending ? __('Sending…') : __('Yes, send')}</button>
 					<button type="button" class="qpo-back" data-act="back"${s.sending ? ' disabled' : ''}>${__('Go back')}</button>
@@ -320,11 +330,11 @@ class QuickPO {
 	// ── item dropdown ──────────────────────────────────────────────────────
 	refresh_item_list() {
 		const r = this.items || { list: [], loading: true }, q = clean(this.s.item_q), l = this.line(this.s.item_open);
-		const row = (x, i) => `<button type="button" class="qpo-sup-row" data-act="pick-item" data-i="${i}" aria-pressed="${l && l.item_code === x.item_code}">${esc(x.item_name)}<span>${esc(x.item_group)}${x.last_rate ? ' · ' + __('last {0}', [rate_text(x.last_rate)]) : ''}${x.item_name !== x.item_code ? ' · ' + esc(x.item_code) : ''}</span></button>`;
+		const row = (x, i) => `<button type="button" class="qpo-sup-row" data-act="pick-item" data-i="${i}" aria-pressed="${l && l.item_code === x.item_code}">${esc(x.item_name)}<span>${esc(x.item_group)}${x.last_rate ? ', ' + __('last {0}', [rate_text(x.last_rate)]) : ''}${x.item_name !== x.item_code ? ', ' + esc(x.item_code) : ''}</span></button>`;
 		const bought = r.list.filter(x => x.bought), rest = r.list.filter(x => !x.bought);
 		let html = '';
 		if (bought.length) html += `<div class="qpo-pop-title">${__('Bought here before')}</div>` + bought.map(x => row(x, r.list.indexOf(x))).join('');
-		if (rest.length) html += `<div class="qpo-pop-title">${q ? __('Items') : __('All items, A to Z')}</div>` + rest.map(x => row(x, r.list.indexOf(x))).join('');
+		if (rest.length) html += `<div class="qpo-pop-title">${q ? (r.has_more ? __('{0}+ matches', [r.list.length]) : (r.list.length === 1 ? __('1 match') : __('{0} matches', [r.list.length]))) : __('All items')}</div>` + rest.map(x => row(x, r.list.indexOf(x))).join('');
 		if (!r.list.length && !r.loading) html += `<div class="qpo-pop-title">${__('No item found')}</div>`;
 		if (r.loading) html += `<div class="qpo-pop-title">${__('Loading…')}</div>`;
 		this.can_add_item = q.length >= 3 && r.q === q && !r.loading && !r.exact && !r.list.some(x => same(x.item_name, q) || same(x.item_code, q));
@@ -378,8 +388,7 @@ class QuickPO {
 		<section class="qpo-card qpo-done" role="status">
 			<span class="qpo-done-icon">${SVG.check}</span>
 			<div><h2>${__('Sent for approval')}</h2>
-				<p>${esc(d.name)} ${__('for')} ${esc(d.supplier_name || d.supplier)}, ${usd(d.grand_total)}</p>
-				<p><b>${__('Wait for approval before you buy.')}</b></p></div>
+				<p>${esc(__('{0} for {1}, {2}. Wait for approval before you buy.', [d.name, d.supplier_name || d.supplier, usd(d.grand_total)]))}</p></div>
 			<div class="qpo-done-btns">
 				<button type="button" class="qpo-yes" data-act="tab" data-tab="new">${__('New order')}</button>
 				<button type="button" class="qpo-back" data-act="tab" data-tab="list">${__('See orders')}</button>
@@ -387,60 +396,105 @@ class QuickPO {
 		</section>`;
 	}
 
-	// ── orders list ────────────────────────────────────────────────────────
-	html_list() {
-		const s = this.s, c = this.ctx;
+	// ── orders and receipts ────────────────────────────────────────────────
+	html_list() { return this.html_records(this.s.q, 'q'); }
+	html_receipts() { return this.html_records(this.s.rq, 'rq'); }
+
+	html_records(q, field) {
 		return `
 		<div class="qpo-cards" role="group"></div>
 		<section class="qpo-card">
 			<div class="qpo-list-bar">
-				<label class="qpo-lb">${__('Search orders')}<input class="qpo-in-field" data-f="q" value="${esc(s.q)}" placeholder="${c.can_approve ? __('Supplier, item, order number or requester') : __('Supplier, item or order number')}" autocomplete="off"></label>
+				<div><h2 class="qpo-list-title"></h2><p class="qpo-list-scope"></p></div>
+				<label class="qpo-lb">${__('Search')}<input class="qpo-in-field" data-f="${field}" value="${esc(q)}" placeholder="${this.ctx.can_approve ? __('Supplier, item, number or user') : __('Supplier, item or number')}" autocomplete="off"></label>
 			</div>
-			<div class="qpo-orders"></div>
+			<div class="qpo-rows"></div>
 		</section>`;
 	}
 
-	refresh_orders() {
-		const s = this.s, c = this.ctx, cards = s.cards || {};
-		this.$in.find('.qpo-cards').html(CARDS.map(([k, label]) => {
-			const v = cards[k] || { count: 0, total: 0 };
-			return `<button type="button" class="qpo-stat ${k.toLowerCase()}" data-act="filter" data-f="${k}" aria-pressed="${s.filter === k}"><span>${label}</span><b>${s.cards ? v.count : '–'}</b><em>${s.cards ? usd(v.total) : ''}</em></button>`;
+	row($b) {
+		const name = $b.closest('.qpo-order').attr('data-name');
+		return (this.s.tab === 'receipts' ? this.s.receipts : this.s.orders).find(o => o.name === name);
+	}
+
+	refresh_list() { if (this.s.tab === 'receipts') this.refresh_receipts(); else if (this.s.tab === 'list') this.refresh_orders(); }
+
+	// v: what differs between orders and receipts
+	paint(v) {
+		const s = this.s, boss = this.ctx.can_approve;
+		this.$in.find('.qpo-cards').html(v.labels.map(([k, label]) => {
+			const c = (v.cards || {})[k] || { count: 0, total: 0 };
+			return `<button type="button" class="qpo-stat look-${k.toLowerCase()}" data-act="filter" data-f="${k}" aria-pressed="${v.filter === k}"><span>${label}</span><b>${v.cards ? c.count : '–'}</b><em>${v.cards ? usd(c.total) : ''}</em></button>`;
 		}).join(''));
-		const html = s.orders.map((o, i) => {
-			const btns = [];
-			btns.push(`<button type="button" class="qpo-chip" data-act="details" data-i="${i}">${__('Details')}</button>`);
-			if (o.can_decide) {
-				btns.push(`<button type="button" class="qpo-chip qpo-ok" data-act="approve" data-i="${i}">${__('Approve')}</button>`);
-				btns.push(`<button type="button" class="qpo-chip qpo-no" data-act="reject" data-i="${i}">${__('Reject')}</button>`);
-			}
-			if (o.can_receive) btns.push(`<button type="button" class="qpo-chip qpo-ok" data-act="receive" data-i="${i}">${__('Create receipt')}</button>`);
-			if (o.erp_link) btns.push(`<a class="qpo-chip" href="/app/purchase-order/${encodeURIComponent(o.name)}" target="_blank" rel="noopener" title="${esc(ERP_TEXT)}">${__('Receive in ERPNext')}</a>`);
-			if (o.can_add_no) btns.push(`<button type="button" class="qpo-chip" data-act="add-no" data-i="${i}">${__('Add order number')}</button>`);
-			if (o.mine && o.approval === 'Rejected') btns.push(`<button type="button" class="qpo-chip" data-act="order-again" data-i="${i}">${__('Edit and resend')}</button>`);
-			else if (o.mine && o.approval === 'Approved') btns.push(`<button type="button" class="qpo-chip" data-act="order-again" data-i="${i}">${__('Order again')}</button>`);
-			return `
-			<div class="qpo-order">
-				<div class="qpo-o-main"><b>${esc(o.supplier_name || o.supplier)}</b>
-					<div>${esc(o.lines.map(l => fmt_qty(l.qty) + ' x ' + l.text).join(', '))}</div>
-					<div class="qpo-o-sub">${esc(o.name)}, ${esc(fmt_date(o.date))}${c.can_approve && o.requester ? ', ' + __('by {0}', [esc(o.requester)]) : ''}${o.order_no ? ', ' + __('order no. {0}', [esc(o.order_no)]) : ''}</div>
-					${o.reason ? `<div class="qpo-o-reason">${__('Reason: {0}', [esc(o.reason)])}</div>` : ''}
-					${o.receive_in_erp && !o.erp_link ? `<div class="qpo-o-sub">${esc(ERP_TEXT)}</div>` : ''}</div>
-				<span class="qpo-status ${TONE[o.status] || 'wait'}">${esc(status_text(o.status))}</span>
-				<b class="qpo-o-total">${usd(o.grand_total)}</b>
-				<div class="qpo-o-btns">${btns.join('')}</div>
-			</div>`;
-		}).join('');
-		this.$in.find('.qpo-orders').html(
-			(s.loading && !s.orders.length ? `<p class="qpo-muted">${__('Loading…')}</p>` : '')
-			+ (!s.loading && !s.orders.length ? `<p class="qpo-muted">${s.q || s.filter !== 'All' ? __('No orders match. Try another word or choose All orders.') : __('No orders yet.')}</p>` : '')
-			+ html
-			+ (s.has_more ? `<button type="button" class="qpo-soft-btn qpo-more" data-act="more"${s.loading ? ' disabled' : ''}>${__('Show more')}</button>` : ''));
+		this.$in.find('.qpo-list-title').html(v.labels.find(x => x[0] === v.filter)[1]);
+		this.$in.find('.qpo-list-scope').text(v.scope);
+		const empty = v.q.trim() ? __('Nothing matches your search.') : (v.filter === 'Pending' ? __('Nothing is waiting for approval.') : __('Nothing here yet.'));
+		this.$in.find('.qpo-rows').html(
+			(!v.rows.length ? `<p class="qpo-muted">${v.loading ? __('Loading…') : empty}</p>` : '')
+			+ v.rows.map(o => {
+				const act = s.act && s.act.name === o.name ? s.act : null, open = s.open === o.name;
+				return `
+			<article class="qpo-order" data-name="${esc(o.name)}">
+				<div class="qpo-o-row">
+					<div class="qpo-o-main">
+						<div class="qpo-o-top"><b>${esc(o.supplier_name || o.supplier)}</b><span class="qpo-status look-${String(o.approval).toLowerCase()}">${esc(status_text(o.approval))}</span>${v.state(o) ? `<span class="qpo-o-recv">${esc(v.state(o))}</span>` : ''}</div>
+						<div>${esc(v.what(o))}</div>
+						<div class="qpo-o-sub">${esc(v.meta(o, boss).filter(Boolean).join(', '))}</div>
+						${o.receive_in_erp && !o.erp_link ? `<div class="qpo-o-sub">${esc(ERP_TEXT)}</div>` : ''}
+					</div>
+					<b class="qpo-o-total">${usd(o.grand_total)}</b>
+					<div class="qpo-o-btns">${act ? '' : v.buttons(o)}<button type="button" class="qpo-btn text" data-act="details" aria-expanded="${open}">${open ? __('Hide details') : __('Details')}</button></div>
+				</div>
+				${o.reason ? `<p class="qpo-reason"><b>${o.decided_by ? esc(__('Rejected by {0}:', [o.decided_by])) : __('Rejected:')}</b> ${esc(o.reason)}</p>` : ''}
+				${act ? this.html_act(o, act) : ''}
+				${open ? this.html_details(s.det[o.name]) : ''}
+			</article>`;
+			}).join('')
+			+ (v.more ? `<button type="button" class="qpo-soft-btn qpo-more" data-act="more"${v.loading ? ' disabled' : ''}>${__('Show more')}</button>` : ''));
+		if (s.act) this.refresh_act();
+	}
+
+	decide_buttons(o) {
+		return o.can_decide ? this.start_btn('approve', 'yes', __('Approve')) + this.start_btn('reject', 'no', __('Reject')) : '';
+	}
+
+	start_btn(kind, cls, label) { return `<button type="button" class="qpo-btn ${cls}" data-act="start" data-kind="${kind}">${label}</button>`; }
+
+	refresh_orders() {
+		const s = this.s;
+		if (s.tab !== 'list') return;
+		this.paint({
+			labels: CARDS, cards: s.cards, filter: s.filter, q: s.q, rows: s.orders, loading: s.loading, more: s.has_more,
+			scope: this.ctx.can_approve ? __('Orders from all users') : __('Orders you created'),
+			state: o => o.approval === 'Approved' ? __(o.status) : '',
+			what: o => o.lines.map(l => fmt_qty(l.qty) + ' x ' + l.text).join(', '),
+			meta: (o, boss) => [o.name, boss && o.requester ? __('by {0}', [o.requester]) : '', fmt_date(o.date), o.order_no ? __('order no. {0}', [o.order_no]) : ''],
+			buttons: o => this.decide_buttons(o)
+				+ (o.can_receive ? this.start_btn('receive', 'blue', __('Create receipt')) : '')
+				+ (o.erp_link ? `<a class="qpo-btn blue" href="/app/purchase-order/${encodeURIComponent(o.name)}" target="_blank" rel="noopener" title="${esc(ERP_TEXT)}">${__('Receive in ERPNext')}</a>` : '')
+				+ (o.can_add_no ? this.start_btn('ref', 'yes', __('Add order number')) : '')
+				+ (o.mine && o.approval !== 'Pending' ? `<button type="button" class="qpo-btn" data-act="order-again">${o.approval === 'Rejected' ? __('Edit and resend') : __('Order again')}</button>` : ''),
+		});
+	}
+
+	refresh_receipts() {
+		const s = this.s;
+		if (s.tab !== 'receipts') return;
+		this.paint({
+			labels: RCARDS, cards: s.rcards, filter: s.rfilter, q: s.rq, rows: s.receipts, loading: s.rloading, more: s.rhas_more,
+			scope: this.ctx.can_approve ? __('Receipts from all users') : __('Receipts you created'),
+			state: o => ['Pending', 'Approved', 'Rejected', 'Submitted'].includes(o.status)
+				? (o.lines.some(l => l.qty < l.ordered_qty) ? __('Part delivery') : __('Full delivery')) : __(o.status),
+			what: o => o.lines.map(l => (l.ordered_qty ? __('{0} of {1}', [fmt_qty(l.qty), fmt_qty(l.ordered_qty)]) : fmt_qty(l.qty)) + ' x ' + l.text).join(', '),
+			meta: (o, boss) => [o.name, o.orders.length ? __('for order {0}', [o.orders.join(', ')]) : '', boss && o.requester ? __('by {0}', [o.requester]) : '', fmt_date(o.date)],
+			buttons: o => this.decide_buttons(o),
+		});
 	}
 
 	load_orders(more) {
 		const s = this.s, seq = (this.order_seq = (this.order_seq || 0) + 1);
 		s.loading = true;
-		if (!more) s.orders = [];
+		if (!more) { s.orders = []; s.det = {}; }
 		this.refresh_orders();
 		frappe.call({ method: M + 'get_orders', args: { search: s.q, status: s.filter === 'All' ? '' : s.filter, start: more ? s.orders.length : 0 } })
 			.then(r => {
@@ -448,195 +502,16 @@ class QuickPO {
 				s.orders = (more ? s.orders : []).concat(r.message.orders);
 				s.has_more = r.message.has_more;
 				s.cards = r.message.cards;
-				const p = (s.cards.Pending || {}).count || 0;
-				if (p !== this.ctx.pending_count) { this.ctx.pending_count = p; this.$in.find('.qpo-tab[data-tab="list"]').html(__('Orders') + (p ? ` <span class="qpo-tab-badge">${p}</span>` : '')); }
+				this.ctx.pending_count = (s.cards.Pending || {}).count || 0;
+				this.$in.find('.qpo-tab[data-tab="list"]').html(this.tab_label('list'));
 			})
-			.always(() => { if (seq === this.order_seq) { s.loading = false; this.refresh_orders(); } });
-	}
-
-	show_details(o) {
-		frappe.call({ method: M + 'get_order_details', args: { name: o.name } }).then(r => {
-			if (!o.supplier) o = Object.assign({}, r.message, { name: r.message.name });
-			const d = r.message;
-			const row = (k, v) => v ? `<div><span>${esc(k)}</span><b>${v}</b></div>` : '';
-			const approved = d.approval === 'Approved';
-			const got = l => approved ? `<div class="qpo-muted">${__('Received {0}', [fmt_qty(l.received_qty)])}${l.pending_qty ? ', ' + __('{0} waiting', [fmt_qty(l.pending_qty)]) : ''}</div>` : '';
-			const lines = d.lines.map(l => `<tr><td>${esc(l.text)}${l.type ? `<div class="qpo-muted">${esc(l.type)}</div>` : ''}</td><td>${fmt_qty(l.qty)} ${esc(l.uom || '')}${got(l)}</td><td>${rate_text(l.rate)}</td><td>${usd(l.amount)}</td></tr>`).join('')
-				+ d.charges.map(t => `<tr><td colspan="3">${esc(t.label)}</td><td>${usd(t.amount)}</td></tr>`).join('');
-			const receipts = (d.receipts || []).map(x => {
-				const label = x.on_page ? `<a href="#" data-receipt="${esc(x.name)}">${esc(x.name)}</a>`
-					: (x.erp_link ? `<a href="/app/purchase-receipt/${encodeURIComponent(x.name)}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name));
-				return `${label}, ${esc(frappe.datetime.str_to_user(x.date))}, ${esc(status_text(x.status))}${x.is_return ? ' (' + __('return') + ')' : ''}`;
-			}).join('<br>');
-			const status = status_text(d.status);
-			const decision = d.decided_by ? __('{0} by {1}, {2}', [d.approval, esc(d.decided_by), esc(frappe.datetime.str_to_user(d.decided_on))]) : '';
-			const receipt = d.receipt ? `<a href="/api/method/${M}get_receipt?name=${encodeURIComponent(d.name)}" target="_blank" rel="noopener">${esc(d.receipt)}</a>` : '';
-			const dlg = new frappe.ui.Dialog({
-				title: `${d.name}: ${d.supplier_name || d.supplier}`,
-				size: 'large',
-				fields: [{ fieldtype: 'HTML', fieldname: 'body' }],
-			});
-			dlg.fields_dict.body.$wrapper.html(`
-				<div class="qpo-detail">
-					<div class="qpo-detail-grid">
-						${row(__('Status'), esc(status))}
-						${row(__('Total'), usd(d.grand_total))}
-						${row(__('Requested by'), esc(d.requester))}
-						${row(__('Date'), esc(frappe.datetime.str_to_user(d.date)))}
-						${row(__('Arriving by'), esc(frappe.datetime.str_to_user(d.arriving_by)))}
-						${row(__('Deliver to'), esc(d.warehouse))}
-						${row(__('Project'), esc(d.project))}
-						${row(__('Order number'), esc(d.order_no))}
-						${row(__('Paid by'), esc(d.payment))}
-						${row(__('Receipt'), receipt)}
-						${row(__('Decision'), decision)}
-						${row(__('Reason'), esc(d.reason))}
-						${row(__('Purchase Receipts'), receipts)}
-					</div>
-					<table class="qpo-detail-lines"><thead><tr><th>${__('Item')}</th><th>${__('Qty')}</th><th>${__('Price each')}</th><th>${__('Amount')}</th></tr></thead><tbody>${lines}</tbody></table>
-					${d.note ? `<p><b>${__('Note')}:</b> ${esc(d.note)}</p>` : ''}
-					${d.receive_in_erp ? `<p class="qpo-o-reason">${esc(ERP_TEXT)} ${esc(d.receive_in_erp)}${d.erp_link ? ` <a href="/app/purchase-order/${encodeURIComponent(d.name)}" target="_blank" rel="noopener">${__('Open {0}', [esc(d.name)])}</a>` : ''}</p>` : ''}
-				</div>`);
-			dlg.$wrapper.on('click', 'a[data-receipt]', e => { e.preventDefault(); dlg.hide(); this.show_receipt({ name: $(e.currentTarget).attr('data-receipt') }); });
-			if (d.can_decide) {
-				const o2 = Object.assign({}, o, { modified: d.modified });
-				dlg.set_primary_action(__('Approve'), () => { dlg.hide(); this.approve(o2); });
-				dlg.set_secondary_action_label(__('Reject'));
-				dlg.set_secondary_action(() => { dlg.hide(); this.reject(o2); });
-			} else if (d.can_receive) {
-				dlg.set_primary_action(__('Create receipt'), () => { dlg.hide(); this.receive_panel(d); });
-			}
-			dlg.show();
-		});
-	}
-
-	receive(o) {
-		frappe.call({ method: M + 'get_order_details', args: { name: o.name } }).then(r => {
-			const d = r.message;
-			if (!d.can_receive) { frappe.msgprint(d.receive_in_erp ? ERP_TEXT : __('This order has changed. Refresh and review it again.')); this.load_orders(); return; }
-			this.receive_panel(d);
-		});
-	}
-
-	receive_panel(d) {
-		const open = d.lines.filter(l => l.open_qty > 0);
-		const request_id = uuid();  // reused if the same panel sends twice
-		const dlg = new frappe.ui.Dialog({
-			title: __('Create receipt for {0}', [d.name]),
-			fields: [{ fieldtype: 'HTML', fieldname: 'body' }],
-			primary_action_label: __('Send for approval'),
-			primary_action: () => {
-				const lines = [];
-				let bad = '';
-				dlg.$wrapper.find('input[data-line]').each((_, el) => {
-					const l = open.find(x => x.name === el.dataset.line);
-					const raw = String(el.value).trim();
-					const q = raw === '' ? 0 : parseFloat(raw);
-					if (!isFinite(q) || q < 0) bad = __('Enter a quantity of 0 or more.');
-					else if (q > l.open_qty) bad = __('You cannot receive more than the open quantity.');
-					lines.push({ name: l.name, qty: q, open_qty: l.open_qty });
-				});
-				if (bad) { frappe.msgprint(bad); return; }
-				if (!lines.some(l => l.qty > 0)) { frappe.msgprint(__('Enter a quantity to receive.')); return; }
-				dlg.get_primary_btn().prop('disabled', true);
-				frappe.call({ method: M + 'create_receipt', type: 'POST', args: { name: d.name, lines: JSON.stringify(lines), request_id }, freeze: true, freeze_message: __('Sending…') })
-					.then(r => {
-						dlg.hide();
-						frappe.show_alert({ message: __('Receipt {0} sent for approval', [r.message.receipt]), indicator: 'green' });
-					})
-					.always(() => { dlg.get_primary_btn().prop('disabled', false); this.load_orders(); });
-			},
-		});
-		dlg.fields_dict.body.$wrapper.html(`
-			<div class="qpo-detail">
-				<p class="qpo-muted">${__('Enter what arrived. Lower a quantity or set it to 0 for a part delivery. An approver checks it, then it goes into {0}.', [esc(d.warehouse || '')])}</p>
-				<table class="qpo-detail-lines"><thead><tr><th>${__('Item')}</th><th>${__('Ordered')}</th><th>${__('Open')}</th><th>${__('Receive now')}</th></tr></thead><tbody>
-				${open.map(l => `<tr><td>${esc(l.text)}</td><td>${fmt_qty(l.qty)} ${esc(l.uom || '')}</td><td>${fmt_qty(l.open_qty)}</td><td><input class="qpo-in-field qpo-rcv" type="number" inputmode="decimal" min="0" step="any" max="${l.open_qty}" data-line="${esc(l.name)}" value="${l.open_qty}" aria-label="${esc(__('Receive now'))}"></td></tr>`).join('')}
-				</tbody></table>
-			</div>`);
-		dlg.show();
-	}
-
-	decide(o, action, reason) {
-		return frappe.call({ method: M + 'decide_order', type: 'POST', args: { name: o.name, action, modified: o.modified, reason: reason || '' }, freeze: true })
-			.then(r => {
-				frappe.show_alert({ message: r.message.status === 'Approved' ? __('{0} approved', [o.name]) : __('{0} rejected', [o.name]), indicator: r.message.status === 'Approved' ? 'green' : 'orange' });
-			})
-			.always(() => this.load_orders());
-	}
-
-	approve(o) {
-		frappe.confirm(__('Approve {0} for {1}, {2}? The order will be submitted.', [esc(o.name), esc(o.supplier_name || o.supplier), usd(o.grand_total)]), () => this.decide(o, 'approve'));
-	}
-
-	reject(o, receipt) {
-		const d = new frappe.ui.Dialog({
-			title: __('Reject {0}', [o.name]),
-			fields: [{ fieldname: 'reason', fieldtype: 'Small Text', label: __('Reason'), reqd: 1, description: __('Up to 140 characters. The requester will see it.') }],
-			primary_action_label: __('Reject'),
-			primary_action: v => {
-				const reason = String(v.reason || '').trim();
-				if (!reason) return;
-				if (reason.length > 140) { frappe.msgprint(__('The reason can have at most 140 characters.')); return; }
-				d.hide();
-				if (receipt) this.decide_receipt(o, 'reject', reason); else this.decide(o, 'reject', reason);
-			},
-		});
-		d.show();
-	}
-
-	// ── receipts ───────────────────────────────────────────────────────────
-	open_target(t) {
-		if (t.order) { this.s.tab = 'list'; this.s.filter = 'All'; this.render(); this.load_orders(); this.show_details({ name: t.order }); }
-		else { this.s.tab = 'receipts'; this.s.rfilter = 'All'; this.render(); this.load_receipts(); this.show_receipt({ name: t.receipt }); }
-	}
-
-	html_receipts() {
-		const s = this.s, c = this.ctx;
-		return `
-		<div class="qpo-cards qpo-rcards" role="group"></div>
-		<section class="qpo-card">
-			<div class="qpo-list-bar">
-				<label class="qpo-lb">${__('Search receipts')}<input class="qpo-in-field" data-f="rq" value="${esc(s.rq)}" placeholder="${c.can_approve ? __('Supplier, item, order or person') : __('Supplier, item or order')}" autocomplete="off"></label>
-			</div>
-			<div class="qpo-receipts"></div>
-		</section>`;
-	}
-
-	refresh_receipts() {
-		const s = this.s, c = this.ctx, cards = s.rcards || {};
-		this.$in.find('.qpo-rcards').html(RCARDS.map(([k, label]) => {
-			const v = cards[k] || { count: 0, total: 0 };
-			return `<button type="button" class="qpo-stat ${k.toLowerCase()}" data-act="rfilter" data-f="${k}" aria-pressed="${s.rfilter === k}"><span>${label}</span><b>${s.rcards ? v.count : '–'}</b><em>${s.rcards ? usd(v.total) : ''}</em></button>`;
-		}).join(''));
-		const html = s.receipts.map((o, i) => {
-			const btns = [`<button type="button" class="qpo-chip" data-act="rdetails" data-i="${i}">${__('Details')}</button>`];
-			if (o.can_decide) {
-				btns.push(`<button type="button" class="qpo-chip qpo-ok" data-act="rapprove" data-i="${i}">${__('Approve')}</button>`);
-				btns.push(`<button type="button" class="qpo-chip qpo-no" data-act="rreject" data-i="${i}">${__('Reject')}</button>`);
-			}
-			return `
-			<div class="qpo-order">
-				<div class="qpo-o-main"><b>${esc(o.supplier_name || o.supplier)}</b>
-					<div>${esc(o.lines.map(l => fmt_qty(l.qty) + ' x ' + l.text).join(', '))}</div>
-					<div class="qpo-o-sub">${esc(o.name)}, ${esc(fmt_date(o.date))}${o.orders.length ? ', ' + __('order {0}', [esc(o.orders.join(', '))]) : ''}${c.can_approve && o.requester ? ', ' + __('by {0}', [esc(o.requester)]) : ''}</div>
-					${o.reason ? `<div class="qpo-o-reason">${__('Reason: {0}', [esc(o.reason)])}</div>` : ''}</div>
-				<span class="qpo-status ${TONE[o.status] || 'wait'}">${esc(status_text(o.status))}</span>
-				<b class="qpo-o-total">${usd(o.grand_total)}</b>
-				<div class="qpo-o-btns">${btns.join('')}</div>
-			</div>`;
-		}).join('');
-		this.$in.find('.qpo-receipts').html(
-			(s.rloading && !s.receipts.length ? `<p class="qpo-muted">${__('Loading…')}</p>` : '')
-			+ (!s.rloading && !s.receipts.length ? `<p class="qpo-muted">${s.rq || s.rfilter !== 'All' ? __('No receipts match. Try another word or choose All receipts.') : __('No receipts yet.')}</p>` : '')
-			+ html
-			+ (s.rhas_more ? `<button type="button" class="qpo-soft-btn qpo-more" data-act="rmore"${s.rloading ? ' disabled' : ''}>${__('Show more')}</button>` : ''));
+			.always(() => { if (seq === this.order_seq) { s.loading = false; this.refresh_orders(); if (s.tab === 'list') this.load_details(); } });
 	}
 
 	load_receipts(more) {
 		const s = this.s, seq = (this.receipt_seq = (this.receipt_seq || 0) + 1);
 		s.rloading = true;
-		if (!more) s.receipts = [];
+		if (!more) { s.receipts = []; s.det = {}; }
 		this.refresh_receipts();
 		frappe.call({ method: M + 'get_receipts', args: { search: s.rq, status: s.rfilter === 'All' ? '' : s.rfilter, start: more ? s.receipts.length : 0 } })
 			.then(r => {
@@ -644,66 +519,158 @@ class QuickPO {
 				s.receipts = (more ? s.receipts : []).concat(r.message.receipts);
 				s.rhas_more = r.message.has_more;
 				s.rcards = r.message.cards;
-				const p = (s.rcards.Pending || {}).count || 0;
-				if (this.ctx.can_approve && p !== this.ctx.pending_receipts) { this.ctx.pending_receipts = p; this.$in.find('.qpo-tab[data-tab="receipts"]').html(__('Receipts') + (p ? ` <span class="qpo-tab-badge">${p}</span>` : '')); }
+				this.ctx.pending_receipts = (s.rcards.Pending || {}).count || 0;
+				this.$in.find('.qpo-tab[data-tab="receipts"]').html(this.tab_label('receipts'));
 			})
-			.always(() => { if (seq === this.receipt_seq) { s.rloading = false; if (s.tab === 'receipts') this.refresh_receipts(); } });
+			.always(() => { if (seq === this.receipt_seq) { s.rloading = false; this.refresh_receipts(); if (s.tab === 'receipts') this.load_details(); } });
 	}
 
-	show_receipt(o) {
-		frappe.call({ method: M + 'get_receipt_details', args: { name: o.name } }).then(r => {
+	// show one record from a link: search for its number and open its details
+	open_target(t) {
+		this.reset_lists();
+		if (t.order) Object.assign(this.s, { tab: 'list', filter: 'All', q: t.order, open: t.order });
+		else Object.assign(this.s, { tab: 'receipts', rfilter: 'All', rq: t.receipt, open: t.receipt });
+		this.render();
+		if (t.order) this.load_orders(); else this.load_receipts();
+	}
+
+	// ── details under a row ────────────────────────────────────────────────
+	toggle_details(o) {
+		this.s.open = this.s.open === o.name ? '' : o.name;
+		this.refresh_list();
+		this.load_details();
+	}
+
+	load_details() {
+		const s = this.s, name = s.open, rec = s.tab === 'receipts', det = s.det;
+		if (!name || det[name] || !(rec ? s.receipts : s.orders).some(o => o.name === name)) return;
+		frappe.call({ method: M + (rec ? 'get_receipt_details' : 'get_order_details'), args: { name } }).then(r => {
+			if (s.det !== det) return;  // the list was loaded again
+			det[name] = Object.assign({ is_receipt: rec }, r.message);
+			if (s.open === name) this.refresh_list();
+		}, () => { if (s.det === det && s.open === name) { s.open = ''; this.refresh_list(); } });
+	}
+
+	html_details(d) {
+		if (!d) return `<div class="qpo-det"><p>${__('Loading…')}</p></div>`;
+		const line = (k, t, v) => `<div><span>${esc(k)}${t ? `<small>${esc(t)}</small>` : ''}</span><b>${usd(v)}</b></div>`;
+		const fact = (k, v) => v ? `<div><span>${esc(k)}</span><span>${v}</span></div>` : '';
+		const decision = d.decided_by ? fact(status_text(d.approval), esc(d.decided_by + ', ' + fmt_date(d.decided_on))) : '';
+		const charges = d.charges.map(t => line(t.label, '', t.amount)).join('');
+		let lines, facts;
+		if (d.is_receipt) {
+			lines = d.lines.map(l => line(l.text, __('{0} received of {1} ordered', [fmt_qty(l.qty), fmt_qty(l.ordered_qty)]), l.amount)).join('');
+			facts = d.orders.map(n => fact(__('Order'), `<a href="#" data-act="go-order" data-name="${esc(n)}">${esc(n)}</a>`)).join('')
+				+ fact(__('Received by'), esc(d.requester)) + fact(__('Warehouse'), esc(d.warehouse)) + decision
+				+ (d.erp_link ? fact(__('In ERPNext'), `<a href="/app/purchase-receipt/${encodeURIComponent(d.name)}" target="_blank" rel="noopener">${__('Open {0}', [esc(d.name)])}</a>`) : '');
+		} else {
+			const got = l => d.approval !== 'Approved' ? '' : [l.received_qty ? __('{0} received', [fmt_qty(l.received_qty)]) : '', l.pending_qty ? __('{0} waiting for approval', [fmt_qty(l.pending_qty)]) : ''].filter(Boolean).join(', ');
+			lines = d.lines.map(l => line(__('{0} x {1} at {2}', [fmt_qty(l.qty), l.text, rate_text(l.rate)]), [l.type, got(l)].filter(Boolean).join(', '), l.amount)).join('');
+			facts = fact(__('Requested by'), esc(d.requester)) + fact(__('Arriving by'), esc(fmt_date(d.arriving_by))) + fact(__('Deliver to'), esc(d.warehouse))
+				+ fact(__('Project'), esc(d.project)) + fact(__('Payment'), esc(d.payment || __('Not decided')))
+				+ fact(__('Attachment'), d.receipt ? `<a href="/api/method/${M}get_receipt?name=${encodeURIComponent(d.name)}" target="_blank" rel="noopener">${esc(d.receipt)}</a>` : __('None'))
+				+ fact(__('Note'), esc(d.note || __('None'))) + decision
+				+ (d.receipts || []).map(x => fact(x.is_return ? __('Return') : __('Receipt'), (x.on_page ? `<a href="#" data-act="go-receipt" data-name="${esc(x.name)}">${esc(x.name)}</a>`
+					: (x.erp_link ? `<a href="/app/purchase-receipt/${encodeURIComponent(x.name)}" target="_blank" rel="noopener">${esc(x.name)}</a>` : esc(x.name))) + ', ' + esc(status_text(x.status).toLowerCase()))).join('')
+				+ (d.receive_in_erp ? fact(__('Receiving'), esc(ERP_TEXT + ' ' + d.receive_in_erp)) : '');
+		}
+		return `<div class="qpo-det"><div class="qpo-det-lines">${lines}${charges}</div><div class="qpo-det-facts">${facts}</div></div>`;
+	}
+
+	// ── approve, reject, create receipt, add order number: one panel under the row ──
+	start_act(o, kind) {
+		const s = this.s, a = { name: o.name, kind, supplier: o.supplier, text: '', dupe: '', busy: false };
+		const show = () => {
+			s.act = a;
+			this.refresh_list();
+			const el = this.$in.find('.qpo-act input')[0] || this.$in.find('.qpo-act [data-act="act-go"]')[0];
+			if (el) el.focus({ preventScroll: true });
+		};
+		if (kind !== 'receive') { show(); return; }
+		const seq = this.order_seq;
+		frappe.call({ method: M + 'get_order_details', args: { name: o.name } }).then(r => {
+			if (s.tab !== 'list' || seq !== this.order_seq) return;
 			const d = r.message;
-			const row = (k, v) => v ? `<div><span>${esc(k)}</span><b>${v}</b></div>` : '';
-			const decision = d.decided_by ? __('{0} by {1}, {2}', [d.approval, esc(d.decided_by), esc(frappe.datetime.str_to_user(d.decided_on))]) : '';
-			const orders = d.orders.map(n => `<a href="#" data-order="${esc(n)}">${esc(n)}</a>`).join(', ');
-			const lines = d.lines.map(l => `<tr><td>${esc(l.text)}${l.order ? `<div class="qpo-muted">${esc(l.order)}</div>` : ''}</td><td>${fmt_qty(l.ordered_qty)} ${esc(l.uom || '')}<div class="qpo-muted">${__('Received {0}', [fmt_qty(l.received_qty)])}</div></td><td>${fmt_qty(l.qty)}</td><td>${usd(l.amount)}</td></tr>`).join('')
-				+ d.charges.map(t => `<tr><td colspan="3">${esc(t.label)}</td><td>${usd(t.amount)}</td></tr>`).join('');
-			const dlg = new frappe.ui.Dialog({ title: `${d.name}: ${d.supplier_name || d.supplier}`, size: 'large', fields: [{ fieldtype: 'HTML', fieldname: 'body' }] });
-			dlg.fields_dict.body.$wrapper.html(`
-				<div class="qpo-detail">
-					<div class="qpo-detail-grid">
-						${row(__('Status'), esc(status_text(d.status)))}
-						${row(__('Total'), usd(d.grand_total))}
-						${row(__('Received by'), esc(d.requester))}
-						${row(__('Date'), esc(frappe.datetime.str_to_user(d.date)))}
-						${row(__('Order'), orders)}
-						${row(__('Warehouse'), esc(d.warehouse))}
-						${row(__('Decision'), decision)}
-						${row(__('Reason'), esc(d.reason))}
-						${d.erp_link ? row(__('In ERPNext'), `<a href="/app/purchase-receipt/${encodeURIComponent(d.name)}" target="_blank" rel="noopener">${__('Open {0}', [esc(d.name)])}</a>`) : ''}
-					</div>
-					<table class="qpo-detail-lines"><thead><tr><th>${__('Item')}</th><th>${__('Ordered')}</th><th>${__('This receipt')}</th><th>${__('Amount')}</th></tr></thead><tbody>${lines}</tbody></table>
-				</div>`);
-			dlg.$wrapper.on('click', 'a[data-order]', e => { e.preventDefault(); dlg.hide(); this.show_details({ name: $(e.currentTarget).attr('data-order') }); });
-			if (d.can_decide) {
-				const o2 = Object.assign({}, o, { name: d.name, supplier: d.supplier, supplier_name: d.supplier_name, grand_total: d.grand_total, modified: d.modified });
-				dlg.set_primary_action(__('Approve'), () => { dlg.hide(); this.approve_receipt(o2); });
-				dlg.set_secondary_action_label(__('Reject'));
-				dlg.set_secondary_action(() => { dlg.hide(); this.reject(o2, true); });
-			}
-			dlg.show();
+			if (!d.can_receive) { frappe.msgprint(d.receive_in_erp ? ERP_TEXT : __('This order has changed. Refresh and review it again.')); this.load_orders(); return; }
+			Object.assign(a, { warehouse: d.warehouse, request_id: uuid(),  // the id is reused if the same panel sends twice
+				lines: d.lines.filter(l => l.open_qty > 0).map(l => ({ name: l.name, text: l.text, open_qty: l.open_qty, val: String(l.open_qty) })) });
+			show();
 		});
 	}
 
-	decide_receipt(o, action, reason) {
-		return frappe.call({ method: M + 'decide_receipt', type: 'POST', args: { name: o.name, action, modified: o.modified, reason: reason || '' }, freeze: true })
-			.then(r => {
-				const ok = r.message.status === 'Approved';
-				frappe.show_alert({ message: ok ? __('Receipt {0} approved', [o.name]) : __('Receipt {0} rejected', [o.name]), indicator: ok ? 'green' : 'orange' });
-			})
-			.always(() => this.load_receipts());
+	html_act(o, a) {
+		const rec = this.s.tab === 'receipts';
+		const main = (title, text, more) => `<div class="qpo-act-main${more ? ' wide' : ''}"><b>${esc(title)}</b><p>${esc(text)}</p>${more || ''}</div>`;
+		const input = label => `<label class="qpo-lb qpo-act-main">${esc(label)}<input class="qpo-in-field" data-act-text value="${esc(a.text)}" maxlength="140" autocomplete="off"></label>`;
+		let body, label, cls = 'yes';
+		if (a.kind === 'approve') {
+			body = rec ? main(__('Approve this receipt for {0}?', [usd(o.grand_total)]), __('The receipt will be submitted with today\'s date and stock items added to inventory.'))
+				: main(__('Approve {0} to {1}?', [usd(o.grand_total), o.supplier_name || o.supplier]), __('The purchase order will be submitted.'));
+			label = __('Yes, approve');
+		} else if (a.kind === 'reject') {
+			body = input(__('Reason for rejecting')); label = rec ? __('Reject receipt') : __('Reject order'); cls = 'red';
+		} else if (a.kind === 'ref') {
+			body = input(__('{0} order number', [o.supplier_name || o.supplier])); label = __('Save number');
+		} else {
+			body = main(__('Receive into {0}', [a.warehouse || '']), __('Enter what arrived. Lower a quantity for a part delivery. An approver must approve the receipt.'),
+				a.lines.map((l, i) => `<label class="qpo-rec"><span>${esc(l.text)}</span><input class="qpo-in-field" inputmode="decimal" data-rec="${i}" value="${esc(l.val)}" autocomplete="off"><span>${__('of {0} open', [fmt_qty(l.open_qty)])}</span></label>`).join(''));
+			label = __('Send for approval'); cls = 'blue';
+		}
+		return `<div class="qpo-act">${body}<div class="qpo-o-btns"><button type="button" class="qpo-btn ${cls}" data-act="act-go">${label}</button><button type="button" class="qpo-btn plain" data-act="act-cancel">${__('Cancel')}</button></div></div>
+			<p class="qpo-act-err" role="alert" hidden></p>`;
 	}
 
-	approve_receipt(o) {
-		frappe.confirm(__('Approve receipt {0} for {1}, {2}? It will be submitted with today\'s date.', [esc(o.name), esc(o.supplier_name || o.supplier), usd(o.grand_total)]), () => this.decide_receipt(o, 'approve'));
+	rec_qty(l) { const t = String(l.val).trim().replace(/,/g, ''); return t === '' ? 0 : Number(t); }
+
+	// button state and message only, so the input keeps focus while typing
+	refresh_act() {
+		const a = this.s.act;
+		if (!a) return;
+		let err = '', blocked = a.busy;
+		if (a.kind === 'reject' || a.kind === 'ref') {
+			if (!a.text.trim() || a.dupe) blocked = true;
+			if (a.dupe) err = __('This order number is already on {0}.', [a.dupe]);
+		} else if (a.kind === 'receive') {
+			const q = a.lines.map(l => this.rec_qty(l));
+			if (q.some(n => !isFinite(n) || n < 0)) err = __('Enter a quantity of 0 or more.');
+			else if (q.some((n, i) => n > a.lines[i].open_qty)) err = __('You cannot receive more than the open quantity.');
+			if (err || !q.some(n => n > 0)) blocked = true;
+		}
+		this.$in.find('.qpo-act [data-act="act-go"]').prop('disabled', blocked);
+		this.$in.find('.qpo-act [data-act="act-cancel"]').prop('disabled', a.busy);
+		this.$in.find('.qpo-act-err').prop('hidden', !err).text(err);
 	}
 
-	add_order_no(o) {
-		frappe.prompt({ fieldname: 'order_no', fieldtype: 'Data', label: __('{0} order number', [o.supplier_name || o.supplier]), reqd: 1 }, v => {
-			frappe.call({ method: M + 'set_order_number', type: 'POST', args: { name: o.name, order_no: v.order_no } })
-				.then(() => frappe.show_alert({ message: __('Order number saved'), indicator: 'green' }))
-				.always(() => this.load_orders());
-		}, __('Add order number'), __('Save'));
+	run_act(o) {
+		const s = this.s, a = s.act, rec = s.tab === 'receipts';
+		if (!a || a.busy || !o) return;
+		let method, args, done;
+		if (a.kind === 'receive') {
+			method = 'create_receipt';
+			args = { name: a.name, request_id: a.request_id, lines: JSON.stringify(a.lines.map(l => ({ name: l.name, qty: this.rec_qty(l), open_qty: l.open_qty }))) };
+			done = m => { this.ctx.pending_receipts += 1; this.$in.find('.qpo-tab[data-tab="receipts"]').html(this.tab_label('receipts')); return [__('Receipt {0} sent for approval', [m.receipt]), 'green']; };
+		} else if (a.kind === 'ref') {
+			method = 'set_order_number'; args = { name: a.name, order_no: a.text.trim() };
+			done = () => [__('Order number saved'), 'green'];
+		} else {
+			method = rec ? 'decide_receipt' : 'decide_order';
+			args = { name: a.name, action: a.kind, modified: o.modified, reason: a.text.trim() };
+			done = m => m.status === 'Approved' ? [__('{0} approved', [a.name]), 'green'] : [__('{0} rejected', [a.name]), 'orange'];
+		}
+		a.busy = true;
+		this.refresh_act();
+		frappe.call({ method: M + method, type: 'POST', args, freeze: true }).then(r => {
+			if (s.act === a) s.act = null;
+			const [message, indicator] = done(r.message);
+			frappe.show_alert({ message, indicator });
+			if (rec) this.load_receipts(); else this.load_orders();
+		}, () => {
+			// the server showed why. A typed number stays to be corrected; otherwise show the current record
+			a.busy = false;
+			if (a.kind === 'ref') { this.refresh_act(); return; }
+			if (s.act === a) s.act = null;
+			if (rec) this.load_receipts(); else this.load_orders();
+		});
 	}
 
 	// ── events ─────────────────────────────────────────────────────────────
@@ -744,6 +711,13 @@ class QuickPO {
 			const r = this.items;
 			if (r && r.has_more && !r.loading && el.scrollTop + el.clientHeight > el.scrollHeight - 60) this.load_items(true);
 		}, true);
+		// the inline panel under an order or receipt
+		$r.on('input', '[data-act-text]', e => { this.s.act.text = e.target.value; this.s.act.dupe = ''; this.refresh_act(); this.check_act_no(); });
+		$r.on('input', '[data-rec]', e => { this.s.act.lines[+e.target.dataset.rec].val = e.target.value; this.refresh_act(); });
+		$r.on('keydown', '.qpo-act input', e => {
+			if (e.key === 'Escape') { this.s.act = null; this.refresh_list(); }
+			if (e.key === 'Enter') { e.preventDefault(); this.$in.find('.qpo-act [data-act="act-go"]:not(:disabled)').trigger('click'); }
+		});
 		$r.on('blur', '[data-lf="price"], [data-lf="qty"]', e => {
 			const l = this.line(+$(e.target).closest('.qpo-line').data('line')), f = $(e.target).data('lf');
 			if (l && decimals(l[f]) > 3) { l[f] = String(Math.round(num(l[f]) * 1000) / 1000); e.target.value = l[f]; this.refresh(); }
@@ -757,6 +731,7 @@ class QuickPO {
 			const to = $b.data('tab');
 			if (s.step === 'done') Object.assign(s, this.empty());
 			s.tab = to;
+			this.reset_lists();
 			this.render();
 			if (to === 'list') this.load_orders();
 			if (to === 'receipts') this.load_receipts();
@@ -784,19 +759,19 @@ class QuickPO {
 		else if (a === 'back') { s.step = 'form'; this.refresh_aside(); }
 		else if (a === 'clear') { Object.assign(s, this.empty()); this.render(); }
 		else if (a === 'submit') this.submit();
-		else if (a === 'filter') { s.filter = $b.data('f'); this.load_orders(); }
-		else if (a === 'more') this.load_orders(true);
-		else if (a === 'order-again') this.order_again(s.orders[+$b.data('i')]);
-		else if (a === 'details') this.show_details(s.orders[+$b.data('i')]);
-		else if (a === 'approve') this.approve(s.orders[+$b.data('i')]);
-		else if (a === 'reject') this.reject(s.orders[+$b.data('i')]);
-		else if (a === 'receive') this.receive(s.orders[+$b.data('i')]);
-		else if (a === 'add-no') this.add_order_no(s.orders[+$b.data('i')]);
-		else if (a === 'rfilter') { s.rfilter = $b.data('f'); this.load_receipts(); }
-		else if (a === 'rmore') this.load_receipts(true);
-		else if (a === 'rdetails') this.show_receipt(s.receipts[+$b.data('i')]);
-		else if (a === 'rapprove') this.approve_receipt(s.receipts[+$b.data('i')]);
-		else if (a === 'rreject') this.reject(s.receipts[+$b.data('i')], true);
+		else if (a === 'filter') {
+			const rec = s.tab === 'receipts';
+			s[rec ? 'rfilter' : 'filter'] = $b.data('f'); s.act = null;
+			if (rec) this.load_receipts(); else this.load_orders();
+		}
+		else if (a === 'more') { if (s.tab === 'receipts') this.load_receipts(true); else this.load_orders(true); }
+		else if (a === 'order-again') this.order_again(this.row($b));
+		else if (a === 'details') this.toggle_details(this.row($b));
+		else if (a === 'start') this.start_act(this.row($b), $b.data('kind'));
+		else if (a === 'act-cancel') { s.act = null; this.refresh_list(); }
+		else if (a === 'act-go') this.run_act(this.row($b));
+		else if (a === 'go-order') { e.preventDefault(); this.open_target({ order: $b.attr('data-name') }); }
+		else if (a === 'go-receipt') { e.preventDefault(); this.open_target({ receipt: $b.attr('data-name') }); }
 	}
 
 	from_server(x, again) {
@@ -811,6 +786,7 @@ class QuickPO {
 			if (hit) { name = hit.name; is_new = false; }
 		}
 		this.edit({ supplier: name, is_new: !!is_new, sup_open: false, sup_q: '', again: [] });
+		this.check_no();
 		this.render();
 		this.$in.find('.qpo-sup-btn').first().trigger('focus');
 		if (!is_new) this.load_again(name);
@@ -839,7 +815,38 @@ class QuickPO {
 		if (f === 'file') { if (e.type === 'change') this.upload(e.target); return; }
 		if (e.type === 'change' && ['ship', 'tax', 'ref', 'note', 'arrive'].includes(f) && s[f] === v) return;
 		this.edit({ [f]: v });
+		if (f === 'ref') this.check_no();
 		this.refresh();
+	}
+
+	find_no(supplier, no, exclude) {
+		if (!supplier || !no) return Promise.resolve('');
+		return frappe.call({ method: M + 'find_order_no', args: { supplier, order_no: no, exclude: exclude || '' } }).then(r => r.message || '');
+	}
+
+	// warn while typing; the server checks again when the order is sent
+	check_no() {
+		const s = this.s, seq = (this.no_seq = (this.no_seq || 0) + 1);
+		s.dupe = '';
+		clearTimeout(this.no_timer);
+		if (!s.ref.trim() || !s.supplier || s.is_new) return;
+		this.no_timer = setTimeout(() => this.find_no(s.supplier, s.ref.trim()).then(hit => {
+			if (seq !== this.no_seq) return;
+			s.dupe = hit;
+			if (s.tab === 'new' && s.step !== 'done') { if (hit) s.step = 'form'; this.refresh(); }
+		}), 350);
+	}
+
+	check_act_no() {
+		const a = this.s.act;
+		clearTimeout(this.act_timer);
+		if (!a || a.kind !== 'ref' || !a.text.trim()) return;
+		const text = a.text;
+		this.act_timer = setTimeout(() => this.find_no(a.supplier, text.trim(), a.name).then(hit => {
+			if (this.s.act !== a || a.text !== text) return;
+			a.dupe = hit;
+			this.refresh_act();
+		}), 350);
 	}
 
 	line_field($f) {

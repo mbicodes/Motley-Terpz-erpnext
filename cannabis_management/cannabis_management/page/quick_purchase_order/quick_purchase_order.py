@@ -193,6 +193,7 @@ def get_context():
 		"pending_count": cint(pending),
 		"pending_receipts": cint(pending_receipts),
 		"user": frappe.session.user,
+		"user_name": get_fullname(frappe.session.user),
 	}
 
 
@@ -382,7 +383,7 @@ def get_orders(search=None, status=None, start=0):
 		f"""select po.name, po.supplier, po.supplier_name, po.transaction_date, po.schedule_date,
 			po.order_confirmation_no, po.grand_total, po.currency, po.docstatus, po.status,
 			po.per_received, po.custom_approval_status, po.custom_rejection_reason,
-			po.custom_quick_po_user, po.modified
+			po.custom_quick_po_user, po.custom_approval_by, po.modified
 		from `tabPurchase Order` po
 		where {where}
 		order by po.creation desc
@@ -430,6 +431,7 @@ def get_orders(search=None, status=None, start=0):
 				"approval": approval,
 				"status": _status_label(r, r.name in waiting),
 				"reason": r.custom_rejection_reason if approval == "Rejected" else None,
+				"decided_by": get_fullname(r.custom_approval_by) if r.custom_approval_by else "",
 				"requester": get_fullname(r.custom_quick_po_user) if r.custom_quick_po_user else "",
 				"mine": mine,
 				"can_decide": approver and r.docstatus == 0 and approval == "Pending",
@@ -912,7 +914,7 @@ def get_receipts(search=None, status=None, start=0):
 	rows = frappe.db.sql(
 		f"""select pr.name, pr.supplier, pr.supplier_name, pr.posting_date, pr.grand_total, pr.currency,
 			pr.docstatus, pr.custom_quick_po, pr.custom_approval_status, pr.custom_rejection_reason,
-			pr.custom_quick_po_user, pr.modified
+			pr.custom_quick_po_user, pr.custom_approval_by, pr.modified
 		from `tabPurchase Receipt` pr
 		where {where}
 		order by pr.creation desc
@@ -925,12 +927,16 @@ def get_receipts(search=None, status=None, start=0):
 	lines, orders = {}, {}
 	if rows:
 		for i in frappe.db.sql(
-			"""select parent, item_name, qty, uom, purchase_order from `tabPurchase Receipt Item`
-			where parent in %(names)s order by idx""",
+			"""select i.parent, i.item_name, i.qty, i.uom, i.purchase_order, poi.qty as ordered_qty
+			from `tabPurchase Receipt Item` i
+			left join `tabPurchase Order Item` poi on poi.name = i.purchase_order_item
+			where i.parent in %(names)s order by i.idx""",
 			{"names": tuple(r.name for r in rows)},
 			as_dict=True,
 		):
-			lines.setdefault(i.parent, []).append({"text": i.item_name, "qty": flt(i.qty), "uom": i.uom})
+			lines.setdefault(i.parent, []).append(
+				{"text": i.item_name, "qty": flt(i.qty), "uom": i.uom, "ordered_qty": flt(i.ordered_qty)}
+			)
 			if i.purchase_order and i.purchase_order not in orders.setdefault(i.parent, []):
 				orders[i.parent].append(i.purchase_order)
 	out = []
@@ -947,6 +953,7 @@ def get_receipts(search=None, status=None, start=0):
 				"status": status,
 				"approval": "Approved" if r.docstatus in (1, 2) else status,
 				"reason": r.custom_rejection_reason if status == "Rejected" else None,
+				"decided_by": get_fullname(r.custom_approval_by) if r.custom_approval_by else "",
 				"requester": get_fullname(r.custom_quick_po_user) if r.custom_quick_po_user else "",
 				"mine": r.custom_quick_po_user == user,
 				"can_decide": approver and r.docstatus == 0 and status == "Pending",
@@ -1483,6 +1490,25 @@ def decide_order(name, action, modified, reason=None):
 		po.save()
 	frappe.enqueue(NOTIFY_DECISION, po=po.name, actor=frappe.session.user, enqueue_after_commit=True)
 	return {"name": po.name, "status": po.custom_approval_status}
+
+
+@frappe.whitelist()
+def find_order_no(supplier=None, order_no=None, exclude=None):
+	"""The order that already has this supplier order number, for the warning shown while typing.
+	check_order_no() is the real check when the number is saved."""
+	settings = _settings()
+	order_no = cstr(order_no).strip()[:140]
+	if not order_no or not supplier:
+		return None
+	found = frappe.db.sql(
+		"""select name from `tabPurchase Order`
+		where company = %(company)s and supplier = %(supplier)s and order_confirmation_no = %(no)s
+			and docstatus < 2 and ifnull(custom_approval_status, '') != 'Rejected'
+			and name != %(exclude)s
+		limit 1""",
+		{"company": settings.company, "supplier": cstr(supplier), "no": order_no, "exclude": cstr(exclude)},
+	)
+	return found[0][0] if found else None
 
 
 @frappe.whitelist(methods=["POST"])
