@@ -43,6 +43,8 @@ CUSTOM_FIELDS = {
 			"insert_after": "custom_approval_on", "read_only": 1, "no_copy": 1,
 			"depends_on": "custom_rejection_reason"},
 		{"fieldname": "custom_mode_of_payment", "fieldtype": "Link", "options": "Mode of Payment",
+			# Sales Order has a field of the same name (COD / Terms); without no_copy it lands here
+			"no_copy": 1,
 			"label": "Paid By (Quick PO)", "insert_after": "custom_rejection_reason", "read_only": 1,
 			"depends_on": "custom_quick_po", "description": "Record only. Posts nothing."},
 		{"fieldname": "custom_quick_po_note", "fieldtype": "Small Text", "label": "Quick PO Note",

@@ -29768,7 +29768,7 @@
   "modified": "2026-12-22 10:31:03.383790",
   "module": null,
   "name": "Purchase Order-custom_mode_of_payment",
-  "no_copy": 0,
+  "no_copy": 1,
   "non_negative": 0,
   "options": "Mode of Payment",
   "permlevel": 0,
