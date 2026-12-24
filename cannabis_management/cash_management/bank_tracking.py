@@ -16,7 +16,7 @@ TRANSFER_TYPE = "Bank Transfer"
 
 USER_ROLE = "Bank Ledger User"
 VIEW_ROLES = {USER_ROLE, "Accounts Manager", "System Manager"}
-ENTRY_ROLES = {USER_ROLE, "System Manager"}
+ENTRY_ROLES = {USER_ROLE}  # Administrator holds every role
 PROCESS_ROLES = {"Accounts Manager", "System Manager"}
 
 
