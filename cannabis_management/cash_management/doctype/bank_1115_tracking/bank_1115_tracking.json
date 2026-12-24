@@ -1,0 +1,245 @@
+{
+ "actions": [],
+ "autoname": "B1115-.YYYY.-.#####",
+ "creation": "2026-12-24 10:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "entered_by",
+  "transaction_date",
+  "money_in",
+  "money_out",
+  "column_break_1",
+  "transaction_type",
+  "invoice_number",
+  "business",
+  "bank_transfer",
+  "section_receipt",
+  "receipt",
+  "column_break_receipt",
+  "receipt_preview",
+  "transaction_notes",
+  "processed_section",
+  "processed",
+  "processed_by",
+  "processed_on",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "entered_by",
+   "fieldtype": "Link",
+   "ignore_user_permissions": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Entered By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "default": "Today",
+   "description": "Date the money moved in the bank.",
+   "fieldname": "transaction_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Transaction Date",
+   "reqd": 1
+  },
+  {
+   "description": "ONLY fill this out if money came into the bank.",
+   "fieldname": "money_in",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Money In"
+  },
+  {
+   "description": "ONLY fill this out if money left the bank.",
+   "fieldname": "money_out",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Money Out"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "transaction_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Transaction Type",
+   "options": "\nMotley - Hardware\nClient - Hardware\nClient Payment Towards Invoice\nFresh Frozen Procurement\nTolling Partner Payment\nMotley - Packaging\nLab Testing\nPayroll\nLab Consumables\nMarketing\nSeeds/Clones for Farm\nRent\nLab Setup\nLab Supplies\nCollecting OLD AR\nReimbursement\nOther\nOpening Balance\nBank Transfer",
+   "reqd": 1
+  },
+  {
+   "description": "Optional.",
+   "fieldname": "invoice_number",
+   "fieldtype": "Link",
+   "ignore_user_permissions": 1,
+   "label": "Invoice # (Sales Order)",
+   "options": "Sales Order"
+  },
+  {
+   "description": "Which company was this for?",
+   "fieldname": "business",
+   "fieldtype": "Link",
+   "ignore_user_permissions": 1,
+   "in_standard_filter": 1,
+   "label": "Business",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "depends_on": "bank_transfer",
+   "fieldname": "bank_transfer",
+   "fieldtype": "Link",
+   "label": "Bank Transfer",
+   "no_copy": 1,
+   "options": "Bank Transfer",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "section_receipt",
+   "fieldtype": "Section Break"
+  },
+  {
+   "description": "Upload the receipt, bank slip, etc.",
+   "fieldname": "receipt",
+   "fieldtype": "Attach",
+   "label": "Receipt"
+  },
+  {
+   "fieldname": "column_break_receipt",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "receipt_preview",
+   "fieldtype": "HTML",
+   "label": "Receipt Preview"
+  },
+  {
+   "description": "Add any additional notes here.",
+   "fieldname": "transaction_notes",
+   "fieldtype": "Small Text",
+   "label": "Transaction Notes",
+   "reqd": 1
+  },
+  {
+   "fieldname": "processed_section",
+   "fieldtype": "Section Break",
+   "label": "Finance",
+   "permlevel": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "description": "Ticked by Finance. It is only a mark and creates nothing.",
+   "fieldname": "processed",
+   "fieldtype": "Check",
+   "label": "Processed",
+   "no_copy": 1,
+   "permlevel": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "processed_by",
+   "fieldtype": "Link",
+   "ignore_user_permissions": 1,
+   "label": "Processed By",
+   "no_copy": 1,
+   "options": "User",
+   "permlevel": 1,
+   "read_only": 1
+  },
+  {
+   "allow_on_submit": 1,
+   "fieldname": "processed_on",
+   "fieldtype": "Datetime",
+   "label": "Processed On",
+   "no_copy": 1,
+   "permlevel": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Bank 1115 Tracking",
+   "print_hide": 1,
+   "read_only": 1
+  }
+ ],
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-12-24 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cash Management",
+ "name": "Bank 1115 Tracking",
+ "naming_rule": "Expression (old style)",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "amend": 1,
+   "cancel": 1,
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Bank Ledger User",
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "amend": 1,
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager"
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "Bank Ledger User"
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "System Manager",
+   "write": 1
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "Accounts Manager",
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "search_fields": "transaction_type,transaction_date",
+ "sort_field": "transaction_date",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

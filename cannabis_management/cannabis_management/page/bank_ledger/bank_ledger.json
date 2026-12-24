@@ -4,7 +4,7 @@
  "docstatus": 0,
  "doctype": "Page",
  "idx": 0,
- "modified": "2026-12-23 23:30:00.000000",
+ "modified": "2026-12-24 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Cannabis Management",
  "name": "bank-ledger",
@@ -12,10 +12,10 @@
  "page_name": "bank-ledger",
  "roles": [
   {
-   "role": "Accounts Manager"
+   "role": "Bank Ledger User"
   },
   {
-   "role": "Accounts User"
+   "role": "Accounts Manager"
   },
   {
    "role": "System Manager"

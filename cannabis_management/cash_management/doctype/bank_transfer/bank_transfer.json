@@ -1,0 +1,211 @@
+{
+ "actions": [],
+ "autoname": "BTR-.YYYY.-.#####",
+ "creation": "2026-12-24 10:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "from_bank",
+  "to_bank",
+  "amount",
+  "column_break_1",
+  "transaction_date",
+  "business",
+  "section_receipt",
+  "receipt",
+  "column_break_receipt",
+  "receipt_preview",
+  "transaction_notes",
+  "entries_section",
+  "from_doctype",
+  "from_entry",
+  "column_break_entries",
+  "to_doctype",
+  "to_entry",
+  "amended_from"
+ ],
+ "fields": [
+  {
+   "fieldname": "from_bank",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "From Bank",
+   "options": "\n7008\n1115\n0521\n6502",
+   "reqd": 1
+  },
+  {
+   "fieldname": "to_bank",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "To Bank",
+   "options": "\n7008\n1115\n0521\n6502",
+   "reqd": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Amount",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "Today",
+   "description": "Date the money moved between the banks.",
+   "fieldname": "transaction_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Transaction Date",
+   "reqd": 1
+  },
+  {
+   "description": "Which company was this for?",
+   "fieldname": "business",
+   "fieldtype": "Link",
+   "ignore_user_permissions": 1,
+   "in_standard_filter": 1,
+   "label": "Business",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "section_receipt",
+   "fieldtype": "Section Break"
+  },
+  {
+   "description": "Upload the receipt, bank slip, etc.",
+   "fieldname": "receipt",
+   "fieldtype": "Attach",
+   "label": "Receipt"
+  },
+  {
+   "fieldname": "column_break_receipt",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "receipt_preview",
+   "fieldtype": "HTML",
+   "label": "Receipt Preview"
+  },
+  {
+   "description": "Add any additional notes here.",
+   "fieldname": "transaction_notes",
+   "fieldtype": "Small Text",
+   "label": "Transaction Notes",
+   "reqd": 1
+  },
+  {
+   "depends_on": "from_entry",
+   "fieldname": "entries_section",
+   "fieldtype": "Section Break",
+   "label": "Entries"
+  },
+  {
+   "fieldname": "from_doctype",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "label": "Money Out Entry DocType",
+   "no_copy": 1,
+   "options": "DocType",
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "from_entry",
+   "fieldtype": "Dynamic Link",
+   "label": "Money Out Entry",
+   "no_copy": 1,
+   "options": "from_doctype",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_entries",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "to_doctype",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "label": "Money In Entry DocType",
+   "no_copy": 1,
+   "options": "DocType",
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "to_entry",
+   "fieldtype": "Dynamic Link",
+   "label": "Money In Entry",
+   "no_copy": 1,
+   "options": "to_doctype",
+   "read_only": 1
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Bank Transfer",
+   "print_hide": 1,
+   "read_only": 1
+  }
+ ],
+ "is_submittable": 1,
+ "links": [],
+ "modified": "2026-12-24 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Cash Management",
+ "name": "Bank Transfer",
+ "naming_rule": "Expression (old style)",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "amend": 1,
+   "cancel": 1,
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Bank Ledger User",
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "amend": 1,
+   "cancel": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "submit": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager"
+  }
+ ],
+ "row_format": "Dynamic",
+ "search_fields": "from_bank,to_bank,transaction_date",
+ "sort_field": "transaction_date",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

@@ -63,11 +63,21 @@ doctype_js = {
     "Job Card": "public/js/job_card.js",
     "Quotation": "public/js/quotation.js",
     "Warehouse": "public/js/warehouse.js",
+    "Bank 7008 Tracking": "public/js/bank_tracking.js",
+    "Bank 1115 Tracking": "public/js/bank_tracking.js",
+    "Bank 0521 Tracking": "public/js/bank_tracking.js",
+    "Bank 6502 Tracking": "public/js/bank_tracking.js",
+    "Bank Transfer": "public/js/bank_tracking.js",
 }
 doctype_list_js = {
     "Sales Invoice": "public/js/sales_invoice_list.js",
     "Sales Order": "public/js/sales_order_list.js",
     "Material Request": "public/js/material_request_list.js",
+    "Bank 7008 Tracking": "public/js/bank_tracking_list.js",
+    "Bank 1115 Tracking": "public/js/bank_tracking_list.js",
+    "Bank 0521 Tracking": "public/js/bank_tracking_list.js",
+    "Bank 6502 Tracking": "public/js/bank_tracking_list.js",
+    "Bank Transfer": "public/js/bank_tracking_list.js",
 }
 
 jinja = {
