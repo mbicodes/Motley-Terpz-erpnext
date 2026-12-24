@@ -1,4 +1,4 @@
-// the forms of the four bank doctypes and Bank Transfer (doctype_js in hooks.py). Loaded once per doctype, bound once.
+// the forms of the four bank doctypes and Inter Bank Transaction (doctype_js in hooks.py). Loaded once per doctype, bound once.
 (function () {
 	if (window.__bank_tracking_forms) return;
 	window.__bank_tracking_forms = true;
@@ -28,19 +28,19 @@
 			setup: function (frm) { cannabis.cash_tracking.setup(frm); }, // Sales Order search, as in cash
 			onload: function (frm) {
 				if (frm.is_new()) frm.doc.entered_by = frappe.session.user;
-				frm.ignore_doctypes_on_cancel_all = ['Bank Transfer'];
+				frm.ignore_doctypes_on_cancel_all = ['Inter Bank Transaction'];
 			},
 			refresh: function (frm) {
 				var field = frm.get_field('transaction_type');
 				if (!frm.doc.bank_transfer) {
-					frm.set_df_property('transaction_type', 'options', String(field.df.options).split('\n').filter(function (o) { return o !== 'Bank Transfer'; }).join('\n'));
+					frm.set_df_property('transaction_type', 'options', String(field.df.options).split('\n').filter(function (o) { return o !== 'Inter Bank Transaction'; }).join('\n'));
 				} else {
-					frm.set_df_property('transaction_type', 'options', '\nBank Transfer');
+					frm.set_df_property('transaction_type', 'options', '\nInter Bank Transaction');
 					// the transfer cancels and amends both of its entries
 					frm.page.clear_secondary_action();
 					if (frm.doc.docstatus === 2) frm.page.clear_primary_action();
-					frm.set_intro(__('Created by Bank Transfer {0}. To reverse it, cancel the transfer.',
-						['<a href="/app/bank-transfer/' + encodeURIComponent(frm.doc.bank_transfer) + '">' + frappe.utils.escape_html(frm.doc.bank_transfer) + '</a>']), 'blue');
+					frm.set_intro(__('Created by Inter Bank Transaction {0}. To reverse it, cancel the transfer.',
+						['<a href="/app/inter-bank-transaction/' + encodeURIComponent(frm.doc.bank_transfer) + '">' + frappe.utils.escape_html(frm.doc.bank_transfer) + '</a>']), 'blue');
 				}
 				if (frm.is_new()) frm.set_intro(__('Fill <b>Money In</b> or <b>Money Out</b>, never both.'), 'blue');
 				toggle_money(frm);
@@ -54,7 +54,7 @@
 		});
 	});
 
-	frappe.ui.form.on('Bank Transfer', {
+	frappe.ui.form.on('Inter Bank Transaction', {
 		onload: function (frm) {
 			frm.ignore_doctypes_on_cancel_all = BANKS;
 			if (frm.is_new()) { // an amended transfer makes its own two entries

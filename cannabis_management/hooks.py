@@ -67,7 +67,7 @@ doctype_js = {
     "Bank 1115 Tracking": "public/js/bank_tracking.js",
     "Bank 0521 Tracking": "public/js/bank_tracking.js",
     "Bank 6502 Tracking": "public/js/bank_tracking.js",
-    "Bank Transfer": "public/js/bank_tracking.js",
+    "Inter Bank Transaction": "public/js/bank_tracking.js",
 }
 doctype_list_js = {
     "Sales Invoice": "public/js/sales_invoice_list.js",
@@ -77,7 +77,7 @@ doctype_list_js = {
     "Bank 1115 Tracking": "public/js/bank_tracking_list.js",
     "Bank 0521 Tracking": "public/js/bank_tracking_list.js",
     "Bank 6502 Tracking": "public/js/bank_tracking_list.js",
-    "Bank Transfer": "public/js/bank_tracking_list.js",
+    "Inter Bank Transaction": "public/js/bank_tracking_list.js",
 }
 
 jinja = {

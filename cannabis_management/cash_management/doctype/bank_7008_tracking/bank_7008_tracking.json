@@ -70,7 +70,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Transaction Type",
-   "options": "\nMotley - Hardware\nClient - Hardware\nClient Payment Towards Invoice\nFresh Frozen Procurement\nTolling Partner Payment\nMotley - Packaging\nLab Testing\nPayroll\nLab Consumables\nMarketing\nSeeds/Clones for Farm\nRent\nLab Setup\nLab Supplies\nCollecting OLD AR\nReimbursement\nOther\nOpening Balance\nBank Transfer",
+   "options": "\nMotley - Hardware\nClient - Hardware\nClient Payment Towards Invoice\nFresh Frozen Procurement\nTolling Partner Payment\nMotley - Packaging\nLab Testing\nPayroll\nLab Consumables\nMarketing\nSeeds/Clones for Farm\nRent\nLab Setup\nLab Supplies\nCollecting OLD AR\nReimbursement\nOther\nOpening Balance\nInter Bank Transaction",
    "reqd": 1
   },
   {
@@ -95,9 +95,9 @@
    "depends_on": "bank_transfer",
    "fieldname": "bank_transfer",
    "fieldtype": "Link",
-   "label": "Bank Transfer",
+   "label": "Inter Bank Transaction",
    "no_copy": 1,
-   "options": "Bank Transfer",
+   "options": "Inter Bank Transaction",
    "read_only": 1,
    "search_index": 1
   },
@@ -175,7 +175,7 @@
  ],
  "is_submittable": 1,
  "links": [],
- "modified": "2026-12-24 19:00:00.000000",
+ "modified": "2026-12-24 23:00:00.000000",
  "modified_by": "Administrator",
  "module": "Cash Management",
  "name": "Bank 7008 Tracking",

@@ -58,7 +58,7 @@ class BankTracking {
 		<h1>${__('Bank Tracking')}</h1>
 		<div class="bkl-head"><div class="bkl-sub" data-p="sub"></div><div class="bkl-acts">
 			<span class="bkl-new" data-p="new"></span>
-			${this.d.can_create ? `<button class="bkl-b pri" data-a="new" data-v="Bank Transfer">+ ${__('Bank Transfer')}</button>` : ''}
+			${this.d.can_create ? `<button class="bkl-b pri" data-a="new" data-v="Inter Bank Transaction">+ ${__('Inter Bank Transaction')}</button>` : ''}
 			<button class="bkl-b" data-a="csv">↧ ${__('Export CSV')}</button>
 			<button class="bkl-b" data-a="refresh">↻ ${__('Refresh')}</button></div></div>
 		<div class="bkl-bar">

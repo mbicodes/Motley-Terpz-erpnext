@@ -151,17 +151,17 @@
    "fieldtype": "Link",
    "label": "Amended From",
    "no_copy": 1,
-   "options": "Bank Transfer",
+   "options": "Inter Bank Transaction",
    "print_hide": 1,
    "read_only": 1
   }
  ],
  "is_submittable": 1,
  "links": [],
- "modified": "2026-12-24 19:00:00.000000",
+ "modified": "2026-12-24 23:00:00.000000",
  "modified_by": "Administrator",
  "module": "Cash Management",
- "name": "Bank Transfer",
+ "name": "Inter Bank Transaction",
  "naming_rule": "Expression (old style)",
  "owner": "Administrator",
  "permissions": [

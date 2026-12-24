@@ -2,6 +2,7 @@
 cannabis_management.patches.install_matts_lab_dashboard
 cannabis_management.patches.create_credit_and_ar_module
 cannabis_management.patches.migrate_ar_case_to_single_case_model
+cannabis_management.patches.rename_bank_transfer
 
 [post_model_sync]
 cannabis_management.patches.install_quotation_approval

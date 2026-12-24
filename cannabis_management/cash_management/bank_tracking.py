@@ -12,7 +12,7 @@ BANKS = {
 	"6502": "Bank 6502 Tracking",
 }
 OPENING_TYPE = "Opening Balance"
-TRANSFER_TYPE = "Bank Transfer"
+TRANSFER_TYPE = "Inter Bank Transaction"
 
 USER_ROLE = "Bank Ledger User"
 VIEW_ROLES = {USER_ROLE, "Accounts Manager", "System Manager"}
@@ -44,8 +44,8 @@ class BankEntry(Document):
 	def before_cancel(self):
 		if self.bank_transfer and self.flags.bank_transfer != self.bank_transfer:
 			frappe.throw(
-				_("This entry was created by Bank Transfer {0}. Cancel the transfer instead.").format(
-					frappe.utils.get_link_to_form("Bank Transfer", self.bank_transfer)
+				_("This entry was created by Inter Bank Transaction {0}. Cancel the transfer instead.").format(
+					frappe.utils.get_link_to_form("Inter Bank Transaction", self.bank_transfer)
 				),
 				title=_("Cancel the Transfer"),
 			)
@@ -62,9 +62,9 @@ class BankEntry(Document):
 	def validate_transfer(self):
 		if self.transaction_type != TRANSFER_TYPE and not self.bank_transfer:
 			return
-		# the flag is set only by Bank Transfer itself
+		# the flag is set only by Inter Bank Transaction itself
 		if not self.flags.bank_transfer or self.flags.bank_transfer != self.bank_transfer:
-			frappe.throw(_("Bank Transfer entries are created only by a Bank Transfer. Use + Bank Transfer."))
+			frappe.throw(_("Inter Bank Transaction entries are created only by an Inter Bank Transaction. Use + Inter Bank Transaction."))
 
 	def validate_single_opening(self):
 		if self.transaction_type != OPENING_TYPE:

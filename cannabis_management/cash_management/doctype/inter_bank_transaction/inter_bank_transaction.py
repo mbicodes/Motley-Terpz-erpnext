@@ -6,7 +6,7 @@ from frappe.utils import flt
 from cannabis_management.cash_management.bank_tracking import BANKS, TRANSFER_TYPE
 
 
-class BankTransfer(Document):
+class InterBankTransaction(Document):
 	"""Money moved between two banks: one Money Out entry and one Money In entry. Posts nothing to accounts."""
 
 	def validate(self):
