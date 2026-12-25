@@ -1,0 +1,272 @@
+/* Public live menu (/live-menu).
+   Solid light purple page with a large faded Motley logo behind the menu;
+   cards are very light pink.
+   Does not use Desk theme variables. */
+
+.lm {
+	--ink: #141414;
+	--ink-2: #5c5c5c;
+	--ink-3: #8a8a8a;
+	--line: #e3e3e3;
+	--paper: #ffffff;
+	--tint: #f5f2f8;
+	--purple: #5b21b6;
+	max-width: 1240px;
+	margin: 0 auto;
+	padding: 28px 16px 64px;
+	color: var(--ink);
+	color-scheme: light;
+}
+.lm *, .lm *::before, .lm *::after { box-sizing: border-box; }
+
+/* header */
+.lm-head {
+	display: flex;
+	align-items: center;
+	gap: 20px;
+	padding-bottom: 20px;
+	border-bottom: 2px solid var(--ink);
+}
+.lm-logo { height: 64px; width: auto; }
+.lm-title {
+	margin: 0;
+	font-size: 30px;
+	font-weight: 800;
+	letter-spacing: -.01em;
+	color: var(--ink);
+}
+
+/* tabs + search */
+.lm-bar {
+	position: sticky;
+	top: 0;
+	z-index: 3;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px 24px;
+	margin-bottom: 4px;
+	padding: 0 14px;
+	background: var(--paper);
+	border-bottom: 1px solid var(--line);
+}
+.lm-tabs { display: flex; flex-wrap: wrap; gap: 4px 22px; }
+.lm-tab {
+	position: relative;
+	padding: 16px 0 14px;
+	border: 0;
+	background: none;
+	color: var(--ink-2);
+	font-size: 15px;
+	font-weight: 600;
+	cursor: pointer;
+}
+.lm-tab:hover { color: var(--ink); }
+.lm-tab:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+.lm-tab.is-active { color: var(--ink); }
+.lm-tab.is-active::after {
+	content: "";
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: -1px;
+	height: 3px;
+	background: var(--purple);
+}
+.lm-count { margin-left: 3px; font-weight: 500; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.lm-tab.is-active .lm-count { color: var(--purple); }
+.lm-count:empty { display: none; }
+.lm-search {
+	width: 220px;
+	margin-left: auto;
+	max-width: 100%;
+	padding: 8px 10px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--paper);
+	color: var(--ink);
+	font-size: 14px;
+}
+.lm-search:focus { outline: none; border-color: var(--purple); }
+
+/* tiers */
+.lm-tier { margin-top: 34px; }
+.lm-tier-head {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	padding-bottom: 8px;
+	border-bottom: 1px solid var(--line);
+}
+.lm-tier-head h2 { margin: 0; font-size: 21px; font-weight: 800; color: var(--ink); }
+.lm-tier-n { font-size: 13px; color: var(--ink-3); }
+.lm-tier-note { margin: 8px 0 0; font-size: 14px; color: var(--ink-2); }
+
+/* cards */
+.lm-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+	gap: 16px;
+	margin-top: 16px;
+}
+.lm-card {
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--paper);
+	overflow: hidden;
+}
+.lm-img {
+	position: relative;
+	aspect-ratio: 1 / 1;
+	display: grid;
+	place-items: center;
+	background: var(--tint);
+	border-bottom: 1px solid var(--line);
+}
+.lm-img { overflow: hidden; }
+.lm-img img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+/* no photo: the Motley logo, small and faded */
+.lm-img img.lm-ph { position: static; width: 58%; height: auto; object-fit: contain; opacity: .35; }
+/* Motley logo in the top-right corner of every product photo */
+.lm-img img.lm-mark {
+	position: absolute;
+	inset: 8px 8px auto auto;
+	width: 34%;
+	max-width: 96px;
+	height: auto;
+	object-fit: contain;
+	filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .45));
+	pointer-events: none;
+}
+.lm-mto {
+	position: absolute;
+	top: 8px;
+	left: 8px;
+	padding: 3px 7px;
+	border-radius: 4px;
+	background: var(--ink);
+	color: #fff;
+	font-size: 11px;
+	font-weight: 700;
+}
+.lm-info { display: flex; flex-direction: column; gap: 4px; padding: 12px; }
+.lm-name { margin: 0; font-size: 16px; font-weight: 700; line-height: 1.25; color: var(--ink); }
+.lm-meta { font-size: 12px; color: var(--ink-3); }
+
+.lm-nums {
+	display: grid;
+	grid-template-columns: 1fr 1fr 1.25fr;
+	margin: 8px 0 0;
+	border-top: 1px solid var(--line);
+}
+.lm-nums > div { padding: 8px 6px 0 0; }
+.lm-nums > div + div { padding-left: 8px; border-left: 1px solid var(--line); }
+.lm-nums dt {
+	margin: 0;
+	font-size: 10.5px;
+	font-weight: 600;
+	line-height: 1.2;
+	color: var(--ink-3);
+	text-transform: uppercase;
+	letter-spacing: .03em;
+}
+.lm-nums dd {
+	margin: 3px 0 0;
+	font-size: 15px;
+	font-weight: 700;
+	color: var(--ink);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.lm-nums dd small { margin-left: 2px; font-size: 11px; font-weight: 600; color: var(--ink-2); }
+.lm-nums .is-sell dt { color: var(--purple); }
+.lm-nums .is-sell dd { color: var(--purple); font-size: 16px; }
+.lm-nums .is-sell dd small { color: var(--purple); }
+
+.lm-note { margin: 8px 0 0; font-size: 12.5px; color: var(--ink-2); }
+
+.lm-card.is-skel { height: 330px; background: var(--tint); border-color: var(--tint); }
+
+.lm-empty {
+	margin: 40px 0;
+	padding: 36px 16px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	text-align: center;
+	color: var(--ink-2);
+}
+
+/* ── backdrop: solid light purple with a faded Motley logo ──────────── */
+
+body { background: #efe6fb !important; }
+/* the menu has its own logo header, so the website navbar and footer are hidden */
+.navbar, .web-footer, .footer, .page-breadcrumbs, .page-header-wrapper { display: none !important; }
+.page-content-wrapper, .page_content, main.container, .page-content-wrapper .container { background: transparent !important; }
+
+/* large faded logo, fixed in the middle of the screen */
+.lm-bgmark {
+	position: fixed;
+	top: 50%;
+	left: 50%;
+	z-index: 0;
+	width: min(78vw, 980px);
+	height: auto;
+	transform: translate(-50%, -50%) rotate(-8deg);
+	opacity: .12;
+	pointer-events: none;
+	user-select: none;
+}
+
+.lm { position: relative; z-index: 1; --purple: #5b21b6; }
+.lm-head { border-bottom-color: #c9b3ec; }
+.lm-title { color: #2a0f5c; }
+
+.lm-bar {
+	top: 10px;
+	margin-top: 18px;
+	border: 1px solid #ddccf5;
+	border-radius: 12px;
+	background: rgba(255, 255, 255, .8);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+}
+.lm-tab { color: #6b5a85; }
+.lm-tab:hover, .lm-tab.is-active { color: #2a0f5c; }
+.lm-tab.is-active::after { background: #7c3aed; bottom: 0; }
+.lm-count { color: #9a8ab3; }
+.lm-tab.is-active .lm-count { color: #7c3aed; }
+.lm-search,
+.lm-search:focus {
+	/* the website theme forces inputs white, so the text must be dark */
+	border-color: #ddccf5 !important;
+	background: #ffffff !important;
+	color: #1c1526 !important;
+	-webkit-text-fill-color: #1c1526;
+}
+.lm-search::placeholder { color: #8a7a92 !important; -webkit-text-fill-color: #8a7a92; opacity: 1; }
+.lm-search:focus { border-color: #7c3aed !important; box-shadow: 0 0 0 3px rgba(124, 58, 237, .18); }
+
+.lm-tier-head { border-bottom-color: #d6c4f1; }
+.lm-tier-head h2 { color: #2a0f5c; }
+.lm-tier-n, .lm-tier-note { color: #6b5a85; }
+.lm-card { background: #fff5fa; border-color: #f3d3e5; box-shadow: 0 6px 18px rgba(76, 29, 149, .1); }
+.lm-card .lm-img { background: #fde8f3; border-bottom-color: #f6d3e6; }
+.lm-card .lm-nums { border-top-color: #f6d3e6; }
+.lm-card .lm-nums > div + div { border-left-color: #f6d3e6; }
+.lm-card.is-skel { background: rgba(255, 255, 255, .5); border-color: #e6daf7; box-shadow: none; }
+.lm-empty { border-color: #d6c4f1; color: #4a3a66; background: rgba(255, 255, 255, .6); }
+
+@media (max-width: 640px) {
+	.lm-logo { height: 44px; }
+	.lm-title { font-size: 23px; }
+	.lm-tabs { gap: 0 16px; overflow-x: auto; flex-wrap: nowrap; width: 100%; }
+	.lm-tab { white-space: nowrap; }
+	.lm-search { width: 100%; margin: 0 0 10px; }
+	.lm-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+	.lm-nums { grid-template-columns: 1fr; }
+	.lm-nums > div { display: flex; justify-content: space-between; align-items: baseline; padding: 6px 0 0; }
+	.lm-nums > div + div { padding-left: 0; border-left: 0; }
+}

@@ -1,0 +1,33 @@
+{% extends "templates/web.html" %}
+
+{% block title %}{{ _("Live Menu") }}{% endblock %}
+
+{% block head_include %}
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% endblock %}
+
+{% block page_content %}
+<img class="lm-bgmark" src="/assets/cannabis_management/images/motley-logo.png" alt="" aria-hidden="true">
+<div class="lm" id="lm" data-categories='{{ categories | tojson }}'>
+
+  <header class="lm-head">
+    <img class="lm-logo" src="/assets/cannabis_management/images/motley-logo.png" alt="Motley Terpz">
+    <div class="lm-head-text">
+      <h1 class="lm-title">{{ _("Live Menu") }}</h1>
+    </div>
+  </header>
+
+  <div class="lm-bar">
+    <nav class="lm-tabs" id="lmTabs" role="tablist">
+      {% for c in categories %}
+      <button type="button" class="lm-tab" role="tab" data-cat="{{ c.key }}">
+        {{ c.title }} <span class="lm-count" data-count="{{ c.key }}"></span>
+      </button>
+      {% endfor %}
+    </nav>
+    <input type="search" class="lm-search" id="lmSearch" placeholder="{{ _('Search strains') }}" aria-label="{{ _('Search strains') }}">
+  </div>
+
+  <main id="lmBody" aria-live="polite"></main>
+</div>
+{% endblock %}
