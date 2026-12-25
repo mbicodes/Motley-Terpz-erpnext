@@ -64,7 +64,7 @@ class BankTracking {
 		<h1>${__('Bank Tracking')}</h1>
 		<div class="bkl-head"><div class="bkl-sub" data-p="sub"></div><div class="bkl-acts">
 			<span class="bkl-new" data-p="new"></span>
-			${this.d.can_create ? `<button class="bkl-b pri" data-a="new" data-v="Inter Bank Transaction">+ ${__('Inter Bank Transaction')}</button>` : ''}
+			${this.d.can_create ? `<button class="bkl-b pri" data-list data-a="new" data-v="Inter Bank Transaction">+ ${__('Inter Bank Transaction')}</button>` : ''}
 			<button class="bkl-b" data-a="csv">↧ ${__('Export CSV')}</button>
 			<button class="bkl-b" data-a="refresh">↻ ${__('Refresh')}</button></div></div>
 		<div class="bkl-bar">
@@ -90,7 +90,7 @@ class BankTracking {
 			.map(([v, l]) => `<option value="${esc(v)}"${v === s.user ? ' selected' : ''}>${esc(l)}</option>`).join(''));
 		this.$p('banks').html([['', __('Dashboard')]].concat(this.d.banks.map(b => [b[0], b[0]]))
 			.map(([v, l]) => `<button class="bkl-pill" data-a="bank" data-v="${v}" aria-pressed="${v === s.bank}">${esc(l)}</button>`).join(''));
-		this.$p('new').html(!this.d.can_create ? '' : this.d.banks.filter(b => !s.bank || b[0] === s.bank)
+		this.$p('new').html(!this.d.can_create ? '' : this.d.banks.filter(b => b[0] === s.bank) // none on the Dashboard
 			.map(([b, dt]) => `<button class="bkl-b pri" data-a="new" data-v="${esc(dt)}">+ ${__('Bank {0}', [b])}</button>`).join(''));
 		this.$p('sub').text(s.bank ? __('Bank {0} entries', [s.bank]) : __('Summary of all banks'));
 		this.$r.find('[data-list]').toggle(!!s.bank);
