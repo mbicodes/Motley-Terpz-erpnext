@@ -76,7 +76,7 @@ class UserAccess {
 			via.add(role);
 		}
 		const sum = mask | own;
-		if (mask_only) return sum;
+		if (mask_only) return mask; // rights limited to own records do not open a report
 		if (!(sum & (READ | WRITE | CREATE))) return null;
 		const need = WRITE | CREATE | DELETE | (t.sub ? SUBMIT | CANCEL : 0);
 		const level = (mask & need) === need ? 'full' : sum & (WRITE | CREATE | DELETE | SUBMIT | CANCEL) ? 'edit' : 'view';

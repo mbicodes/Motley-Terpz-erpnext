@@ -8,6 +8,8 @@ VIEW_ROLE = "Access Monitor User"  # also the only role on the Page record
 
 # Bit order is shared with user_access.js
 RIGHTS = ("read", "write", "create", "delete", "submit", "cancel", "amend", "export", "print", "report")
+# Frappe always uses the standard rows of these, see Meta.set_custom_permissions
+STANDARD_ONLY = ("DocType", "DocField", "DocPerm", "Custom DocPerm")
 
 
 def roles_by_parent(parenttype):
@@ -60,6 +62,8 @@ def get_access():
 	for table in ("DocPerm", "Custom DocPerm"):
 		rows = {}
 		for p in frappe.get_all(table, filters={"permlevel": 0}, fields=["*"]):
+			if table == "Custom DocPerm" and p.parent in STANDARD_ONLY:
+				continue
 			mask = sum(1 << i for i, right in enumerate(RIGHTS) if cint(p.get(right)))
 			rows.setdefault(p.parent, []).append([ids([p.role])[0], mask, cint(p.if_owner)])
 		perms.update(rows)
