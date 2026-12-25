@@ -73,7 +73,7 @@ class BankTracking {
 			<label class="bkl-grp" data-list><span class="lab">${__('From')}</span><input type="date" data-k="d1"></label>
 			<label class="bkl-grp" data-list><span class="lab">${__('To')}</span><input type="date" data-k="d2"></label>
 		</div>
-		<div class="bkl-cards" data-p="cards"></div>
+		<div class="bkl-cards" data-p="cards" data-list></div>
 		<div data-p="dash"></div>
 		<div class="bkl-tbl" data-list><div class="bkl-scroll"><table><thead>
 			<tr>${cols.map(c => th(c[1], c[2], c[3])).join('')}${th(__('Processed'), 6)}</tr>
@@ -104,11 +104,11 @@ class BankTracking {
 	// opening + in - out = balance. Transfers between the own banks are kept apart: they only move money, in total they are zero
 	r_dash() {
 		const blank = () => ({ open: 0, in: 0, out: 0, tin: 0, tout: 0, n: 0, last: '' });
-		const banks = Object.fromEntries(this.d.banks.map(b => [b[0], blank()])), months = {}, types = {}, all = blank();
+		const banks = Object.fromEntries(this.d.banks.map(b => [b[0], blank()])), months = {}, types = {};
 		const bal = x => cents(x.open + x.in - x.out + x.tin - x.tout);
 		for (const r of this.d.rows) {
 			const m = months[r.date.slice(0, 7)] ??= blank(), tr = r.type === TRANSFER, op = r.type === OPENING;
-			for (const x of [banks[r.bank], m, all]) {
+			for (const x of [banks[r.bank], m]) {
 				x[op ? 'open' : tr ? 'tin' : 'in'] += op ? r.money_in - r.money_out : r.money_in;
 				if (!op) x[tr ? 'tout' : 'out'] += r.money_out;
 				x.n++;
@@ -116,9 +116,6 @@ class BankTracking {
 			}
 			if (!tr && !op) { const t = types[r.type] ??= blank(); t.in += r.money_in; t.out += r.money_out; t.n++; }
 		}
-		const total = bal(all);
-		this.cards([[total < 0 ? 'net neg' : 'net', __('Total Balance'), usd(total)], ['count', __('Opening Balance'), usd(cents(all.open))],
-			['in', __('Money In'), usd(cents(all.in))], ['out', __('Money Out'), usd(cents(all.out))]]);
 		const line = (l, v) => `<div><dt>${esc(l)}</dt><dd>${usd(cents(v))}</dd></div>`;
 		const table = (title, cols, rows) => `<section><h2>${esc(title)}</h2><div class="bkl-tbl"><div class="bkl-scroll"><table class="sm"><thead><tr>${
 			cols.map((c, i) => `<th scope="col"${i ? ' class="n"' : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div></div></section>`;
