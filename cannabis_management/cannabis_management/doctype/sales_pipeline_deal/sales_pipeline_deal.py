@@ -227,6 +227,11 @@ class SalesPipelineDeal(Document):
 			frappe.throw(_("Please set a Next Follow-up date. It is required for deals in {0}.").format(st.name))
 		if st.is_closed and not st.is_won and not (self.lost_reason or "").strip():
 			frappe.throw(_("Please enter a Lost Reason before moving this deal to {0}.").format(st.name))
+		if moved and st.is_closed and before:
+			# a closed deal has nothing to follow up: Won clears the date; Lost keeps only a win-back date
+			# entered with the move (the old follow-up date is dropped)
+			if st.is_won or str(self.next_step_due or "") == str(before.next_step_due or ""):
+				self.next_step_due = None
 		if st.is_closed and st.is_won and self.is_vendor():
 			if not self.supplier:
 				frappe.throw(_("Please link a Supplier before moving this deal to {0}.").format(st.name))
@@ -302,14 +307,14 @@ class SalesPipelineDeal(Document):
 		sales_ops_calendar.queue_deal(self.name)
 
 	def _promote_account(self, s, before):
-		"""A won deal makes its account a customer (Lead, Qualified Lead, Dormant or Lost -> Active Customer)."""
+		"""A won deal makes its account a recurring buyer (Lead, Qualified Lead, Hot Lead, Dormant or Lost ->
+		Recurring Customer; Active Vendor on the Vendors side)."""
 		won = sales_ops.won_stage(s)
-		target = sales_ops.customer_status(s)
+		target = sales_ops.recurring_status(s)
 		if not (won and target and self.pipeline_account and self.stage == won.name and (not before or before.stage != won.name)):
 			return
 		current = frappe.db.get_value(sales_ops.ACCOUNT, self.pipeline_account, "lead_status")
-		st = sales_ops.status_info(s, current)
-		if st and st.is_active_customer:
+		if current == target.name:
 			return
 		acc = frappe.get_doc(sales_ops.ACCOUNT, self.pipeline_account)
 		acc.lead_status = target.name

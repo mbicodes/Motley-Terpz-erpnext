@@ -1029,3 +1029,12 @@ input[type="number"].sob-cell-in { min-width: 96px; font-variant-numeric: tabula
 .sob[data-side="vendor"] .sob-bg { filter: hue-rotate(-115deg) saturate(.85); }
 .sob-vtype { background: var(--sob-accent-soft); color: var(--sob-accent); font-weight: 600; }
 @media (max-width: 767px) { .sob-sides .lg-item { flex: 1; } }
+
+/* List view: row checkboxes in the pinned Account column, Change selected */
+.sob-table .sob-th-in, .sob-table .sob-td-in { display: flex; align-items: center; gap: 8px; }
+.sob-table .sob-th-in { padding-left: 12px; }
+.sob-table .sob-th-in button { padding-left: 0; }
+.sob-table .sob-td-in > span { overflow: hidden; text-overflow: ellipsis; }
+.sob-table .sob-row-pick { margin: 0; flex: none; width: 15px; height: 15px; cursor: pointer; accent-color: var(--sob-accent, #2563eb); }
+.sob-table tbody tr.picked td { background-color: color-mix(in srgb, var(--sob-accent-soft) 70%, var(--sob-surface)); }
+.sob-table tbody tr.picked td.pin { background: linear-gradient(var(--sob-accent-soft), var(--sob-accent-soft)), var(--sob-surface); }

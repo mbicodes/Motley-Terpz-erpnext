@@ -268,6 +268,9 @@
 			// merge duplicates into one new record: leads on Leads, deals on Deals
 			this.$merge_btn = page.add_button(__('Merge'), () => this.merge_records(this.state.board === 'lead' ? 'lead' : 'deal'));
 			this.$merge_btn.hide();
+			// Leads board: groups of accounts that look like the same buyer, each with Merge
+			this.$dup_btn = page.add_button(__('Duplicates'), () => this.show_duplicates());
+			this.$dup_btn.hide();
 			page.add_button(__('Export'), () => this.export_xlsx());
 			// the ⋯ menu follows the board: Lead List on Leads, Deal List on Deals
 			this.$menu_deals = page.add_menu_item(__('Deal List'), () => frappe.set_route('List', DT));
@@ -636,7 +639,7 @@
 		// overdue follow-ups first, then the biggest monthly potential
 		sorted_accs(list) {
 			const today = this.data.today;
-			const late = a => (a.next_step_due && a.next_step_due < today && !a.is_closed ? 0 : 1);
+			const late = a => (a.next_step_due && a.next_step_due < today && !a.is_closed && !a.followup_done ? 0 : 1);
 			return list.slice().sort((a, b) => (late(a) - late(b)) || ((+b.monthly_potential || 0) - (+a.monthly_potential || 0)) ||
 				String(a.account).localeCompare(String(b.account)));
 		}
@@ -921,6 +924,7 @@
 			const lead = this.state.board === 'lead';
 			if (this.$crm_btn) this.$crm_btn.toggle(lead && !!this.data.can_import_crm_lead);
 			if (this.$merge_btn) this.$merge_btn.toggle(lead ? !!this.data.can_merge_accounts : !!this.data.can_merge_deals);
+			if (this.$dup_btn) this.$dup_btn.toggle(lead && !!this.data.can_merge_accounts);
 			if (this.$menu_deals && this.$menu_deals.closest) this.$menu_deals.closest('li').toggle(!lead);
 			if (this.$menu_leads && this.$menu_leads.closest) this.$menu_leads.closest('li').toggle(lead);
 			const key = (lead ? 'lead' : 'deal') + this.state.side;
@@ -1177,6 +1181,7 @@
 					${body}
 					${deals.length ? `<div class="sob-card-deals">${deals.join('')}</div>` : ''}
 					${this.vend() ? `<div class="sob-card-meta">${a.last_purchase ? esc(__('Last purchase {0}', [fdate(a.last_purchase)])) : esc(__('No purchases yet'))}</div>` : ''}
+					${!this.vend() && (a.is_customer || /dormant/i.test(a.lead_status || '')) ? `<div class="sob-card-meta" data-tip="${esc(__('Latest invoice or open sales order. Recurring customers move to Dormant after 30 days without one'))}">${a.last_order ? esc(__('Last order {0}', [fdate(a.last_order)])) : esc(__('No orders yet'))}</div>` : ''}
 					${this.next_date_line(a)}
 					${flags ? `<div class="sob-badges">${flags}</div>` : ''}
 					${this.acc_acts(a)}
@@ -1293,7 +1298,7 @@
 				const items = list.filter(d => (this.own(d) || NONE) === c.id || shared(d))
 					.sort((a, b) => order(this.stage_name(a)) - order(this.stage_name(b)) ||
 						(acc ? (+b.monthly_potential || 0) - (+a.monthly_potential || 0) : this.prio_rank(a.priority) - this.prio_rank(b.priority)));
-				const overdue = items.filter(d => !d.is_closed && d.next_step_due && d.next_step_due < today).length;
+				const overdue = items.filter(d => !d.is_closed && !d.followup_done && d.next_step_due && d.next_step_due < today).length;
 				const unassigned = c.id === NONE;
 				return `
 					<section class="sob-col sob-owner-col${unassigned && items.length ? ' warn' : ''}" ${unassigned ? '' : `data-drop-owner="${esc(c.id)}"`} aria-label="${esc(c.name)}">
@@ -1402,7 +1407,7 @@
 			list.forEach(d => types.forEach(e => {
 				const v = d[e.field];
 				if (!v) return;
-				const overdue = e.key === 'followup' && !d.is_closed && v < today;
+				const overdue = e.key === 'followup' && !d.is_closed && !d.followup_done && v < today;
 				out.push({ d, e, date: overdue ? today : v, real: v, overdue });
 			}));
 			return out;
@@ -1536,7 +1541,7 @@
 			if (!this.lines_of(d).some(l => l.product_line) && !d.product_line) n.push('product_line');
 			if (!+d.deal_value) n.push('deal_value', 'total_grams', 'price_per_gram');
 			const st = this.stage(d.stage) || {};
-			if (st.name && st.name !== this.s.first_stage && !d.next_step_due) n.push('next_step_due');
+			if (st.name && !st.no_followup && st.name !== this.s.first_stage && !d.next_step_due) n.push('next_step_due');
 			if (!d.contact_name) n.push('contact_name');
 			if (!d.phone && !d.email && !d.customer_email) n.push('phone', 'email');
 			return n;
@@ -1640,7 +1645,7 @@
 			const kls = (c, d) => [
 				['num', 'money', 'money2', 'pct', 'qty', 'dqty', 'dprice'].includes(c[2]) ? 'r' : '',
 				['money', 'money2'].includes(c[2]) ? 'money' : '',
-				d && c[0] === 'next_step_due' && !d.is_closed && d.next_step_due && d.next_step_due < today ? 'late' : '',
+				d && c[0] === 'next_step_due' && !d.is_closed && !d.followup_done && d.next_step_due && d.next_step_due < today ? 'late' : '',
 				d && editable(d, c) ? 'ed' : '',
 				d && this.need_of(d).includes(c[0]) ? 'need' : '',
 				c[0] === 'account' ? 'pin' : '',
@@ -1654,6 +1659,15 @@
 			} : null;
 			const left = $v.find('.sob-table-wrap').scrollLeft() || 0;
 			const picked = acc ? this.acc_cols : this.cols;
+			// row checkboxes (in the pinned Account cell) for changing several rows at once
+			const bulk = acc ? !!this.data.can_write_account : !!this.data.can_write;
+			const bsel = this.bulk_sel(acc, rows);
+			const all_on = rows.length && rows.every(d => bsel.has(d.name));
+			const pick = d => bulk ? `<input type="checkbox" class="sob-row-pick" data-pick="${esc(d.name)}"${bsel.has(d.name) ? ' checked' : ''} aria-label="${esc(__('Select {0}', [d.account]))}">` : '';
+			const head = c => c[0] === 'account' && bulk
+				? `<div class="sob-th-in"><input type="checkbox" class="sob-row-pick" data-pick-all${all_on ? ' checked' : ''} aria-label="${esc(__('Select all rows'))}"><button type="button" data-sort="${c[0]}" class="${sk === c[0] ? 'on' : ''}">${esc(__(c[1]))}${arrow(c)}</button></div>`
+				: `<button type="button" data-sort="${c[0]}" class="${sk === c[0] ? 'on' : ''}">${esc(__(c[1]))}${arrow(c)}</button>`;
+			const td = (d, c) => c[0] === 'account' && bulk ? `<div class="sob-td-in">${pick(d)}<span>${cell(d, c)}</span></div>` : cell(d, c);
 			const what = acc ? __('owner, contact, phone or email, volume') : __('owner, product, value, follow-up, contact, phone or email');
 			// replacing a focused, edited input makes the browser fire "change" with a half-typed value: ignore it
 			this._list_rendering = true;
@@ -1661,6 +1675,9 @@
 				<div class="sob-list-bar">
 					<span class="sob-muted">${pl(rows.length, acc ? __('account') : __('deal'), acc ? __('accounts') : __('deals'))}${s.need ? ' ' + __('with missing info') : ''}</span>
 					<div class="sob-list-acts">
+						${bsel.size ? `<span class="sob-muted">${esc(__('{0} selected', [bsel.size]))}</span>
+							<button type="button" class="sob-btn sm primary" data-act="bulk-edit" data-tip="${esc(acc ? __('Set the follow-up date, relationship manager or lead status of the selected rows') : __('Set the follow-up date, owner or stage of the selected rows'))}">${__('Change selected')}</button>
+							<button type="button" class="sob-btn sm" data-act="bulk-clear">${__('Clear selection')}</button>` : ''}
 						<button type="button" class="sob-btn sm${s.need ? ' primary' : ''}" data-act="need" aria-pressed="${!!s.need}"
 							data-tip="${esc(__('Only the rows that still need: {0}. Those cells are tinted', [what]))}">${__('Missing info')} · ${n0(gaps)}</button>
 						<div class="sob-colpick">
@@ -1673,8 +1690,8 @@
 					</div>
 				</div>
 				<div class="sob-table-wrap"><table class="sob-table">
-					<thead><tr>${cols.map(c => `<th class="${kls(c)}"><button type="button" data-sort="${c[0]}" class="${sk === c[0] ? 'on' : ''}">${esc(__(c[1]))}${arrow(c)}</button></th>`).join('')}</tr></thead>
-					<tbody>${rows.map(d => `<tr data-open="${esc(d.name)}" class="${s.sel === d.name ? 'sel' : ''}${this.busy[d.name] ? ' busy' : ''}">${cols.map(c => `<td class="${kls(c, d)}">${cell(d, c)}</td>`).join('')}</tr>`).join('') ||
+					<thead><tr>${cols.map(c => `<th class="${kls(c)}">${head(c)}</th>`).join('')}</tr></thead>
+					<tbody>${rows.map(d => `<tr data-open="${esc(d.name)}" class="${s.sel === d.name ? 'sel' : ''}${bsel.has(d.name) ? ' picked' : ''}${this.busy[d.name] ? ' busy' : ''}">${cols.map(c => `<td class="${kls(c, d)}">${td(d, c)}</td>`).join('')}</tr>`).join('') ||
 						`<tr><td colspan="${cols.length}" class="sob-empty">${s.need ? __('Nothing missing. Every row has the details it needs') : acc ? __('No accounts match these filters') : __('No deals match these filters')}</td></tr>`}</tbody>
 					<tfoot><tr>${totals.map((t, i) => `<td class="${kls(cols[i])}">${esc(t)}</td>`).join('')}</tr></tfoot>
 				</table></div>`);
@@ -1688,6 +1705,61 @@
 					if (keep.range) { try { el.setSelectionRange(keep.range[0], keep.range[1]); } catch (x) { /* date / number inputs */ } }
 				}
 			}
+		}
+
+		// List view selection, per board; rows filtered out of the list drop out of it
+		bulk_sel(acc, rows) {
+			this._bulk = this._bulk || { deal: new Set(), lead: new Set() };
+			const set = this._bulk[acc ? 'lead' : 'deal'];
+			if (rows) {
+				const shown = new Set(rows.map(d => d.name));
+				Array.from(set).forEach(n => { if (!shown.has(n)) set.delete(n); });
+			}
+			return set;
+		}
+
+		bulk_edit() {
+			const acc = this.state.board === 'lead';
+			const names = Array.from(this.bulk_sel(acc));
+			if (!names.length) return;
+			const sts = this.stages_of(acc ? 'lead' : 'deal');
+			const lost = acc ? null : this.lost_stage();
+			const owners = [['', __('Keep as is')]].concat((this.data.is_manager ? (this.s.owners || []) : (this.s.owners || []).filter(o => o.user === this.data.user)).map(o => [o.user, o.name]));
+			const can_owner = acc ? this.data.is_manager : true;
+			const fields = [
+				{ fieldtype: 'HTML', options: `<p class="text-muted">${esc(__('Only what you fill in changes. Every record is checked with the usual rules; any that cannot take the change are listed afterwards.'))}</p>` },
+				{ fieldname: 'next_step_due', fieldtype: 'Date', label: __('Next Follow-up') },
+				{ fieldname: 'stage', fieldtype: 'Select', label: acc ? __('Lead status') : __('Stage'), options: [{ value: '', label: __('Keep as is') }].concat(sts.map(x => ({ value: x.name, label: __(x.name) }))) },
+			];
+			if (can_owner) fields.push({ fieldname: 'owner', fieldtype: 'Select', label: acc ? __('Relationship manager') : __('Owner'), options: owners.map(o => ({ value: o[0], label: o[1] })) });
+			if (lost) fields.push({ fieldname: 'lost_reason', fieldtype: 'Small Text', label: __('Lost Reason'), depends_on: `eval:doc.stage === ${JSON.stringify(lost.name)}`, mandatory_depends_on: `eval:doc.stage === ${JSON.stringify(lost.name)}` });
+			const dlg = new frappe.ui.Dialog({
+				title: acc ? __('Change {0} leads', [names.length]) : __('Change {0} deals', [names.length]),
+				fields,
+				primary_action_label: __('Apply'),
+				primary_action: v => {
+					const values = {};
+					if (v.next_step_due) values.next_step_due = v.next_step_due;
+					if (v.stage) values[acc ? 'lead_status' : 'stage'] = v.stage;
+					if (v.owner) values[acc ? 'account_owner' : 'deal_owner'] = v.owner;
+					if (!acc && lost && v.stage === lost.name) values.lost_reason = v.lost_reason;
+					if (!Object.keys(values).length) { frappe.msgprint(__('Fill in at least one field to change.')); return; }
+					dlg.disable_primary_action();
+					frappe.xcall(M + 'bulk_update', { names, values, doctype: acc ? ACC_DT : DT }).then(r => {
+						dlg.hide();
+						const set = this.bulk_sel(acc);
+						(r.done || []).forEach(n => set.delete(n));
+						if ((r.done || []).length) frappe.show_alert({ message: __('{0} changed', [r.done.length]), indicator: 'green' });
+						if ((r.failed || []).length) {
+							frappe.msgprint({ title: __('{0} not changed', [r.failed.length]), indicator: 'orange',
+								message: `<ul>${r.failed.map(f => `<li><b>${esc(f.account)}</b>: ${esc(f.error)}</li>`).join('')}</ul>
+									<p class="text-muted">${esc(__('They stay selected so you can fix them and try again.'))}</p>` });
+						}
+						this.load();
+					}).catch(() => dlg.enable_primary_action());
+				},
+			});
+			dlg.show();
 		}
 
 		owner_choices(d) {
@@ -2051,14 +2123,15 @@
 				<div class="sob-tile"><span>${__('Invoices')}</span><b>${n0(t.count)}</b></div>
 				<div class="sob-tile${t.outstanding >= 1 ? ' due' : ''}"><span>${__('Outstanding')}</span><b>${usd(t.outstanding)}</b></div>
 				<div class="sob-tile"><span>${__('Last bought')}</span><b>${t.last ? esc(fdate(t.last)) : '—'}</b></div>
+				${t.open_orders ? `<div class="sob-tile" data-tip="${esc(__('Submitted sales orders not invoiced or delivered yet'))}"><span>${__('Open orders')}</span><b>${n0(t.open_orders)} · ${usd(t.open_order_value)}</b></div>` : ''}
 			</div>`;
 		}
 
 		inv_rows(r, limit) {
 			const list = limit ? r.invoices.slice(0, limit) : r.invoices;
 			const multi = (r.totals || {}).companies > 1;
-			const route = r.vendor ? (r._receipts ? 'purchase-receipt' : 'purchase-invoice') : 'sales-invoice';
-			const no = i => ((r._receipts ? r.can_open_receipt : r.can_open) ? `<a href="/app/${route}/${encodeURIComponent(i.name)}">${esc(i.name)}</a>` : esc(i.name));
+			const route = r.vendor ? (r._receipts ? 'purchase-receipt' : 'purchase-invoice') : (r._orders ? 'sales-order' : 'sales-invoice');
+			const no = i => ((r._receipts ? r.can_open_receipt : r._orders ? r.can_open_order : r.can_open) ? `<a href="/app/${route}/${encodeURIComponent(i.name)}">${esc(i.name)}</a>` : esc(i.name));
 			return `<div class="sob-inv">${list.map(i => {
 				const meta = [multi ? i.company : '', i.due && !i.is_return ? __('Due {0}', [fdate(i.due)]) : '', i.outstanding >= 1 ? __('{0} outstanding', [usd(i.outstanding)]) : '']
 					.filter(Boolean).map(esc).join(' · ');
@@ -2089,8 +2162,10 @@
 			if (!r) body = `<div class="sob-hist-note sob-muted">${__('Loading invoices…')}</div>`;
 			else if (r.error) body = `<div class="sob-hist-note sob-muted">${__('The purchase history could not be loaded')}</div>`;
 			else if (!r.customer) body = `<div class="sob-hist-note sob-muted">${__('No purchases yet. This lead is not a customer.')}</div>`;
-			else if (!r.invoices.length) body = `<div class="sob-hist-note sob-muted">${__('{0} has no invoices yet', [esc(r.customer_title)])}</div>`;
-			else {
+			else if (!r.invoices.length && !(r.orders || []).length) body = `<div class="sob-hist-note sob-muted">${__('{0} has no invoices yet', [esc(r.customer_title)])}</div>`;
+			else if (!r.invoices.length) {
+				return `<section class="sob-hist">${head()}${this.hist_tiles(r)}${this.inv_rows(Object.assign({}, r, { invoices: r.orders, _orders: true }), 3)}</section>`;
+			} else {
 				const more = r.invoices.length > 3 ? `<button type="button" class="sob-link" data-tab="purchases">${__('All {0} invoices', [r.invoices.length])}</button>` : '';
 				return `<section class="sob-hist">${head(more)}${this.hist_tiles(r)}${this.inv_rows(r, 3)}</section>`;
 			}
@@ -2104,7 +2179,7 @@
 			if (!r) return `<div class="sob-muted">${__('Loading invoices…')}</div>`;
 			if (r.error) return `<div class="sob-empty">${__('The purchase history could not be loaded')}</div>`;
 			if (!r.customer) return `<div class="sob-empty">${__('No purchases yet. This lead is not a customer.')}</div>`;
-			if (!r.invoices.length) return `<div class="sob-empty">${__('{0} has no invoices yet', [esc(r.customer_title)])}</div>`;
+			if (!r.invoices.length && !(r.orders || []).length) return `<div class="sob-empty">${__('{0} has no invoices yet', [esc(r.customer_title)])}</div>`;
 			const t = r.totals;
 			const sub = [r.via_lead ? __('Customer created from this lead') : '', t.first ? __('Buying since {0}', [fdate(t.first)]) : '',
 				t.returns ? __('{0} returns', [t.returns]) : ''].filter(Boolean).map(esc).join(' · ');
@@ -2120,10 +2195,15 @@
 					<table class="sob-mini"><thead><tr><th>${__('Product')}</th><th class="r">${__('Quantity')}</th><th class="r money">${__('Amount')}</th></tr></thead>
 						<tbody>${r.by_line.map(x => `<tr><td>${esc(x.label)}</td><td class="r">${qty(x)}</td><td class="r money">${usd(x.amount)}</td></tr>`).join('')}</tbody></table>
 				</div>
+				${(r.orders || []).length ? `<div class="sob-block">
+					<div class="sob-cap">${__('Open sales orders')}</div>
+					<div class="sob-muted">${__('Entered but not invoiced or delivered yet. They count toward Last bought.')}</div>
+					${this.inv_rows(Object.assign({}, r, { invoices: r.orders, _orders: true }))}
+				</div>` : ''}
 				<div class="sob-block">
 					<div class="sob-cap">${this.L(__('Invoices'), __('Purchase Invoices'))}</div>
 					<div class="sob-muted">${__('Newest first. Open a row for its items.')}</div>
-					${this.inv_rows(r)}
+					${r.invoices.length ? this.inv_rows(r) : `<div class="sob-muted">${__('No invoices yet')}</div>`}
 				</div>
 				${r.vendor ? `<div class="sob-block">
 					<div class="sob-cap">${__('Purchase Receipts')}</div>
@@ -2756,7 +2836,7 @@
 			const st = this.stage(next.stage) || {};
 			const need = [];
 			if (!next.deal_owner) need.push('deal_owner');
-			if (st.name && !st.is_closed && st.name !== this.s.first_stage && !next.next_step_due) need.push('next_step_due');
+			if (st.name && !st.is_closed && !st.no_followup && st.name !== this.s.first_stage && !next.next_step_due) need.push('next_step_due');
 			if (st.is_closed && !st.is_won && !(next.lost_reason || '').trim()) need.push('lost_reason');
 			if (st.is_closed && st.is_won && !this.vend() && !next.customer) need.push('customer');
 			if (st.is_closed && st.is_won && this.vend() && !next.supplier) need.push('supplier');
@@ -3242,7 +3322,7 @@
 			const picks = [[__('Today'), today], [__('Tomorrow'), addDays(today, 1)], [__('In 3 days'), addDays(today, 3)],
 				[__('Next Monday'), nextMonday], [__('In 2 weeks'), addDays(today, 14)]];
 			const cur = d.next_step_due;
-			const over = cur && cur < this.data.today && !d.is_closed;
+			const over = cur && cur < this.data.today && !d.is_closed && !d.followup_done;
 			return `
 				<div class="sob-pop-now${over ? ' over' : ''}">${cur ? (over ? __('Overdue since {0}', [nice(cur)]) : __('Now {0}', [nice(cur)])) : __('No follow-up set')}</div>
 				<div class="sob-pop-list">${picks.filter((p, i) => picks.findIndex(q => key(q[1]) === key(p[1])) === i).map(p => {
@@ -3575,7 +3655,7 @@
 				</div>`;
 			};
 			return `<div class="sob-reqs sob-nd-products">
-				${rows.length ? rows.map(row).join('') : `<div class="sob-muted">${__('No products yet. A deal can be saved without one.')}</div>`}
+				${rows.length ? rows.map(row).join('') : `<div class="sob-muted">${__('No products yet. Add at least one product line.')}</div>`}
 				<div class="sob-nd-foot"><button type="button" class="sob-btn sm" data-nd-add>${svg(ICON.plus, 14)}${__('Add product')}</button>
 					<span class="sob-nd-total" data-nd-total>${this.nd_total_text(rows)}</span></div>
 			</div>`;
@@ -3613,7 +3693,7 @@
 				$w.html(this.nd_rows_html(rows));
 				if (focus != null) { const el = $w.find(`[data-nd-row="${focus}"] [data-nd-field="product_line"]`).get(0); if (el) el.focus(); }
 			};
-			const follow_needed = st => { const x = this.stage(st) || {}; return !!x.name && !x.is_closed && x.name !== this.s.first_stage; };
+			const follow_needed = st => { const x = this.stage(st) || {}; return !!x.name && !x.is_closed && !x.no_followup && x.name !== this.s.first_stage; };
 			const vend = this.vend();
 			const party = vend ? 'Vendor' : 'Customer';
 			const supplier_field = { fieldname: 'supplier', fieldtype: 'Link', options: 'Supplier', label: __('Supplier'), depends_on: 'eval:!doc.pipeline_account',
@@ -3655,7 +3735,7 @@
 					{ fieldname: 'next_step_due', fieldtype: 'Date', label: __('Next Follow-up'), reqd: follow_needed(def_stage) ? 1 : 0 },
 					{ fieldtype: 'Section Break' },
 					{ fieldname: 'co_html', fieldtype: 'HTML' },
-					{ fieldtype: 'Section Break', label: __('Products') },
+					{ fieldtype: 'Section Break', label: __('Products (product line required)') },
 					{ fieldname: 'products_html', fieldtype: 'HTML' },
 					{ fieldname: 'value_override', fieldtype: 'Currency', label: this.L(__('Deal Value (manual)'), __('Purchase Value (manual)')), description: __('Optional. Leave empty to use the sum of the line values.') },
 				],
@@ -3678,6 +3758,7 @@
 				const used = rows.filter(r => r.product_line || +r.total_grams || +r.price_per_gram);
 				const bad = used.findIndex(r => !r.product_line);
 				if (bad >= 0) { frappe.msgprint(__('Product {0}: please choose a product line, or remove the row.', [rows.indexOf(used[bad]) + 1])); return; }
+				if (!used.length) { frappe.msgprint(__('Please choose a Product Line. Every deal needs one so the product line views count it.')); return; }
 				const values = {};
 				const keys = v.pipeline_account ? ['pipeline_account'] : ['account', vend ? 'supplier' : 'customer'];
 				keys.concat(['stage', 'deal_owner', 'priority', 'next_step_due', 'value_override'])
@@ -4165,11 +4246,17 @@
 							wants_qty: +r.wants_qty || 0, wants_per: r.wants_per || 'Month', uom: r.uom || 'g', price: +r.price || 0 }));
 					}
 					dlg.disable_primary_action();
-					frappe.xcall(M + 'create_account', { values }).then(name => {
+					const create = () => frappe.xcall(M + 'create_account', { values }).then(name => {
 						dlg.hide();
 						frappe.show_alert({ message: this.L(__('{0} added to the Leads board', [values.account_name || values.customer]), __('{0} added to the Vendors board', [values.account_name || values.supplier])), indicator: 'green' });
 						this.load().then(() => this.open(name, values.volume ? 'overview' : 'volume'));
 					}).catch(() => dlg.enable_primary_action());
+					if (dlg._dup_ok) return create();
+					frappe.xcall(M + 'possible_duplicates', { values, side: values.party_type }).then(list => {
+						if (!(list || []).length) return create();
+						dlg.enable_primary_action();
+						this.duplicate_lead_prompt(list, values, dlg, () => { dlg._dup_ok = true; dlg.disable_primary_action(); create(); });
+					}).catch(() => create());
 				},
 			});
 			// Volume rows: the account drawer's editor, kept in the dialog until Create lead
@@ -4206,6 +4293,66 @@
 			render_rows();
 			this.account_search(dlg, 'lead');
 			dlg.show();
+		}
+
+		// New Lead: accounts that already look like this one (same customer, email, phone or a similar name)
+		duplicate_lead_prompt(list, values, parent, go) {
+			const row = a => `<tr>
+				<td><b>${esc(a.account)}</b><div class="sob-muted">${esc([a.contact_name, a.email, a.phone].filter(Boolean).join(' · '))}</div></td>
+				<td>${esc(__(a.lead_status || ''))}</td><td>${esc(a.owner_name)}</td><td class="sob-muted">${esc(__(a.reason))}</td>
+				<td>${a.can_open ? `<button type="button" class="btn btn-xs btn-default" data-dup-open="${esc(a.name)}">${__('Open')}</button>` : ''}</td>
+			</tr>`;
+			const dlg = new frappe.ui.Dialog({
+				title: __('Possible duplicate'),
+				size: 'large',
+				fields: [{ fieldtype: 'HTML', options: `<p>${__('{0} may already be on the board:', [`<b>${esc(values.account_name || values.customer || '')}</b>`])}</p>
+					<div class="sob-crm-scroll"><table class="table table-sm sob-crm-table">
+						<thead><tr><th>${__('Lead')}</th><th>${__('Lead status')}</th><th>${__('Relationship manager')}</th><th>${__('Why')}</th><th></th></tr></thead>
+						<tbody>${list.map(row).join('')}</tbody></table></div>
+					<p class="text-muted small">${__('Open the existing lead to add to it, or create the new one anyway. Duplicates can be merged later with Duplicates on the Leads board.')}</p>` }],
+				primary_action_label: __('Create anyway'),
+				primary_action: () => { dlg.hide(); go(); },
+				secondary_action_label: __('Cancel'),
+				secondary_action: () => dlg.hide(),
+			});
+			dlg.$wrapper.on('click', '[data-dup-open]', e => {
+				const n = $(e.currentTarget).attr('data-dup-open');
+				dlg.hide();
+				parent.hide();
+				this.open(n);
+			});
+			dlg.$wrapper.addClass('sob-crm-dlg');
+			dlg.show();
+		}
+
+		// Leads board > Duplicates: likely duplicate accounts in groups; Merge opens the merge steps with the group ticked
+		show_duplicates() {
+			frappe.xcall(M + 'duplicate_groups', { side: this.vend() ? 'Vendor' : 'Customer' }).then(groups => {
+				groups = groups || [];
+				const grp = (g, i) => `<div class="sob-block">
+					<div class="sob-cap sob-cap-row"><span>${esc(g.accounts.map(a => a.account).join(' · '))}</span>
+						<button type="button" class="btn btn-xs btn-primary" data-dup-merge="${i}">${__('Merge…')}</button></div>
+					<div class="sob-muted">${esc(__(g.reason))}</div>
+					<table class="table table-sm sob-crm-table"><tbody>${g.accounts.map(a => `<tr>
+						<td><a href="#" data-dup-open="${esc(a.name)}">${esc(a.account)}</a><div class="sob-muted">${esc([a.contact_name, a.email, a.phone].filter(Boolean).join(' · '))}</div></td>
+						<td>${esc(__(a.lead_status || ''))}</td><td>${esc(a.owner_name)}</td><td class="sob-muted">${esc(a.name)}</td></tr>`).join('')}</tbody></table>
+				</div>`;
+				const dlg = new frappe.ui.Dialog({
+					title: __('Possible duplicate leads ({0})', [groups.length]),
+					size: 'large',
+					fields: [{ fieldtype: 'HTML', options: groups.length
+						? `<p class="text-muted small">${__('Leads with the same customer, email or phone, or a very similar name. Merge the ones that are the same buyer; leave the rest.')}</p>${groups.map(grp).join('')}`
+						: `<p class="text-muted">${__('No likely duplicates found.')}</p>` }],
+				});
+				dlg.$wrapper.on('click', '[data-dup-merge]', e => {
+					const g = groups[+$(e.currentTarget).attr('data-dup-merge')];
+					dlg.hide();
+					this.merge_records('lead', g.accounts.map(a => a.name));
+				});
+				dlg.$wrapper.on('click', '[data-dup-open]', e => { e.preventDefault(); dlg.hide(); this.open($(e.currentTarget).attr('data-dup-open')); });
+				dlg.$wrapper.addClass('sob-crm-dlg');
+				dlg.show();
+			});
 		}
 
 		// Deal dates on calendars (cannabis_management.sales_ops_calendar): status, connect Google, sync now.
@@ -4437,6 +4584,23 @@
 			});
 			$r.on('click', '[data-cal-mode]', e => this.set({ cal_mode: $(e.currentTarget).attr('data-cal-mode') }));
 			$r.on('change', '.sob-cal-show', e => this.set({ cal_type: e.target.value }));
+
+			// list: row selection for Change selected
+			$r.on('click', '.sob-row-pick', e => e.stopPropagation());
+			$r.on('change', '.sob-row-pick', e => {
+				const acc = this.state.board === 'lead';
+				const set = this.bulk_sel(acc);
+				if (e.currentTarget.hasAttribute('data-pick-all')) {
+					const on = e.currentTarget.checked;
+					this.$root.find('.sob-table tbody [data-pick]').each((_, el) => { const n = el.getAttribute('data-pick'); if (on) set.add(n); else set.delete(n); });
+				} else {
+					const n = e.currentTarget.getAttribute('data-pick');
+					if (e.currentTarget.checked) set.add(n); else set.delete(n);
+				}
+				this.render();
+			});
+			$r.on('click', '[data-act="bulk-edit"]', () => this.bulk_edit());
+			$r.on('click', '[data-act="bulk-clear"]', () => { this.bulk_sel(this.state.board === 'lead').clear(); this.render(); });
 
 			// list
 			$r.on('click', '[data-sort]', e => {

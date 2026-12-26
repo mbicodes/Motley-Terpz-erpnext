@@ -15,7 +15,8 @@
   "is_closed",
   "is_won",
   "notify_managers",
-  "is_active_customer"
+  "is_active_customer",
+  "no_followup"
  ],
  "fields": [
   {
@@ -106,12 +107,19 @@
    "in_list_view": 1,
    "label": "Side",
    "options": "Customer\nVendor"
+  },
+  {
+   "default": "0",
+   "description": "Deal board: deals in this stage do not need a Next Follow-up date (e.g. an order being filled)",
+   "fieldname": "no_followup",
+   "fieldtype": "Check",
+   "label": "No Follow-up Needed"
   }
  ],
  "index_web_pages_for_search": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-12-04 12:00:00.000000",
+ "modified": "2026-12-25 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Cannabis Management",
  "name": "Sales Pipeline Stage",

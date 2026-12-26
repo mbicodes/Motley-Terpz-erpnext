@@ -89,6 +89,7 @@ def get_settings(side=None):
 			is_won=cint(r.is_won),
 			notify_managers=cint(r.notify_managers),
 			is_active_customer=cint(r.get("is_active_customer")),
+			no_followup=cint(r.get("no_followup")),
 			side=side_of(r.get("side")),
 		)
 		for r in stages
@@ -232,13 +233,89 @@ def customer_status(s):
 	return next((x for x in s.lead_statuses if x.is_active_customer), None)
 
 
+def _status_named(s, word):
+	return next((x for x in s.lead_statuses if word in x.name.lower()), None)
+
+
+def recurring_status(s):
+	"""Lead status of a buyer who orders again and again (Recurring Customer); a won deal moves its account here."""
+	return _status_named(s, "recurring") or customer_status(s)
+
+
+def dormant_status(s):
+	"""Lead status of a customer who has stopped ordering (Dormant Customer)."""
+	return _status_named(s, "dormant")
+
+
 def lost_status(s):
 	"""Lead status for a relationship that has ended (Lost Customer)."""
 	return next((x for x in s.lead_statuses if x.is_closed), None)
 
 
 def needs_followup(s, st):
-	return bool(st) and not st.is_closed and st.name != s.first_stage
+	return bool(st) and not st.is_closed and not st.get("no_followup") and st.name != s.first_stage
+
+
+# ---------- touches and orders ----------
+
+
+def last_touches(refs):
+	"""{(doctype, name): datetime} of the newest note (Comment) or email/call (Communication) logged on each record.
+	refs: {doctype: [names]}."""
+	out = {}
+	for dt, names in (refs or {}).items():
+		names = [n for n in set(names or []) if n]
+		if not names:
+			continue
+		rows = frappe.db.sql(
+			"""select reference_name n, max(creation) t from `tabComment`
+			where reference_doctype = %(dt)s and reference_name in %(names)s and comment_type = 'Comment'
+			group by reference_name""", {"dt": dt, "names": tuple(names)}, as_dict=True)
+		rows += frappe.db.sql(
+			"""select reference_name n, max(creation) t from `tabCommunication`
+			where reference_doctype = %(dt)s and reference_name in %(names)s and communication_type = 'Communication'
+			group by reference_name""", {"dt": dt, "names": tuple(names)}, as_dict=True)
+		for r in rows:
+			key = (dt, r.n)
+			if r.t and (key not in out or r.t > out[key]):
+				out[key] = r.t
+	return out
+
+
+def set_deal_touches(deals):
+	"""d.last_touch = newest note / call / email on the deal or on its account (so a touch on the lead counts)."""
+	touches = last_touches({DEAL: [d.name for d in deals], ACCOUNT: [d.get("pipeline_account") for d in deals]})
+	for d in deals:
+		t = [x for x in (touches.get((DEAL, d.name)), touches.get((ACCOUNT, d.get("pipeline_account")))) if x]
+		d.last_touch = max(t) if t else None
+
+
+def touched_since(row, follow):
+	"""A note, call or email was logged on or after the follow-up date: the follow-up is done, not overdue."""
+	return bool(row.get("last_touch") and follow and getdate(row.last_touch) >= follow)
+
+
+OPEN_ORDER_STATUSES = ("To Deliver and Bill", "To Bill", "To Deliver")
+
+
+def last_orders(customers):
+	"""{customer: date} of the latest purchase: a submitted Sales Invoice (not a return) or an open Sales Order
+	(submitted, not billed yet), so a buyer with a new order does not look inactive until it is invoiced."""
+	customers = [c for c in set(customers or []) if c]
+	out = {}
+	if not customers:
+		return out
+	rows = frappe.db.sql(
+		"""select customer c, max(posting_date) d from `tabSales Invoice`
+		where docstatus = 1 and is_return = 0 and customer in %(c)s group by customer""", {"c": tuple(customers)}, as_dict=True)
+	rows += frappe.db.sql(
+		"""select customer c, max(transaction_date) d from `tabSales Order`
+		where docstatus = 1 and status in %(st)s and customer in %(c)s group by customer""",
+		{"c": tuple(customers), "st": OPEN_ORDER_STATUSES}, as_dict=True)
+	for r in rows:
+		if r.d and (r.c not in out or r.d > out[r.c]):
+			out[r.c] = r.d
+	return out
 
 
 def default_priority(s):
@@ -650,6 +727,7 @@ def enrich(d, s, today, stock):
 	d.short = lines_short(lines, stock)
 	for f in ("next_step_due", "sample_date", "expected_close", "delivery_pickup"):
 		d[f] = str(d[f]) if d.get(f) else None
+	d.followup_done = touched_since(d, getdate(d.next_step_due) if d.get("next_step_due") else None)
 	d.flags = deal_flags(d, s, st, today)
 	d.attention = any(f["kind"] == "action" for f in d.flags)
 	return d
@@ -665,7 +743,7 @@ def deal_flags(d, s, st, today):
 		flags.append({"key": key, "label": label, "kind": kind})
 
 	follow = getdate(d.next_step_due) if d.get("next_step_due") else None
-	if follow and follow < today and a.followup_overdue:
+	if follow and follow < today and a.followup_overdue and not touched_since(d, follow):
 		add("overdue", _("Overdue follow-up · {0}").format(formatdate(follow)), "action")
 	elif follow and follow == today and a.followup_today:
 		add("followup_today", _("Follow-up today"), "info")
@@ -760,11 +838,12 @@ def enrich_account(a, s, today, stats):
 	since = getdate(a.status_changed_on or a.creation)
 	a.days_in_stage = max(0, date_diff(today, since))
 	a.next_step_due = str(a.next_step_due) if a.get("next_step_due") else None
+	a.followup_done = touched_since(a, getdate(a.next_step_due) if a.next_step_due else None)
 	a.update(stats.get(a.name) or frappe._dict(open_deals=0, open_value=0.0, open_weighted=0.0, won_value=0.0, won_deals=0, lost_deals=0, deals=[]))
 	flags = []
 	if not st.is_closed:
 		follow = getdate(a.next_step_due) if a.next_step_due else None
-		if follow and follow < today and s.alerts.followup_overdue:
+		if follow and follow < today and s.alerts.followup_overdue and not touched_since(a, follow):
 			flags.append({"key": "overdue", "label": _("Overdue follow-up · {0}").format(formatdate(follow)), "kind": "action"})
 		elif follow and follow == today and s.alerts.followup_today:
 			flags.append({"key": "followup_today", "label": _("Follow-up today"), "kind": "info"})
@@ -908,7 +987,7 @@ def send_daily_digest():
 	rows = frappe.get_all(
 		DEAL,
 		fields=[
-			"name", "account", "stage", "deal_owner", "next_step_due", "sample_date", "samples",
+			"name", "account", "pipeline_account", "stage", "deal_owner", "next_step_due", "sample_date", "samples",
 			"stage_changed_on", "creation", "deal_value", "product_line", "tier", "total_grams",
 			"expected_close", "delivery_pickup", "party_type",
 		],
@@ -917,6 +996,7 @@ def send_daily_digest():
 	co_map = {}
 	for r in frappe.get_all(CO_OWNER, filters={"parenttype": DEAL}, fields=["parent", "user"], order_by="idx asc"):
 		co_map.setdefault(r.parent, []).append(r.user)
+	set_deal_touches(rows)
 	by_owner = {}
 	shared = {}
 	new_bucket = lambda: {"overdue": [], "followup_today": [], "stalled": [], "sample_due": []}  # noqa: E731
@@ -1013,6 +1093,52 @@ def send_daily_digest():
 				_("{0} deal(s) have been unassigned for more than {1} days").format(len(stale), days),
 				html="<ul>{0}</ul>".format(items),
 			)
+	frappe.db.commit()
+
+
+DORMANT_AFTER_DAYS = 30
+
+
+def dormant_moves(today=None):
+	"""[(account, from_status, to_status, last_order)]: Recurring customers with no invoice or open order for 30 days
+	go to Dormant (unless they became Recurring less than 30 days ago); Dormant customers who ordered again within
+	30 days go back to Recurring."""
+	s = get_settings("Customer")
+	recurring, dormant = recurring_status(s), dormant_status(s)
+	if not (recurring and dormant) or recurring.name == dormant.name:
+		return []
+	today = getdate(today or nowdate())
+	cutoff = add_days(today, -DORMANT_AFTER_DAYS)
+	rows = frappe.get_all(ACCOUNT, filters={"party_type": "Customer", "lead_status": ("in", [recurring.name, dormant.name]),
+		"customer": ("is", "set")}, fields=["name", "account_name", "lead_status", "customer", "status_changed_on", "creation"])
+	last = last_orders([r.customer for r in rows])
+	moves = []
+	for r in rows:
+		lo = getdate(last[r.customer]) if last.get(r.customer) else None
+		if r.lead_status == recurring.name:
+			since = getdate(r.status_changed_on or r.creation)
+			if since <= cutoff and (not lo or lo <= cutoff):
+				moves.append((r, recurring.name, dormant.name, lo))
+		elif lo and lo > cutoff:
+			moves.append((r, dormant.name, recurring.name, lo))
+	return moves
+
+
+def move_dormant_customers():
+	"""Scheduler, daily: keeps the Recurring Customer lane to buyers who ordered in the last 30 days."""
+	if not frappe.db.exists("DocType", SETTINGS):
+		return
+	clear_settings_memo()
+	for r, old, new, lo in dormant_moves():
+		try:
+			acc = frappe.get_doc(ACCOUNT, r.name)
+			acc.lead_status = new
+			acc.flags.ignore_permissions = True
+			acc.save()
+			acc.add_comment("Info", _("Moved from {0} to {1}: last order {2}").format(
+				old, new, formatdate(lo) if lo else _("none")))
+		except Exception:
+			frappe.log_error(title="Sales Operation Board: dormant move failed for {0}".format(r.name))
 	frappe.db.commit()
 
 

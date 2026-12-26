@@ -283,6 +283,7 @@ def get_board(side=None):
 	stock = sales_ops.stock_map(s)
 	deals = frappe.get_list(DT, fields=FIELDS, filters={"party_type": side}, order_by="creation asc", limit_page_length=0)
 	_products(deals)
+	sales_ops.set_deal_touches(deals)
 	for d in deals:
 		sales_ops.enrich(d, s, today, stock)
 		if vendor:
@@ -386,6 +387,48 @@ def update_deal(name, values):
 	return {"name": doc.name, "deal_products": names, "requirements": names}
 
 
+BULK_FIELDS = {DT: {"stage", "deal_owner", "next_step_due", "lost_reason"}, ACC: {"lead_status", "account_owner", "next_step_due"}}
+
+
+@frappe.whitelist(methods=["POST"])
+def bulk_update(names, values, doctype=None):
+	"""List view: the same follow-up date, owner or stage on several deals (or leads) at once. Each record is saved on
+	its own with every usual rule; the ones that cannot take the change are listed back with the reason."""
+	from frappe.utils import strip_html
+
+	if isinstance(names, str):
+		names = json.loads(names)
+	if isinstance(values, str):
+		values = json.loads(values)
+	dt = _dt(doctype)
+	values = {k: v for k, v in (values or {}).items() if v not in (None, "")}
+	bad = set(values) - BULK_FIELDS[dt]
+	if bad:
+		frappe.throw(_("These fields cannot be changed for several records at once: {0}").format(", ".join(sorted(bad))))
+	if not values:
+		frappe.throw(_("Choose what to change first."))
+	names = list(dict.fromkeys(n for n in names or [] if n))
+	if len(names) > 500:
+		frappe.throw(_("Change at most 500 records at once."))
+	title = "account" if dt == DT else "account_name"
+	done, failed = [], []
+	for name in names:
+		frappe.db.savepoint("sob_bulk")
+		try:
+			if dt == DT:
+				update_deal(name, dict(values))
+			else:
+				update_account(name, dict(values))
+			done.append(name)
+		except Exception as e:
+			frappe.db.rollback(save_point="sob_bulk")
+			msg = strip_html(str(e)) or _("Could not be changed")
+			failed.append({"name": name, "account": frappe.db.get_value(dt, name, title) or name, "error": msg})
+		# one summary instead of a pop-up per record
+		frappe.local.message_log = []
+	return {"done": done, "failed": failed}
+
+
 def _norm(text):
 	"""Account names compared case- and space-insensitively."""
 	return " ".join((text or "").lower().split())
@@ -455,6 +498,12 @@ def create_deal(values):
 		values.pop("supplier", None)
 	if not values.get("account") and not values.get("customer") and not values.get("supplier") and not values.get("pipeline_account"):
 		frappe.throw(_("Please choose the account, or enter a new account name."))
+	rows = reqs if reqs is not None else [{"product_line": values.get("product_line")}]
+	if isinstance(rows, str):
+		rows = json.loads(rows or "[]")
+	if not any((r or {}).get("product_line") for r in rows or []):
+		# product line views and the pipeline totals per line count only deals that have one
+		frappe.throw(_("Please choose a Product Line for this deal."))
 	if values.get("pipeline_account"):
 		frappe.has_permission(ACC, "read", doc=values["pipeline_account"], throw=True)
 	if values.get("customer"):
@@ -1037,10 +1086,16 @@ def get_buyer_history(name, doctype=None):
 	out = {
 		"name": name, "customer": customer, "customer_title": None, "via_lead": bool(customer and not doc.customer),
 		"can_open": bool(frappe.has_permission("Sales Invoice", "read")), "invoices": [], "by_line": [], "totals": {},
+		"orders": [], "can_open_order": bool(frappe.has_permission("Sales Order", "read")),
 	}
 	if not customer:
 		return out
 	out["customer_title"] = frappe.db.get_value("Customer", customer, "customer_name") or customer
+	out["orders"] = _open_orders(customer)
+	if out["orders"]:
+		# an order entered but not invoiced yet still counts as buying
+		out["totals"] = {"last": max(o["date"] for o in out["orders"]), "open_orders": len(out["orders"]),
+			"open_order_value": sum(o["amount"] for o in out["orders"])}
 	invoices = frappe.get_all(
 		"Sales Invoice",
 		filters={"customer": customer, "docstatus": 1},
@@ -1083,16 +1138,47 @@ def get_buyer_history(name, doctype=None):
 		"is_return": cint(i.is_return), "items": by_inv.get(i.name, []),
 	} for i in invoices]
 	out["by_line"] = sorted(by_line.values(), key=lambda r: -r["amount"])
+	last_sale = str(sales[0].posting_date) if sales else None
+	last_order = out["totals"].get("last")
 	out["totals"] = {
+		"open_orders": len(out["orders"]),
+		"open_order_value": sum(o["amount"] for o in out["orders"]),
 		"billed": sum(flt(i.base_grand_total) for i in invoices),
 		"outstanding": sum(flt(i.outstanding_amount) for i in invoices),
 		"count": len(sales),
 		"returns": len(invoices) - len(sales),
 		"first": str(sales[-1].posting_date) if sales else None,
-		"last": str(sales[0].posting_date) if sales else None,
+		"last": max(x for x in (last_sale, last_order) if x) if (last_sale or last_order) else None,
 		"companies": len({i.company for i in invoices}),
 	}
 	return out
+
+
+def _open_orders(customer):
+	"""Submitted Sales Orders of the customer that are not fully delivered or billed yet, newest first."""
+	rows = frappe.get_all(
+		"Sales Order",
+		filters={"customer": customer, "docstatus": 1, "status": ("in", sales_ops.OPEN_ORDER_STATUSES)},
+		fields=["name", "transaction_date", "delivery_date", "company", "base_grand_total", "status", "per_billed", "per_delivered"],
+		order_by="transaction_date desc, creation desc",
+		limit_page_length=0,
+	)
+	items = {}
+	if rows:
+		for it in frappe.get_all(
+			"Sales Order Item", filters={"parenttype": "Sales Order", "parent": ("in", [r.name for r in rows])},
+			fields=["parent", "item_code", "item_name", "qty", "uom", "rate", "base_net_amount"], order_by="idx asc",
+			limit_page_length=0,
+		):
+			items.setdefault(it.parent, []).append({
+				"item_name": it.item_name or it.item_code, "qty": flt(it.qty), "uom": it.uom,
+				"rate": flt(it.rate), "amount": flt(it.base_net_amount),
+			})
+	return [{
+		"name": r.name, "date": str(r.transaction_date), "due": str(r.delivery_date) if r.delivery_date else None,
+		"company": r.company, "amount": flt(r.base_grand_total), "outstanding": 0, "status": r.status, "is_return": 0,
+		"per_billed": flt(r.per_billed), "per_delivered": flt(r.per_delivered), "items": items.get(r.name, []),
+	} for r in rows]
 
 
 def _supply_history(doc):
@@ -1414,12 +1500,35 @@ def _accounts(s, today, deals, side="Customer"):
 	_volumes(rows)
 	_co_owners(rows, ACC)
 	stats = sales_ops.deal_stats(deals)
+	_account_touches(rows, deals)
+	if side == "Customer":
+		_last_orders(rows)
 	for a in rows:
 		sales_ops.enrich_account(a, s, today, stats)
 	_buyer_titles(rows)
 	if side == "Vendor":
 		_vendor_accounts(rows, today)
 	return rows
+
+
+def _account_touches(rows, deals):
+	"""a.last_touch: newest note, call or email on the account or on any of its deals."""
+	touches = sales_ops.last_touches({ACC: [a.name for a in rows]})
+	by_acc = {}
+	for d in deals:
+		if d.get("pipeline_account") and d.get("last_touch"):
+			t = by_acc.get(d.pipeline_account)
+			by_acc[d.pipeline_account] = max(t, d.last_touch) if t else d.last_touch
+	for a in rows:
+		t = [x for x in (touches.get((ACC, a.name)), by_acc.get(a.name)) if x]
+		a.last_touch = max(t) if t else None
+
+
+def _last_orders(rows):
+	"""a.last_order: date of the customer's latest invoice or open sales order (Recurring Customer cards)."""
+	last = sales_ops.last_orders([a.customer for a in rows if a.get("customer")])
+	for a in rows:
+		a.last_order = str(last[a.customer]) if a.get("customer") and last.get(a.customer) else None
 
 
 DOC_EXPIRY_DAYS = 30
@@ -1532,6 +1641,129 @@ def update_account(name, values):
 	doc.save()
 	_post_private(ACC, doc.name, private)
 	return {"name": doc.name, "volume": [r.name for r in doc.get("volume") or []]}
+
+
+# ---------- possible duplicate accounts ----------
+
+_DUP_STOP = {"llc", "inc", "co", "corp", "corporation", "ltd", "company", "the", "distro", "distribution", "dba", "and"}
+
+
+def _dup_name(name):
+	"""'Perfect Union, LLC (Distro)' -> 'perfectunion': lower case, no brackets, no company suffixes, letters and digits."""
+	import re
+
+	n = re.sub(r"\(.*?\)", " ", (name or "").lower()).replace("&", " and ")
+	words = [w for w in re.split(r"[^a-z0-9]+", n) if w and w not in _DUP_STOP]
+	return "".join(words)
+
+
+def _dup_phone(phone):
+	digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+	return digits[-10:] if len(digits) >= 7 else ""
+
+
+def _dup_reason(a, b):
+	"""Why two accounts look like the same buyer, or None."""
+	from difflib import SequenceMatcher
+
+	if a.get("customer") and a.get("customer") == b.get("customer"):
+		return _("same customer")
+	ea, eb = (a.get("email") or "").strip().lower(), (b.get("email") or "").strip().lower()
+	if ea and ea == eb:
+		return _("same email")
+	pa, pb = _dup_phone(a.get("phone")), _dup_phone(b.get("phone"))
+	if pa and pa == pb:
+		return _("same phone")
+	na, nb = a.get("_n"), b.get("_n")
+	if not (na and nb):
+		return None
+	if na == nb:
+		return _("same name")
+	if min(len(na), len(nb)) >= 5 and (na.startswith(nb) or nb.startswith(na)):
+		return _("similar name")
+	if min(len(na), len(nb)) >= 4:
+		m = SequenceMatcher(None, na, nb)
+		if m.real_quick_ratio() >= 0.85 and m.quick_ratio() >= 0.85 and m.ratio() >= 0.85:
+			return _("similar name")
+	return None
+
+
+DUP_FIELDS = ["name", "account_name", "lead_status", "account_owner", "customer", "email", "phone", "contact_name", "creation"]
+
+
+def _dup_row(r, s, readable=None):
+	return {
+		"name": r.name, "account": r.account_name, "lead_status": r.lead_status, "contact_name": r.contact_name,
+		"email": r.email, "phone": r.phone, "customer": r.customer,
+		"owner_name": sales_ops.owner_label(s, r.account_owner) if r.account_owner else _("Unassigned"),
+		"can_open": readable is None or r.name in readable,
+	}
+
+
+@frappe.whitelist()
+def possible_duplicates(values, side=None):
+	"""New Lead dialog: existing accounts that look like the one being created (same customer, email or phone, or a
+	similar name). Accounts of other owners are listed too, so the same buyer is not added twice."""
+	if isinstance(values, str):
+		values = json.loads(values)
+	frappe.has_permission(ACC, "create", throw=True)
+	side = sales_ops.side_of(side or values.get("party_type"))
+	s = sales_ops.get_settings(side)
+	cand = frappe._dict({k: values.get(k) for k in ("customer", "email", "phone")})
+	name = values.get("account_name") or (frappe.db.get_value("Customer", values["customer"], "customer_name") if values.get("customer") else "")
+	cand._n = _dup_name(name)
+	rows = frappe.get_all(ACC, filters={"party_type": side}, fields=DUP_FIELDS, order_by="creation asc", limit_page_length=0)
+	readable = set(frappe.get_list(ACC, filters={"party_type": side}, pluck="name", limit_page_length=0))
+	out = []
+	for r in rows:
+		r._n = _dup_name(r.account_name)
+		why = _dup_reason(cand, r)
+		if why:
+			out.append(dict(_dup_row(r, s, readable), reason=why))
+	return out[:20]
+
+
+@frappe.whitelist()
+def duplicate_groups(side=None):
+	"""Leads board > Duplicates: groups of accounts (that the user can see) which look like the same buyer."""
+	frappe.has_permission(ACC, "read", throw=True)
+	side = sales_ops.side_of(side)
+	s = sales_ops.get_settings(side)
+	rows = frappe.get_list(ACC, filters={"party_type": side}, fields=DUP_FIELDS, order_by="creation asc", limit_page_length=0)
+	for r in rows:
+		r._n = _dup_name(r.account_name)
+	parent = list(range(len(rows)))
+
+	def find(i):
+		while parent[i] != i:
+			parent[i] = parent[parent[i]]
+			i = parent[i]
+		return i
+
+	reasons = {}
+	for i in range(len(rows)):
+		for j in range(i + 1, len(rows)):
+			why = _dup_reason(rows[i], rows[j])
+			if why:
+				ri, rj = find(i), find(j)
+				if ri != rj:
+					parent[rj] = ri
+				reasons.setdefault(i, set()).add(why)
+				reasons.setdefault(j, set()).add(why)
+	groups = {}
+	for i in range(len(rows)):
+		if i in reasons:
+			groups.setdefault(find(i), []).append(i)
+	out = []
+	for members in groups.values():
+		if len(members) < 2:
+			continue
+		out.append({
+			"reason": ", ".join(sorted({w for i in members for w in reasons.get(i, ())})),
+			"accounts": [_dup_row(rows[i], s) for i in members],
+		})
+	out.sort(key=lambda g: g["accounts"][0]["account"].lower())
+	return out
 
 
 @frappe.whitelist()
