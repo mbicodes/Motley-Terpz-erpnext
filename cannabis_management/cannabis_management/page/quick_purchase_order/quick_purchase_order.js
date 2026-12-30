@@ -466,7 +466,7 @@ class QuickPO {
 						${o.receive_in_erp && !o.erp_link ? `<div class="qpo-o-sub">${esc(ERP_TEXT)}</div>` : ''}
 					</div>
 					<b class="qpo-o-total">${usd(o.grand_total)}</b>
-					<div class="qpo-o-btns">${act ? '' : v.buttons(o)}<button type="button" class="qpo-btn text" data-act="details" aria-expanded="${open}">${open ? __('Hide details') : __('Details')}</button></div>
+					<div class="qpo-o-btns">${act ? '' : v.buttons(o)}<button type="button" class="qpo-btn text" data-act="details" aria-expanded="${open}">${open ? __('Hide details') : __('Details')}</button>${o.status === 'Cancelled' ? '' : `<button type="button" class="qpo-btn text" data-act="print">${__('Print')}</button>`}</div>
 				</div>
 				${o.reason ? `<p class="qpo-reason"><b>${o.decided_by ? esc(__('Rejected by {0}:', [o.decided_by])) : __('Rejected:')}</b> ${esc(o.reason)}</p>` : ''}
 				${act ? this.html_act(o, act) : ''}
@@ -600,6 +600,53 @@ class QuickPO {
 				+ (d.receive_in_erp ? fact(__('Receiving'), esc(ERP_TEXT + ' ' + d.receive_in_erp)) : '');
 		}
 		return `<div class="qpo-det"><div class="qpo-det-lines">${lines}${charges}</div><div class="qpo-det-facts">${facts}</div></div>`;
+	}
+
+	// ── print ──────────────────────────────────────────────────────────────
+	// The tab opens inside the click, else the browser blocks it. It is filled when the details arrive.
+	print(o) {
+		if (!o) return;
+		const rec = this.s.tab === 'receipts', w = window.open('', '_blank');
+		if (!w) { frappe.msgprint(__('Allow pop-ups for this site to print.')); return; }
+		w.document.write(`<title>${esc(o.name)}</title><p style="font:15px sans-serif;padding:24px">${__('Loading…')}</p>`);
+		frappe.call({ method: M + (rec ? 'get_receipt_details' : 'get_order_details'), args: { name: o.name } }).then(r => {
+			if (w.closed) return;
+			w.document.open();
+			w.document.write(this.html_print(r.message, rec));
+			w.document.close();
+			w.focus();
+			setTimeout(() => { if (!w.closed) w.print(); }, 300);
+		}, () => w.close());
+	}
+
+	html_print(d, rec) {
+		const day = v => v ? new Date(String(v).slice(0, 10) + 'T00:00:00').toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+		const fact = (k, v) => v ? `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>` : '';
+		const title = rec ? __('Purchase Receipt') : __('Purchase Order');
+		const decided = d.decided_by ? `${d.decided_by}, ${day(d.decided_on)}` : '';
+		const facts = rec
+			? fact(__('Supplier'), d.supplier_name || d.supplier) + fact(__('Receipt date'), day(d.date)) + fact(__('Order'), d.orders.join(', '))
+				+ fact(__('Received into'), d.warehouse) + fact(__('Received by'), d.requester) + fact(d.approval === 'Approved' ? __('Approved by') : __('Rejected by'), decided)
+			: fact(__('Supplier'), d.supplier_name || d.supplier) + fact(__('Order date'), day(d.date)) + fact(__('Arriving by'), day(d.arriving_by))
+				+ fact(__('Deliver to'), d.warehouse) + fact(__('Supplier order number'), d.order_no) + fact(__('Project'), d.project) + fact(__('Payment'), d.payment)
+				+ fact(__('Requested by'), d.requester) + fact(d.approval === 'Approved' ? __('Approved by') : __('Rejected by'), decided);
+		const cols = rec ? 6 : 5;
+		const rows = d.lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.text)}${l.item_code && l.item_code !== l.text ? `<small>${esc(l.item_code)}</small>` : ''}</td>${rec ? `<td class="n">${fmt_qty(l.ordered_qty)}</td>` : ''}<td class="n">${fmt_qty(l.qty)} ${esc(l.uom)}</td><td class="n">${rate_text(l.rate)}</td><td class="n">${usd(l.amount)}</td></tr>`).join('');
+		const charges = d.charges.map(t => `<tr><td colspan="${cols - 1}" class="n">${esc(t.label)}</td><td class="n">${usd(t.amount)}</td></tr>`).join('');
+		return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(d.name)}</title><style>
+			* { box-sizing: border-box; } body { margin: 0 auto; max-width: 800px; padding: 28px; color: #1f1a29; font: 14px/1.45 -apple-system, "Segoe UI", Arial, sans-serif; }
+			header { display: flex; justify-content: space-between; gap: 20px; padding-bottom: 14px; border-bottom: 2px solid #4d129e; } h1 { margin: 0; font-size: 22px; } header div:last-child { text-align: right; } header b { font-size: 16px; }
+			.state { margin: 16px 0 0; padding: 9px 12px; border: 2px solid #8f2f0c; color: #8f2f0c; font-weight: 700; }
+			dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px 20px; margin: 18px 0; } dt { color: #565065; font-size: 12px; } dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+			table { width: 100%; border-collapse: collapse; } th, td { padding: 8px 6px; border-bottom: 1px solid #d9d2e4; text-align: left; vertical-align: top; } th { color: #565065; font-size: 12px; } .n { text-align: right; white-space: nowrap; } td small { display: block; color: #565065; }
+			tfoot td { font-size: 16px; font-weight: 700; border-bottom: 0; } tr { break-inside: avoid; } .note { margin-top: 18px; white-space: pre-wrap; overflow-wrap: anywhere; } @page { margin: 14mm; } @media print { body { padding: 0; max-width: none; } }
+			</style></head><body>
+			<header><div><h1>${esc(d.company)}</h1></div><div><b>${esc(title)}</b><br>${esc(d.name)}</div></header>
+			${d.approval === 'Approved' ? '' : `<p class="state">${d.approval === 'Rejected' ? esc(__('Rejected. {0}', [d.reason || ''])) : esc(__('Pending approval. Not approved yet.'))}</p>`}
+			<dl>${facts}</dl>
+			<table><thead><tr><th>#</th><th>${__('Item')}</th>${rec ? `<th class="n">${__('Ordered')}</th>` : ''}<th class="n">${rec ? __('Received') : __('Qty')}</th><th class="n">${__('Price each')}</th><th class="n">${__('Amount')}</th></tr></thead>
+			<tbody>${rows}${charges}</tbody><tfoot><tr><td colspan="${cols - 1}" class="n">${__('Total')}</td><td class="n">${usd(d.grand_total)}</td></tr></tfoot></table>
+			${d.note ? `<p class="note"><b>${__('Note')}:</b> ${esc(d.note)}</p>` : ''}</body></html>`;
 	}
 
 	// ── approve, reject, create receipt, add order number: one panel under the row ──
@@ -793,6 +840,7 @@ class QuickPO {
 		else if (a === 'more') { if (s.tab === 'receipts') this.load_receipts(true); else this.load_orders(true); }
 		else if (a === 'order-again') this.order_again(this.row($b));
 		else if (a === 'details') this.toggle_details(this.row($b));
+		else if (a === 'print') this.print(this.row($b));
 		else if (a === 'start') this.start_act(this.row($b), $b.data('kind'));
 		else if (a === 'act-cancel') { s.act = null; this.refresh_list(); }
 		else if (a === 'act-go') this.run_act(this.row($b));

@@ -14,6 +14,7 @@
   "column_break_1",
   "transaction_type",
   "invoice_number",
+  "purchase_order",
   "business",
   "section_receipt",
   "receipt",
@@ -104,7 +105,16 @@
    "ignore_user_permissions": 1,
    "label": "Invoice # (Sales Order)",
    "mandatory_depends_on": "eval:[\"Motley - Hardware\", \"Client - Hardware\", \"Client Payment Towards Invoice\"].includes(doc.transaction_type)",
-   "options": "Sales Order"
+   "options": "Sales Order",
+   "depends_on": "eval:([\"Motley - Hardware\", \"Client - Hardware\", \"Client Payment Towards Invoice\", \"Collecting OLD AR\"].includes(doc.transaction_type) || doc.invoice_number)"
+  },
+  {
+   "depends_on": "eval:!([\"Motley - Hardware\", \"Client - Hardware\", \"Client Payment Towards Invoice\", \"Collecting OLD AR\"].includes(doc.transaction_type) || doc.invoice_number)",
+   "fieldname": "purchase_order",
+   "fieldtype": "Link",
+   "ignore_user_permissions": 1,
+   "label": "Purchase Order",
+   "options": "Purchase Order"
   },
   {
    "description": "Which company was this for? If unsure \u2014 contact MBI.",
@@ -223,7 +233,7 @@
  ],
  "is_submittable": 1,
  "links": [],
- "modified": "2026-12-10 16:00:00.000000",
+ "modified": "2026-12-30 11:30:00.000000",
  "modified_by": "Administrator",
  "module": "Cash Management",
  "name": "Safe Cash Tracking",

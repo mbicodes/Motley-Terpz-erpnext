@@ -219,6 +219,39 @@ def sales_order_query(doctype, txt, searchfield, start, page_len, filters):
 
 
 @frappe.whitelist()
+@frappe.validate_and_sanitize_search_inputs
+def purchase_order_query(doctype, txt, searchfield, start, page_len, filters):
+    orders = frappe.get_list(
+        "Purchase Order",
+        filters={"docstatus": ["<", 2]},
+        or_filters=[
+            ["name", "like", f"%{txt}%"],
+            ["supplier_name", "like", f"%{txt}%"],
+            ["supplier", "like", f"%{txt}%"],
+        ],
+        fields=[
+            "name", "supplier_name", "status", "transaction_date", "company", "grand_total", "currency",
+        ],
+        order_by="transaction_date desc, name desc",
+        limit_start=start,
+        limit_page_length=page_len,
+    )
+
+    return [
+        [
+            o.name,
+            o.supplier_name or "",
+            o.status or "",
+            str(o.transaction_date or ""),
+            o.company or "",
+            # empty, not 0.00, for users who may not see order prices
+            _money(o.grand_total, o.currency) if o.grand_total is not None else "",
+        ]
+        for o in orders
+    ]
+
+
+@frappe.whitelist()
 def get_post_state(voucher_doctype, voucher_name):
     from cannabis_management.cash_management.permissions import can_mark_processed
 
