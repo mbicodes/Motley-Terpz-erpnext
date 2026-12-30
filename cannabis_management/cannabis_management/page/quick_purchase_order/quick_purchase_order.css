@@ -193,6 +193,8 @@ html[data-theme="dark"] body .qpo { --q-line: rgba(255, 255, 255, .1); --q-field
 .qpo .qpo-btn.blue { background: #124a7a; color: #fff; }
 .qpo .qpo-btn.red { background: #8f2f0c; color: #fff; }
 .qpo .qpo-btn.text { padding: 0 14px; background: transparent; }
+.qpo .qpo-btn.qpo-safe { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; padding: 0 10px; }
+.qpo .qpo-btn.qpo-safe.has { color: #166534; background: #dcfce7; }
 .qpo .qpo-btn.plain { background: var(--q-card); color: var(--q-ink); }
 .qpo .qpo-btn:disabled { background: #756e84; color: #fff; }
 .qpo .qpo-alert { margin: 12px 0 0; padding: 12px 14px; border-radius: 12px; background: #fde8e1; color: #8f2f0c; font-weight: 600; }

@@ -25,6 +25,7 @@ const fmt_date = d => { if (!d) return ''; const x = new Date(String(d).slice(0,
 const fmt_qty = n => (+n || 0).toLocaleString('en-US', { maximumFractionDigits: 3 });
 
 const SVG = {
+	safe: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3.5" width="18" height="15.5" rx="2.5"/><path d="M6.5 19v2M17.5 19v2M18 9v4.5"/><circle cx="10.5" cy="11.2" r="4"/><path d="M10.5 5.8v2M10.5 14.6v2M5.1 11.2h2M13.9 11.2h2"/></svg>',
 	chev: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
 	x: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>',
 	check: '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>',
@@ -515,7 +516,7 @@ class QuickPO {
 						${o.receive_in_erp && !o.erp_link ? `<div class="qpo-o-sub">${esc(ERP_TEXT)}</div>` : ''}
 					</div>
 					<b class="qpo-o-total">${usd(o.grand_total)}</b>
-					<div class="qpo-o-btns">${act ? '' : v.buttons(o)}<button type="button" class="qpo-btn text" data-act="details" aria-expanded="${open}">${open ? __('Hide details') : __('Details')}</button>${o.status === 'Cancelled' ? '' : `<button type="button" class="qpo-btn text" data-act="print">${__('Print')}</button>`}</div>
+					<div class="qpo-o-btns">${act ? '' : v.buttons(o)}<button type="button" class="qpo-btn text" data-act="details" aria-expanded="${open}">${open ? __('Hide details') : __('Details')}</button>${o.can_safe ? this.safe_btn(o) : ''}${o.status === 'Cancelled' ? '' : `<button type="button" class="qpo-btn text" data-act="print">${__('Print')}</button>`}</div>
 				</div>
 				${o.reason ? `<p class="qpo-reason"><b>${o.decided_by ? esc(__('Rejected by {0}:', [o.decided_by])) : __('Rejected:')}</b> ${esc(o.reason)}</p>` : ''}
 				${act ? this.html_act(o, act) : ''}
@@ -528,6 +529,25 @@ class QuickPO {
 
 	decide_buttons(o) {
 		return o.can_decide ? this.start_btn('approve', 'yes', __('Approve')) + this.start_btn('reject', 'no', __('Reject')) : '';
+	}
+
+	safe_btn(o) {
+		const label = o.safe_entry ? __('Open Safe entry {0}', [o.safe_entry]) : __('Create Safe Cash Tracking entry');
+		return `<button type="button" class="qpo-btn text qpo-safe${o.safe_entry ? ' has' : ''}" data-act="safe" title="${esc(label)}" aria-label="${esc(label)}">${SVG.safe}</button>`;
+	}
+
+	// makes a draft Safe entry from the order and opens it; an order that has one opens that one
+	open_safe(o) {
+		if (!o || this.safe_busy) return;
+		this.safe_busy = true;
+		frappe.call({ method: M + 'create_safe_entry', type: 'POST', args: { name: o.name }, freeze: true }).then(r => {
+			const d = r.message;
+			o.safe_entry = d.name;
+			this.refresh_list();
+			if (!d.can_open) { frappe.msgprint(__('This order already has Safe entry {0}, made by another user.', [d.name])); return; }
+			frappe.show_alert({ message: d.existing ? __('This order already has Safe entry {0}', [d.name]) : __('Draft Safe entry {0} created. Check it and submit.', [d.name]), indicator: d.existing ? 'blue' : 'green' });
+			frappe.set_route('Form', 'Safe Cash Tracking', d.name);
+		}).always(() => { this.safe_busy = false; });
 	}
 
 	start_btn(kind, cls, label) { return `<button type="button" class="qpo-btn ${cls}" data-act="start" data-kind="${kind}">${label}</button>`; }
@@ -902,6 +922,7 @@ class QuickPO {
 		else if (a === 'order-again') this.order_again(this.row($b));
 		else if (a === 'details') this.toggle_details(this.row($b));
 		else if (a === 'print') this.print(this.row($b));
+		else if (a === 'safe') this.open_safe(this.row($b));
 		else if (a === 'start') this.start_act(this.row($b), $b.data('kind'));
 		else if (a === 'act-cancel') { s.act = null; this.refresh_list(); }
 		else if (a === 'act-go') this.run_act(this.row($b));

@@ -20,6 +20,7 @@ from frappe.utils import (
 
 APPROVER = "Quick PO Approver"
 SETTINGS = "Quick PO Settings"
+SAFE = "Safe Cash Tracking"
 MAX_FILE_BYTES = 10 * 1024 * 1024
 FILE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "pdf"}
 MAX_LINES = 50
@@ -196,6 +197,85 @@ def _get_visible(name, settings):
 	):
 		frappe.throw(_("You cannot open this order."), frappe.PermissionError)
 	return po
+
+
+# ── Safe Cash Tracking ───────────────────────────────────────────────────────
+
+
+def _can_use_safe():
+	"""Same rule as the Safe form: create permission and a person allowed for the Safe."""
+	from cannabis_management.cash_management.permissions import can_use_safe
+
+	return bool(can_use_safe() and frappe.has_permission(SAFE, "create"))
+
+
+def _safe_entries(orders):
+	"""{order: its Safe entry}, cancelled entries left out."""
+	if not orders:
+		return {}
+	rows = frappe.get_all(
+		SAFE,
+		filters={"purchase_order": ["in", orders], "docstatus": ["<", 2]},
+		fields=["name", "purchase_order"],
+		order_by="creation desc",
+		limit_page_length=0,
+	)
+	return {r.purchase_order: r.name for r in rows}
+
+
+@frappe.whitelist(methods=["POST"])
+def create_safe_entry(name):
+	"""Draft Safe Cash Tracking entry filled from an approved order, or the entry it already has."""
+	settings = _settings()
+	# the lock makes a double click wait, so one order never gets two entries
+	frappe.db.get_value("Purchase Order", cstr(name), "name", for_update=True)
+	_get_visible(name, settings)
+	if not _can_use_safe():
+		frappe.throw(_("You are not allowed to file Safe entries."), frappe.PermissionError)
+	po = frappe.get_doc("Purchase Order", cstr(name))
+	if po.docstatus != 1:
+		frappe.throw(_("Only an approved order can have a Safe entry."))
+	existing = frappe.db.get_value(
+		SAFE, {"purchase_order": po.name, "docstatus": ["<", 2]}, "name", for_update=True
+	)
+	if existing:
+		return {
+			"name": existing,
+			"existing": True,
+			"can_open": bool(frappe.has_permission(SAFE, "read", doc=frappe.get_doc(SAFE, existing))),
+		}
+	person = frappe.db.get_value(
+		"Cash Tracker Person", {"user": frappe.session.user, "is_active": 1, "allow_for_safe": 1}, "name"
+	)
+	if not person:
+		frappe.throw(_("You need an active Cash Tracker Person with Allow For Safe ticked."))
+	notes = [
+		_("{0} from {1}").format(po.name, po.supplier_name or po.supplier),
+		", ".join(f"{fmt_qty(i.qty)} x {i.item_name}" for i in po.items),
+	]
+	if po.order_confirmation_no:
+		notes.append(_("Order no. {0}").format(po.order_confirmation_no))
+	if po.custom_quick_po_note:
+		notes.append(po.custom_quick_po_note)
+	entry = frappe.get_doc(
+		{
+			"doctype": SAFE,
+			"cash_tracker_person": person,
+			"transaction_date": nowdate(),
+			"transaction_type": "Other",
+			"money_out": flt(po.grand_total),
+			"purchase_order": po.name,
+			"business": po.company,
+			"receipt": frappe.db.get_value(
+				"File",
+				{"attached_to_doctype": "Purchase Order", "attached_to_name": po.name, "is_folder": 0},
+				"file_url",
+				order_by="creation asc",
+			),
+			"transaction_notes": "\n".join(notes),
+		}
+	).insert()
+	return {"name": entry.name, "existing": False, "can_open": True}
 
 
 # ── read methods ─────────────────────────────────────────────────────────────
@@ -498,6 +578,8 @@ def get_orders(search=None, status=None, start=0):
 	standard = _standard_form_reasons(receivable, settings)
 	open_qty = _open_qty_by_order(receivable)
 	waiting = _waiting_orders([r.name for r in rows if r.docstatus == 1])
+	can_safe = _can_use_safe()
+	safe = _safe_entries([r.name for r in rows if r.docstatus == 1]) if can_safe else {}
 	out = []
 	for r in rows:
 		mine = r.custom_quick_po_user == user
@@ -527,6 +609,8 @@ def get_orders(search=None, status=None, start=0):
 				"can_receive": bool(mine and can_open and r.name not in standard),
 				"receive_in_erp": bool(can_open and r.name in standard),
 				"erp_link": bool(approver and can_open and r.name in standard),
+				"can_safe": can_safe and r.docstatus == 1,
+				"safe_entry": safe.get(r.name),
 				"modified": cstr(r.modified),
 				"lines": lines.get(r.name, []),
 			}
