@@ -116,7 +116,7 @@ class QuickPO {
 		this.no_seq = (this.no_seq || 0) + 1;
 		clearTimeout(this.no_timer);
 		return {
-			step: 'form', request_id: uuid(), company: this.co().company, supplier: '', is_new: false, sup_open: false, sup_q: '',
+			step: 'form', request_id: uuid(), company: this.co().company, rf: [], rf_open: false, rf_q: '', supplier: '', is_new: false, sup_open: false, sup_q: '',
 			item_open: null, item_q: '',
 			lines: [this.blank_line()], again: [], ship: '', tax: '', ref: '', dupe: '', arrive: this.ctx.arriving_by,
 			deliver: this.co().default_warehouse, project: '', pay: '', file: null, file_label: '', uploading: false,
@@ -154,7 +154,10 @@ class QuickPO {
 	}
 
 	// any edit closes the confirmation
-	edit(o) { Object.assign(this.s, o, { step: 'form' }); }
+	edit(o) {
+		if (o.sup_open || o.item_open) Object.assign(o, { rf_open: false, rf_q: '' });  // one dropdown at a time
+		Object.assign(this.s, o, { step: 'form' });
+	}
 
 	// ── rendering ──────────────────────────────────────────────────────────
 	render() {
@@ -178,6 +181,7 @@ class QuickPO {
 		if (s.tab === 'list') this.refresh_orders();
 		if (s.tab === 'receipts') this.refresh_receipts();
 		if (s.sup_open) setTimeout(() => { const el = this.$in.find('#qpo-sup-search')[0]; if (el) el.focus({ preventScroll: true }); }, 0);
+		if (s.rf_open) setTimeout(() => { const el = this.$in.find('#qpo-rf-search')[0]; if (el) el.focus({ preventScroll: true }); }, 0);
 		if (s.item_open) setTimeout(() => { const el = this.$in.find('#qpo-item-search')[0]; if (el) el.focus({ preventScroll: true }); }, 0);
 	}
 
@@ -201,7 +205,7 @@ class QuickPO {
 					<div class="qpo-co" role="group" aria-labelledby="qpo-co-label">${c.companies.map(x =>
 						`<button type="button" data-act="pick-co" data-name="${esc(x.company)}" aria-pressed="${x.company === co.company}">${esc(x.company)}</button>`).join('')}</div>
 				</section>` : ''}
-				<section class="qpo-card qpo-sup-card${s.sup_open ? ' open' : ''}">
+				<section class="qpo-card qpo-sup-card${s.sup_open || s.rf_open ? ' open' : ''}">
 					<h2>${__('Where are you buying from?')}</h2>
 					<div class="qpo-sup">
 						<div class="qpo-lb"><span id="qpo-sup-label">${__('Supplier')}</span>
@@ -215,6 +219,18 @@ class QuickPO {
 						</div>` : ''}
 					</div>
 					${s.is_new ? `<p class="qpo-warn-text">${__('New supplier. It will be created with this order.')}</p>` : ''}
+					<div class="qpo-sup qpo-rf">
+						<div class="qpo-lb"><span id="qpo-rf-label">${__('Requested for (optional)')}</span>
+							<button type="button" class="qpo-sup-btn qpo-rf-btn" data-act="rf-toggle" aria-expanded="${s.rf_open}" aria-labelledby="qpo-rf-label qpo-rf-value"><span id="qpo-rf-value"></span>${SVG.chev}</button></div>
+						${s.rf_open ? `
+						<div class="qpo-scrim" data-act="rf-close" aria-hidden="true"></div>
+						<div class="qpo-pop">
+							<div class="qpo-pop-search"><input class="qpo-in-field" id="qpo-rf-search" value="${esc(s.rf_q)}" aria-label="${__('Search users')}" placeholder="${__('Search {0} users', [c.users.length])}" autocomplete="off"></div>
+							<div class="qpo-rf-list qpo-pop-list"></div>
+						</div>` : ''}
+						<div class="qpo-rf-chips"></div>
+						<p class="qpo-hint">${__('Only you, these users and the approvers can see the order and its receipts here.')}</p>
+					</div>
 				</section>
 
 				<section class="qpo-card${s.item_open ? ' open' : ''}">
@@ -283,6 +299,7 @@ class QuickPO {
 	refresh() {
 		const s = this.s, $in = this.$in, sup = this.sup();
 		if (s.sup_open) this.refresh_sup_list();
+		this.refresh_rf();
 		if (s.item_open) this.refresh_item_list();
 		$in.find('.qpo-ref-label').text(sup && sup.order_no_required ? __('{0} order number (optional)', [s.supplier]) : __('Order number (optional)'));
 		$in.find('.qpo-project').toggle(this.need_project());
@@ -329,6 +346,38 @@ class QuickPO {
 				</div>
 			</div>` : `<button type="button" class="qpo-go" data-act="ask"${missing.length ? ' disabled' : ''}>${__('Send for approval')}</button>`}
 			<button type="button" class="qpo-clear" data-act="clear"${s.sending ? ' disabled' : ''}>${__('Clear form')}</button>`);
+	}
+
+	user_name(u) { const x = this.ctx.users.find(y => y.name === u); return (x && x.full_name) || u; }
+
+	// names, chips and the open list; the search box keeps its focus
+	refresh_rf() {
+		const s = this.s, q = s.rf_q.trim().toLowerCase();
+		this.$in.find('#qpo-rf-value').text(!s.rf.length ? __('Choose users') : (s.rf.length === 1 ? this.user_name(s.rf[0]) : __('{0} users', [s.rf.length])));
+		this.$in.find('.qpo-rf-chips').html(s.rf.map(u => `<button type="button" class="qpo-chip" data-act="rf-remove" data-name="${esc(u)}" aria-label="${esc(__('Remove {0}', [this.user_name(u)]))}">${esc(this.user_name(u))}${SVG.x}</button>`).join(''));
+		if (!s.rf_open) return;
+		const found = this.ctx.users.filter(u => !q || ((u.full_name || '') + ' ' + u.name).toLowerCase().includes(q));
+		this.$in.find('.qpo-rf-list').html(found.length ? found.map(u =>
+			`<button type="button" class="qpo-sup-row" data-act="rf-pick" data-name="${esc(u.name)}" aria-pressed="${s.rf.includes(u.name)}">${esc(u.full_name || u.name)}<span>${esc(u.name)}</span></button>`).join('')
+			: `<div class="qpo-pop-title">${__('No user found')}</div>`);
+	}
+
+	toggle_rf(u) {
+		const rf = this.s.rf;
+		if (!rf.includes(u) && rf.length >= 20) { frappe.show_alert({ message: __('Choose at most {0} users.', [20]), indicator: 'orange' }); return; }
+		this.edit({ rf: rf.includes(u) ? rf.filter(x => x !== u) : rf.concat(u) });
+		const top = this.$in.find('.qpo-rf-list').scrollTop();
+		this.refresh();
+		this.$in.find('.qpo-rf-list').scrollTop(top || 0);
+		// the list was drawn again: put the focus back, so the keyboard keeps working
+		const el = this.$in.find('.qpo-rf-list [data-act="rf-pick"]').get().find(b => b.dataset.name === u);
+		if (el && document.activeElement.id !== 'qpo-rf-search') el.focus({ preventScroll: true });
+	}
+
+	close_rf() {
+		this.edit({ rf_open: false, rf_q: '' });
+		this.render();
+		this.$in.find('.qpo-rf-btn').trigger('focus');
 	}
 
 	refresh_sup_list() {
@@ -490,10 +539,10 @@ class QuickPO {
 		if (s.tab !== 'list') return;
 		this.paint({
 			labels: CARDS, cards: s.cards, filter: s.filter, q: s.q, rows: s.orders, loading: s.loading, more: s.has_more,
-			scope: this.ctx.can_approve ? __('Orders from all users') : __('Orders you created'),
+			scope: this.ctx.can_approve ? __('Orders from all users') : __('Orders you created and orders requested for you'),
 			state: o => o.approval === 'Approved' ? __(o.status) : '',
 			what: o => o.lines.map(l => fmt_qty(l.qty) + ' x ' + l.text).join(', '),
-			meta: (o, boss) => [this.co_text(o), o.name, boss && o.requester ? __('by {0}', [o.requester]) : '', fmt_date(o.date), o.order_no ? __('order no. {0}', [o.order_no]) : ''],
+			meta: (o, boss) => [this.co_text(o), o.name, (boss || !o.mine) && o.requester ? __('by {0}', [o.requester]) : '', (o.requested_for || []).length ? __('for {0}', [o.requested_for.join(', ')]) : '', fmt_date(o.date), o.order_no ? __('order no. {0}', [o.order_no]) : ''],
 			buttons: o => this.decide_buttons(o)
 				+ (o.can_receive ? this.start_btn('receive', 'blue', __('Create receipt')) : '')
 				+ (o.erp_link ? `<a class="qpo-btn blue" href="/app/purchase-order/${encodeURIComponent(o.name)}" target="_blank" rel="noopener" title="${esc(ERP_TEXT)}">${__('Receive in ERPNext')}</a>` : '')
@@ -507,11 +556,11 @@ class QuickPO {
 		if (s.tab !== 'receipts') return;
 		this.paint({
 			labels: RCARDS, cards: s.rcards, filter: s.rfilter, q: s.rq, rows: s.receipts, loading: s.rloading, more: s.rhas_more,
-			scope: this.ctx.can_approve ? __('Receipts from all users') : __('Receipts you created'),
+			scope: this.ctx.can_approve ? __('Receipts from all users') : __('Receipts you created and receipts of orders requested for you'),
 			state: o => ['Pending', 'Approved', 'Rejected', 'Submitted'].includes(o.status)
 				? (o.lines.some(l => l.qty < l.ordered_qty) ? __('Part delivery') : __('Full delivery')) : __(o.status),
 			what: o => o.lines.map(l => (l.ordered_qty ? __('{0} of {1}', [fmt_qty(l.qty), fmt_qty(l.ordered_qty)]) : fmt_qty(l.qty)) + ' x ' + l.text).join(', '),
-			meta: (o, boss) => [this.co_text(o), o.name, o.orders.length ? __('for order {0}', [o.orders.join(', ')]) : '', boss && o.requester ? __('by {0}', [o.requester]) : '', fmt_date(o.date)],
+			meta: (o, boss) => [this.co_text(o), o.name, o.orders.length ? __('for order {0}', [o.orders.join(', ')]) : '', (boss || !o.mine) && o.requester ? __('by {0}', [o.requester]) : '', fmt_date(o.date)],
 			buttons: o => this.decide_buttons(o),
 		});
 	}
@@ -591,7 +640,7 @@ class QuickPO {
 		} else {
 			const got = l => d.approval !== 'Approved' ? '' : [l.received_qty ? __('{0} received', [fmt_qty(l.received_qty)]) : '', l.pending_qty ? __('{0} waiting for approval', [fmt_qty(l.pending_qty)]) : ''].filter(Boolean).join(', ');
 			lines = d.lines.map(l => line(__('{0} x {1} at {2}', [fmt_qty(l.qty), l.text, rate_text(l.rate)]), [l.type, got(l)].filter(Boolean).join(', '), l.amount)).join('');
-			facts = fact(__('Company'), esc(d.company)) + fact(__('Requested by'), esc(d.requester)) + fact(__('Arriving by'), esc(fmt_date(d.arriving_by))) + fact(__('Deliver to'), esc(d.warehouse))
+			facts = fact(__('Company'), esc(d.company)) + fact(__('Requested by'), esc(d.requester)) + fact(__('Requested for'), esc((d.requested_for || []).join(', '))) + fact(__('Arriving by'), esc(fmt_date(d.arriving_by))) + fact(__('Deliver to'), esc(d.warehouse))
 				+ fact(__('Project'), esc(d.project)) + fact(__('Payment'), esc(d.payment || __('Not decided')))
 				+ fact(__('Attachment'), d.receipt ? `<a href="/api/method/${M}get_receipt?name=${encodeURIComponent(d.name)}" target="_blank" rel="noopener">${esc(d.receipt)}</a>` : __('None'))
 				+ fact(__('Note'), esc(d.note || __('None'))) + decision
@@ -629,7 +678,7 @@ class QuickPO {
 				+ fact(__('Received into'), d.warehouse) + fact(__('Received by'), d.requester) + fact(d.approval === 'Approved' ? __('Approved by') : __('Rejected by'), decided)
 			: fact(__('Supplier'), d.supplier_name || d.supplier) + fact(__('Order date'), day(d.date)) + fact(__('Arriving by'), day(d.arriving_by))
 				+ fact(__('Deliver to'), d.warehouse) + fact(__('Supplier order number'), d.order_no) + fact(__('Project'), d.project) + fact(__('Payment'), d.payment)
-				+ fact(__('Requested by'), d.requester) + fact(d.approval === 'Approved' ? __('Approved by') : __('Rejected by'), decided);
+				+ fact(__('Requested by'), d.requester) + fact(__('Requested for'), (d.requested_for || []).join(', ')) + fact(d.approval === 'Approved' ? __('Approved by') : __('Rejected by'), decided);
 		const cols = rec ? 6 : 5;
 		const rows = d.lines.map((l, i) => `<tr><td>${i + 1}</td><td>${esc(l.text)}${l.item_code && l.item_code !== l.text ? `<small>${esc(l.item_code)}</small>` : ''}</td>${rec ? `<td class="n">${fmt_qty(l.ordered_qty)}</td>` : ''}<td class="n">${fmt_qty(l.qty)} ${esc(l.uom)}</td><td class="n">${rate_text(l.rate)}</td><td class="n">${usd(l.amount)}</td></tr>`).join('');
 		const charges = d.charges.map(t => `<tr><td colspan="${cols - 1}" class="n">${esc(t.label)}</td><td class="n">${usd(t.amount)}</td></tr>`).join('');
@@ -752,12 +801,21 @@ class QuickPO {
 		$r.on('input change', '[data-f]', e => this.field($(e.currentTarget), e));
 		$r.on('input change', '[data-lf]', e => this.line_field($(e.currentTarget), e));
 		$r.on('input', '#qpo-sup-search', e => { this.s.sup_q = e.target.value; this.refresh_sup_list(); });
+		$r.on('input', '#qpo-rf-search', e => { this.s.rf_q = e.target.value; this.refresh_rf(); });
+		$r.on('keydown', '.qpo-rf', e => {
+			if (e.key === 'Escape' && this.s.rf_open) this.close_rf();
+			if (e.key === 'Enter' && e.target.id === 'qpo-rf-search') {
+				e.preventDefault();
+				const first = this.$in.find('.qpo-rf-list [data-act="rf-pick"]')[0];
+				if (first && this.s.rf_q.trim()) this.toggle_rf(first.dataset.name);
+			}
+		});
 		$r.on('input', '#qpo-item-search', e => {
 			this.s.item_q = e.target.value;
 			clearTimeout(this.item_timer);
 			this.item_timer = setTimeout(() => this.load_items(), 250);
 		});
-		$r.on('keydown', '.qpo-sup-card .qpo-sup', e => {
+		$r.on('keydown', '.qpo-sup-card .qpo-sup:not(.qpo-rf)', e => {
 			if (e.key === 'Escape') { this.edit({ sup_open: false, sup_q: '' }); this.render(); }
 			if (e.key === 'Enter' && e.target.id === 'qpo-sup-search') {
 				e.preventDefault();
@@ -808,6 +866,9 @@ class QuickPO {
 			if (to === 'list') this.load_orders();
 			if (to === 'receipts') this.load_receipts();
 		} else if (a === 'sup-toggle') { this.edit({ sup_open: !s.sup_open, sup_q: '', item_open: null }); this.render(); }
+		else if (a === 'rf-toggle') { if (s.rf_open) this.close_rf(); else { this.edit({ rf_open: true, rf_q: '', sup_open: false, sup_q: '', item_open: null, item_q: '' }); this.render(); } }
+		else if (a === 'rf-close') this.close_rf();
+		else if (a === 'rf-pick' || a === 'rf-remove') this.toggle_rf($b.attr('data-name'));
 		else if (a === 'pick-co') this.pick_company($b.attr('data-name'));
 		else if (a === 'sup-close') { this.edit({ sup_open: false, sup_q: '' }); this.render(); }
 		else if (a === 'pick-sup') this.pick_supplier($b.attr('data-name'));
@@ -967,6 +1028,7 @@ class QuickPO {
 			company: this.co().company,
 			supplier: s.is_new ? null : s.supplier,
 			new_supplier: s.is_new ? s.supplier : null,
+			requested_for: s.rf,
 			order_no: s.ref.trim(),
 			arriving_by: s.arrive,
 			warehouse: s.deliver,
@@ -1003,6 +1065,7 @@ class QuickPO {
 				tab: 'new',
 				supplier: d.supplier || '',
 				note: d.note || '',
+				rf: d.requested_for || [],
 				lines: d.lines.map(x => this.from_server(x)),
 			});
 			if (!this.s.lines.length) this.s.lines = [this.blank_line()];

@@ -63,6 +63,10 @@ html[data-theme="dark"] body .qpo { --q-line: rgba(255, 255, 255, .1); --q-field
 .qpo .qpo-sup-row[aria-pressed="true"] { background: var(--q-soft2); }
 .qpo .qpo-sup-row span { display: block; font-size: 13px; font-weight: 500; color: var(--q-muted); }
 .qpo .qpo-add-sup { display: block; width: 100%; min-height: 48px; margin-top: 6px; padding: 8px 12px; border: 0; border-radius: 10px; background: var(--q-soft2); color: var(--q-accent); text-align: left; font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+.qpo .qpo-rf { margin-top: 16px; }
+.qpo .qpo-rf-btn { min-height: 46px; border: 1px solid var(--q-field-line); border-radius: 12px; font-size: 16px; }
+.qpo .qpo-rf-chips:not(:empty) { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.qpo .qpo-rf-chips .qpo-chip { display: inline-flex; align-items: center; gap: 8px; }
 .qpo .qpo-warn-text { margin: 10px 0 0; color: var(--q-warn); font-weight: 600; }
 
 /* lines */

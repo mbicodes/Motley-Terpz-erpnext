@@ -25,6 +25,7 @@ FILE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "pdf"}
 MAX_LINES = 50
 PAGE_SIZE = 20
 MAX_NOTE = 500
+MAX_REQUESTED_FOR = 20
 STATUSES = ("Pending", "Approved", "Rejected")
 _PATH = "cannabis_management.cannabis_management.page.quick_purchase_order.quick_purchase_order."
 NOTIFY_NEW = _PATH + "notify_new"
@@ -145,12 +146,40 @@ def _like(txt):
 	return f"%{txt}%"
 
 
+def _requested_for(names):
+	"""Users each order was requested for, in the order they were picked."""
+	out = {}
+	if names:
+		for parent, user in frappe.db.sql(
+			"""select parent, user from `tabQuick PO Requested For`
+			where parenttype = 'Purchase Order' and parent in %(names)s order by parent, idx""",
+			{"names": tuple(names)},
+		):
+			out.setdefault(parent, []).append(user)
+	return out
+
+
+def _is_requested_for(orders):
+	"""True if one of these orders was requested for the session user."""
+	orders = [o for o in orders if o]
+	return bool(orders) and bool(
+		frappe.db.exists(
+			"Quick PO Requested For",
+			{"parenttype": "Purchase Order", "parent": ["in", orders], "user": frappe.session.user},
+		)
+	)
+
+
+# Who sees an order: its creator, the users it was requested for, and approvers. Nobody else.
+# _get_visible checks one order by the same rule, and the receipt versions follow the order.
 def _scope(settings, alias="po"):
 	"""SQL condition and values for the orders the viewer may see."""
 	cond = f"{alias}.custom_quick_po = 1 and {alias}.company in %(companies)s"
 	values = {"companies": tuple(_companies()), "user": frappe.session.user}
 	if not _is_approver():
-		cond += f" and {alias}.custom_quick_po_user = %(user)s"
+		cond += f""" and ({alias}.custom_quick_po_user = %(user)s or exists (
+			select 1 from `tabQuick PO Requested For` rf where rf.parenttype = 'Purchase Order'
+				and rf.parent = {alias}.name and rf.user = %(user)s))"""
 	return cond, values
 
 
@@ -162,12 +191,25 @@ def _get_visible(name, settings):
 		["name", "custom_quick_po_user", "docstatus"],
 		as_dict=True,
 	)
-	if not po or (po.custom_quick_po_user != frappe.session.user and not _is_approver()):
+	if not po or not (
+		po.custom_quick_po_user == frappe.session.user or _is_approver() or _is_requested_for([po.name])
+	):
 		frappe.throw(_("You cannot open this order."), frappe.PermissionError)
 	return po
 
 
 # ── read methods ─────────────────────────────────────────────────────────────
+
+
+def _users():
+	"""People an order can be requested for: enabled desk users."""
+	return frappe.get_all(
+		"User",
+		filters={"enabled": 1, "user_type": "System User", "name": ["not in", ["Administrator", "Guest"]]},
+		fields=["name", "full_name"],
+		order_by="full_name asc, name asc",
+		limit_page_length=0,
+	)
 
 
 def _company_context(company):
@@ -222,6 +264,7 @@ def get_context():
 		rvalues,
 	)[0][0]
 	return {
+		"users": _users(),
 		"company": company,
 		"currency": frappe.get_cached_value("Company", company, "default_currency"),
 		"companies": companies,
@@ -443,6 +486,7 @@ def get_orders(search=None, status=None, start=0):
 			as_dict=True,
 		):
 			lines.setdefault(i.parent, []).append({"text": i.item_name, "qty": flt(i.qty), "uom": i.stock_uom})
+	for_users = _requested_for([r.name for r in rows])
 	needs_no = {}
 	for r in rows:
 		if r.supplier not in needs_no:
@@ -475,6 +519,7 @@ def get_orders(search=None, status=None, start=0):
 				"reason": r.custom_rejection_reason if approval == "Rejected" else None,
 				"decided_by": get_fullname(r.custom_approval_by) if r.custom_approval_by else "",
 				"requester": get_fullname(r.custom_quick_po_user) if r.custom_quick_po_user else "",
+				"requested_for": [get_fullname(u) for u in for_users.get(r.name, [])],
 				"mine": mine,
 				"can_decide": approver and r.docstatus == 0 and approval == "Pending",
 				"can_add_no": bool(mine and r.docstatus == 1 and not r.order_confirmation_no
@@ -529,6 +574,7 @@ def get_order_details(name=None):
 		"approval": approval,
 		"status": _status_label(po, waiting),
 		"requester": get_fullname(po.custom_quick_po_user) if po.custom_quick_po_user else "",
+		"requested_for": [get_fullname(u) for u in _requested_for([po.name]).get(po.name, [])],
 		"decided_by": get_fullname(po.custom_approval_by) if po.custom_approval_by else "",
 		"decided_on": cstr(po.custom_approval_on or ""),
 		"reason": po.custom_rejection_reason if approval == "Rejected" else None,
@@ -613,6 +659,9 @@ def get_order_again(name=None):
 		"lines": lines,
 		"skipped": len(items) - len(lines),
 		"note": cstr(po.custom_quick_po_note) if rejected else "",
+		"requested_for": [
+			u for u in _requested_for([po.name]).get(po.name, []) if u in {x.name for x in _users()}
+		],
 	}
 
 
@@ -723,6 +772,7 @@ def _receipts_of_orders(orders):
 	if not orders:
 		return out
 	user, approver = frappe.session.user, _is_approver()
+	for_me = {o for o, users in _requested_for(orders).items() if user in users}
 	for r in frappe.db.sql(
 		"""select distinct pri.purchase_order, pr.name, pr.posting_date, pr.docstatus, pr.creation,
 			pr.custom_quick_po, pr.custom_approval_status, pr.custom_quick_po_user, pr.is_return
@@ -742,7 +792,9 @@ def _receipts_of_orders(orders):
 				"is_return": cint(r.is_return),
 				"draft": r.docstatus == 0,
 				# Open it on this page, or (approvers only) in ERPNext.
-				"on_page": bool(quick and (approver or r.custom_quick_po_user == user)),
+				"on_page": bool(
+					quick and (approver or r.custom_quick_po_user == user or r.purchase_order in for_me)
+				),
 				"erp_link": approver,
 			}
 		)
@@ -912,7 +964,11 @@ def _receipt_scope(settings, alias="pr"):
 	cond = f"{alias}.custom_quick_po = 1 and {alias}.company in %(companies)s"
 	values = {"companies": tuple(_companies()), "user": frappe.session.user}
 	if not _is_approver():
-		cond += f" and {alias}.custom_quick_po_user = %(user)s"
+		cond += f""" and ({alias}.custom_quick_po_user = %(user)s or exists (
+			select 1 from `tabPurchase Receipt Item` rfi
+			join `tabQuick PO Requested For` rf on rf.parent = rfi.purchase_order
+				and rf.parenttype = 'Purchase Order'
+			where rfi.parent = {alias}.name and rf.user = %(user)s))"""
 	return cond, values
 
 
@@ -1017,7 +1073,13 @@ def _get_visible_receipt(name, settings):
 		["name", "custom_quick_po_user"],
 		as_dict=True,
 	)
-	if not pr or (pr.custom_quick_po_user != frappe.session.user and not _is_approver()):
+	if not pr or not (
+		pr.custom_quick_po_user == frappe.session.user
+		or _is_approver()
+		or _is_requested_for(
+			frappe.get_all("Purchase Receipt Item", {"parent": pr.name}, pluck="purchase_order", distinct=True)
+		)
+	):
 		frappe.throw(_("You cannot open this receipt."), frappe.PermissionError)
 	return pr
 
@@ -1213,6 +1275,8 @@ def create_order(payload):
 			"custom_quick_po_note": cstr(data.note).strip()[:MAX_NOTE] or None,
 		}
 	)
+	for u in data.requested_for:
+		po.append("custom_quick_po_requested_for", {"user": u})
 	for line in data.lines:
 		po.append("items", build_line(frappe._dict(line), data, settings))
 	if not any(row.project for row in po.items):
@@ -1289,6 +1353,13 @@ def validate_header(data, settings):
 		project = frappe.db.get_value("Project", data.project, ["company", "status"], as_dict=True)
 		if not project or project.company != settings.company or project.status != "Open":
 			frappe.throw(_("Choose an open project from the list."))
+
+	people = data.requested_for or []
+	if not isinstance(people, list) or len(people) > MAX_REQUESTED_FOR:
+		frappe.throw(_("Choose at most {0} users.").format(MAX_REQUESTED_FOR))
+	data.requested_for = list(dict.fromkeys(cstr(u).strip() for u in people if cstr(u).strip()))
+	if data.requested_for and set(data.requested_for) - {u.name for u in _users()}:
+		frappe.throw(_("Choose users from the list."))
 
 	for field in ("shipping", "sales_tax"):
 		value = flt(data.get(field), 2)

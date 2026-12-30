@@ -1,0 +1,36 @@
+{
+ "actions": [],
+ "creation": "2026-12-30 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "module": "Cannabis Management",
+ "name": "Quick PO Requested For",
+ "owner": "Administrator",
+ "modified": "2026-12-30 12:00:00.000000",
+ "modified_by": "Administrator",
+ "field_order": [
+  "user"
+ ],
+ "fields": [
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "User",
+   "options": "User",
+   "reqd": 1,
+   "search_index": 1,
+   "ignore_user_permissions": 1
+  }
+ ],
+ "istable": 1,
+ "issingle": 0,
+ "links": [],
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0,
+ "row_format": "Dynamic",
+ "editable_grid": 1
+}
