@@ -89,6 +89,10 @@ html[data-theme="dark"] body .qpo { --q-line: rgba(255, 255, 255, .1); --q-field
 .qpo .qpo-charges .qpo-lb { width: 118px; }
 
 /* details */
+.qpo .qpo-co { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; }
+.qpo .qpo-co button { min-height: 48px; padding: 10px 16px; border: 1px solid var(--q-line); border-radius: 14px; background: var(--q-field, transparent); color: var(--q-ink); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.qpo .qpo-co button[aria-pressed="true"] { border-color: var(--q-ink); box-shadow: inset 0 0 0 1px var(--q-ink); }
+.qpo .qpo-a-co { margin-top: 4px; opacity: .85; }
 .qpo .qpo-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; }
 .qpo .qpo-pay { margin-top: 16px; max-width: 420px; }
 .qpo .qpo-files { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 16px; }

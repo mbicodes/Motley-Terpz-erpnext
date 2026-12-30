@@ -16,6 +16,13 @@ HIDDEN = ["Master Touch Manufacturing (MTM)", "Motley Terpz", "TSBC Ranch", "MTP
 WAREHOUSES = ["Main Storage - MTM", "Cage Storage - MTM", "Freezer - MTM", "Freezer 2 - MTM",
 	"Freezer 3 - MTM", "Freezer 4 - MTM"]
 NEW_ITEM_GROUP = "Quick PO Items"
+# Other companies that can buy on the page, with their own warehouses and accounts
+MORE_COMPANIES = [
+	{"company": "TSBC Ranch", "default_warehouse": "Hemet TSBC - TSBC", "cost_center": "Main - TSBC",
+		"shipping_account": "Freight and Forwarding Charges - TSBC",
+		"default_expense_account": "Consumables (Packaging & Supplies) - TSBC",
+		"warehouses": ["Hemet TSBC - TSBC", "Stores - TSBC Farm"]},
+]
 EXPENSE_ACCOUNT = "Consumable - Expense - MTM"
 FF_GROUP = "Fresh Frozen Main"
 APPROVER_ROLE = "Quick PO Approver"
@@ -104,6 +111,7 @@ def install():
 			validate_fields_for_doctype=False)
 	ensure_item_group()
 	ensure_settings()
+	ensure_companies()
 	backfill_approval()
 	disable_old_items()
 	flag_suppliers()
@@ -159,6 +167,30 @@ def ensure_settings():
 		s.send_email = 1
 	s.flags.ignore_permissions = True
 	s.save()
+
+
+def ensure_companies():
+	"""Add each company of MORE_COMPANIES once. A row that exists is left as finance set it."""
+	s = frappe.get_single("Quick PO Settings")
+	have = {r.company for r in s.companies} | {s.company}
+	for c in MORE_COMPANIES:
+		if c["company"] in have or not frappe.db.exists("Company", c["company"]):
+			continue
+		s.append("companies", {k: v for k, v in c.items() if k != "warehouses"})
+		listed = {r.warehouse for r in s.warehouses}
+		for w in c["warehouses"]:
+			if w not in listed:
+				s.append("warehouses", {"warehouse": w})
+		s.flags.ignore_permissions = True
+		s.save()
+		# New items made on the page book to this account, as they do for the main company.
+		group = frappe.get_doc("Item Group", s.new_item_group)
+		if not any(d.company == c["company"] for d in group.item_group_defaults):
+			group.append("item_group_defaults", {"company": c["company"],
+				"expense_account": c["default_expense_account"],
+				"default_warehouse": c["default_warehouse"], "buying_cost_center": c["cost_center"]})
+			group.flags.ignore_permissions = True
+			group.save()
 
 
 def ensure_role():
