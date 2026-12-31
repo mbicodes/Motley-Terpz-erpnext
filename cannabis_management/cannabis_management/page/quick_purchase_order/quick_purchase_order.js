@@ -518,7 +518,7 @@ class QuickPO {
 					<div class="qpo-o-main">
 						<div class="qpo-o-top"><b>${esc(o.supplier_name || o.supplier)}</b><span class="qpo-status look-${String(o.approval).toLowerCase()}">${esc(status_text(o.approval))}</span>${v.state(o) ? `<span class="qpo-o-recv">${esc(v.state(o))}</span>` : ''}</div>
 						<div>${esc(v.what(o))}</div>
-						<div class="qpo-o-sub">${esc(v.meta(o, boss).filter(Boolean).join(', '))}</div>
+						<div class="qpo-o-sub">${v.meta(o, boss).filter(Boolean).map(x => x === o.name ? this.number_link(o) : esc(x)).join(', ')}</div>
 						${o.receive_in_erp && !o.erp_link ? `<div class="qpo-o-sub">${esc(ERP_TEXT)}</div>` : ''}
 					</div>
 					<b class="qpo-o-total">${usd(o.grand_total)}</b>
@@ -535,6 +535,13 @@ class QuickPO {
 
 	decide_buttons(o) {
 		return o.can_decide ? this.start_btn('approve', 'yes', __('Approve')) + this.start_btn('reject', 'no', __('Reject')) : '';
+	}
+
+	// the order number opens the Purchase Order, or its details here for users without access to it
+	number_link(o) {
+		if (this.s.tab !== 'list') return esc(o.name);
+		return o.can_open ? `<a class="qpo-no" href="/app/purchase-order/${encodeURIComponent(o.name)}">${esc(o.name)}</a>`
+			: `<a class="qpo-no" href="#" data-act="number">${esc(o.name)}</a>`;
 	}
 
 	safe_btn(o) {
@@ -929,6 +936,7 @@ class QuickPO {
 		else if (a === 'order-again') this.order_again(this.row($b));
 		else if (a === 'edit-order') this.edit_order(this.row($b));
 		else if (a === 'edit-cancel') { if (s.sending) return; Object.assign(s, this.empty(), { tab: 'list' }); this.reset_lists(); this.render(); this.load_orders(); }
+		else if (a === 'number') { e.preventDefault(); this.toggle_details(this.row($b)); }
 		else if (a === 'details') this.toggle_details(this.row($b));
 		else if (a === 'print') this.print(this.row($b));
 		else if (a === 'safe') this.open_safe(this.row($b));

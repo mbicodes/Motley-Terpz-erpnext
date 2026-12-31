@@ -579,6 +579,7 @@ def get_orders(search=None, status=None, start=0):
 	standard = _standard_form_reasons(receivable, settings)
 	open_qty = _open_qty_by_order(receivable)
 	waiting = _waiting_orders([r.name for r in rows if r.docstatus == 1])
+	can_read = frappe.has_permission("Purchase Order", "read")
 	can_safe = _can_use_safe()
 	safe = _safe_entries([r.name for r in rows if r.docstatus == 1]) if can_safe else {}
 	out = []
@@ -611,6 +612,8 @@ def get_orders(search=None, status=None, start=0):
 				"receive_in_erp": bool(can_open and r.name in standard),
 				"erp_link": bool(approver and can_open and r.name in standard),
 				"can_edit": mine and _editable(r),
+				# The number links to ERPNext only for users who may open the order there.
+				"can_open": bool(can_read and frappe.has_permission("Purchase Order", "read", doc=r.name)),
 				"replaces": r.amended_from,
 				"can_safe": can_safe and r.docstatus == 1,
 				"safe_entry": safe.get(r.name),

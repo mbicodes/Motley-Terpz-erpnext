@@ -250,3 +250,5 @@ html:not([data-theme="dark"]) body[data-route^="quick-purchase-order"] .content.
 .qpo .qpo-editing > div { flex: 1 1 280px; }
 .qpo .qpo-editing h2, .qpo .qpo-editing p { margin: 0; }
 .qpo .qpo-editing p { margin-top: 4px; }
+
+.qpo .qpo-no { color: var(--q-accent); font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
