@@ -508,10 +508,11 @@ def _status_cond(status):
 	if status == "Pending":
 		return " and po.docstatus = 0 and po.custom_approval_status = 'Pending'"
 	if status == "Approved":
-		return " and po.docstatus in (1, 2)"
+		return " and po.docstatus = 1"
 	if status == "Rejected":
 		return " and po.docstatus = 0 and po.custom_approval_status = 'Rejected'"
-	return " and (po.docstatus in (1, 2) or po.custom_approval_status in ('Pending', 'Rejected'))"
+	# Cancelled orders are never listed or counted.
+	return " and (po.docstatus = 1 or po.docstatus = 0 and po.custom_approval_status in ('Pending', 'Rejected'))"
 
 
 @frappe.whitelist()
@@ -547,7 +548,7 @@ def get_orders(search=None, status=None, start=0):
 		f"""select po.name, po.company, po.supplier, po.supplier_name, po.transaction_date, po.schedule_date,
 			po.order_confirmation_no, po.grand_total, po.currency, po.docstatus, po.status,
 			po.per_received, po.custom_approval_status, po.custom_rejection_reason,
-			po.custom_quick_po_user, po.custom_approval_by, po.modified
+			po.custom_quick_po_user, po.custom_approval_by, po.modified, po.per_billed, po.amended_from
 		from `tabPurchase Order` po
 		where {where}
 		order by po.creation desc
@@ -609,6 +610,8 @@ def get_orders(search=None, status=None, start=0):
 				"can_receive": bool(mine and can_open and r.name not in standard),
 				"receive_in_erp": bool(can_open and r.name in standard),
 				"erp_link": bool(approver and can_open and r.name in standard),
+				"can_edit": mine and _editable(r),
+				"replaces": r.amended_from,
 				"can_safe": can_safe and r.docstatus == 1,
 				"safe_entry": safe.get(r.name),
 				"modified": cstr(r.modified),
@@ -670,6 +673,7 @@ def get_order_details(name=None):
 		"erp_link": bool(approver and standard),
 		"receipts": receipts,
 		"mine": mine,
+		"replaces": po.amended_from,
 		"lines": [
 			{
 				"name": i.name,
@@ -1335,6 +1339,27 @@ def create_order(payload):
 	order_no = cstr(data.order_no).strip()[:140]
 	check_order_no(settings.company, supplier, order_no)
 
+	po = build_order(data, settings, supplier, order_no, user, request_id)
+	po.flags.quick_po_create = True
+	try:
+		po.insert(ignore_permissions=True)
+	except frappe.DuplicateEntryError:
+		done = _done(request_id, user, for_update=True)
+		if done:
+			return done
+		raise
+
+	if abs(flt(po.grand_total) - flt(data.expected_total)) > 0.01:
+		frappe.throw(_("The total has changed. Review the order and try again."))
+
+	attach_receipt(po, data.receipt_file, user)
+	frappe.enqueue(NOTIFY_NEW, po=po.name, actor=user, enqueue_after_commit=True)
+	return {"name": po.name, "company": po.company, "supplier": po.supplier, "supplier_name": po.supplier_name,
+		"grand_total": po.grand_total}
+
+
+def build_order(data, settings, supplier, order_no, user, request_id):
+	"""A new unsaved Purchase Order, waiting for approval, from the checked form."""
 	po = frappe.new_doc("Purchase Order")
 	po.update(
 		{
@@ -1376,22 +1401,7 @@ def create_order(payload):
 	for row in po.items:
 		if not row.expense_account:
 			row.expense_account = settings.default_expense_account
-	po.flags.quick_po_create = True
-	try:
-		po.insert(ignore_permissions=True)
-	except frappe.DuplicateEntryError:
-		done = _done(request_id, user, for_update=True)
-		if done:
-			return done
-		raise
-
-	if abs(flt(po.grand_total) - flt(data.expected_total)) > 0.01:
-		frappe.throw(_("The total has changed. Review the order and try again."))
-
-	attach_receipt(po, data.receipt_file, user)
-	frappe.enqueue(NOTIFY_NEW, po=po.name, actor=user, enqueue_after_commit=True)
-	return {"name": po.name, "company": po.company, "supplier": po.supplier, "supplier_name": po.supplier_name,
-		"grand_total": po.grand_total}
+	return po
 
 
 def _done(request_id, user, for_update=False):
@@ -1652,6 +1662,209 @@ def attach_receipt(po, file_name, user):
 	)
 
 
+# ── edit an order ────────────────────────────────────────────────────────────
+# Only the creator edits. Every edit waits for approval again: a draft is changed in place, an
+# approved order is cancelled and replaced by its amended version, because ERPNext does not allow
+# changing the lines of a submitted order this way.
+
+# Set by the form, so an empty value clears the old one.
+FORM_FIELDS = {
+	"company", "currency", "supplier", "title", "schedule_date", "set_warehouse", "project",
+	"order_confirmation_no", "order_confirmation_date", "cost_center", "custom_quick_po_request_id",
+	"custom_approval_status", "custom_approval_by", "custom_approval_on", "custom_rejection_reason",
+	"custom_mode_of_payment", "custom_quick_po_note", "custom_quick_po_requested_for", "items", "taxes",
+	"payment_schedule",
+}
+KEEP_FIELDS = {"naming_series", "amended_from", "transaction_date", "status"}
+
+
+def _editable(r):
+	"""Waiting, rejected, or approved with nothing received or billed yet."""
+	if r.docstatus == 0:
+		return r.custom_approval_status in ("Pending", "Rejected")
+	return (
+		r.docstatus == 1
+		and r.status not in ("Closed", "On Hold", "Completed")
+		and not flt(r.per_received)
+		and not flt(r.per_billed)
+	)
+
+
+def _charge_values(po, settings):
+	"""Shipping and sales tax of the order as the form shows them. None if it has any other charge."""
+	out = {"shipping": 0, "sales_tax": 0}
+	labels = {_("Shipping"): ("shipping", settings.shipping_account),
+		_("Sales tax"): ("sales_tax", settings.sales_tax_account)}
+	for t in po.taxes:
+		key, account = labels.get(t.description, (None, None))
+		if not key or t.account_head != account or t.charge_type != "Actual" or out[key]:
+			return None
+		out[key] = flt(t.tax_amount, 2)
+	return out
+
+
+def _check_editable(po, settings, lock=False):
+	"""Stop if the order cannot be edited here, and say why."""
+	if not po.custom_quick_po or po.custom_quick_po_user != frappe.session.user or po.company not in _companies():
+		frappe.throw(_("Only the person who made this order can edit it."), frappe.PermissionError)
+	if not _editable(po):
+		frappe.throw(_("This order can no longer be edited."))
+	if po.docstatus == 1:
+		tail = " limit 1" + (" for update" if lock else "")
+		linked = (
+			("Purchase Receipt", """select pr.name from `tabPurchase Receipt Item` i
+				join `tabPurchase Receipt` pr on pr.name = i.parent
+				where i.purchase_order = %s and pr.docstatus < 2
+					and not (pr.docstatus = 0 and ifnull(pr.custom_approval_status, '') = 'Rejected')"""),
+			("Purchase Invoice", """select parent from `tabPurchase Invoice Item`
+				where purchase_order = %s and docstatus < 2"""),
+			("Payment Entry", """select parent from `tabPayment Entry Reference`
+				where reference_doctype = 'Purchase Order' and reference_name = %s and docstatus < 2"""),
+			(SAFE, f"select name from `tab{SAFE}` where purchase_order = %s and docstatus < 2"),
+		)
+		for doctype, query in linked:
+			found = frappe.db.sql(query + tail, po.name)
+			if found:
+				frappe.throw(
+					_("This order cannot be edited because {0} {1} was made from it.").format(_(doctype), found[0][0])
+				)
+		if flt(po.advance_paid):
+			frappe.throw(_("This order cannot be edited because it has a payment."))
+	# Details the form cannot show would be lost on saving.
+	if (
+		_charge_values(po, settings) is None
+		or flt(po.discount_amount)
+		or po.currency != frappe.get_cached_value("Company", po.company, "default_currency")
+		or any(
+			flt(i.conversion_factor) != 1 or i.material_request or i.sales_order or i.supplier_quotation
+			for i in po.items
+		)
+	):
+		frappe.throw(_("This order was changed in ERPNext, so it must be edited there. Contact finance."))
+
+
+@frappe.whitelist()
+def get_order_for_edit(name=None):
+	"""The order as values of the form."""
+	_settings()
+	_get_visible(name, None)
+	po = frappe.get_doc("Purchase Order", cstr(name))
+	settings = _settings(po.company)
+	_check_editable(po, settings)
+	supplier = frappe.db.get_value(
+		"Supplier", po.supplier, ["disabled", "custom_hide_from_quick_po"], as_dict=True
+	)
+	lines = [x for x in (_line_for_form(i, settings) for i in po.items) if x]
+	project = po.project or next((i.project for i in po.items if i.project), None)
+	if project and frappe.db.get_value("Project", project, "status") != "Open":
+		project = None
+	users = {x.name for x in _users()}
+	return {
+		"name": po.name,
+		"modified": cstr(po.modified),
+		"approval": "Approved" if po.docstatus == 1 else po.custom_approval_status,
+		"company": po.company,
+		"supplier": po.supplier if not supplier.disabled and not supplier.custom_hide_from_quick_po else None,
+		"requested_for": [u for u in _requested_for([po.name]).get(po.name, []) if u in users],
+		"order_no": cstr(po.order_confirmation_no),
+		"arriving_by": cstr(po.schedule_date),
+		"warehouse": po.set_warehouse if po.set_warehouse in _warehouses(settings) else "",
+		"project": project or "",
+		"payment": po.custom_mode_of_payment
+			if po.custom_mode_of_payment
+			and frappe.db.get_value("Mode of Payment", po.custom_mode_of_payment, "enabled") else "",
+		"note": cstr(po.custom_quick_po_note),
+		"receipt": _receipt_file(po.name, "file_name"),
+		"lines": lines,
+		"skipped": len(po.items) - len(lines),
+		**_charge_values(po, settings),
+	}
+
+
+def _receipt_file(po_name, field="name"):
+	return frappe.db.get_value(
+		"File",
+		{"attached_to_doctype": "Purchase Order", "attached_to_name": po_name, "is_folder": 0},
+		field,
+		order_by="creation asc",
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def update_order(name, modified, payload):
+	"""Save an edited order. It waits for approval again."""
+	data = frappe._dict(frappe.parse_json(payload) or {})
+	settings = _settings(data.company)
+	user = frappe.session.user
+	request_id = cstr(data.request_id).strip()[:140]
+	if not request_id:
+		frappe.throw(_("Reload the page and try again."))
+	done = _done(request_id, user)
+	if done:
+		return done
+
+	# The lock makes an approval, a receipt or a second click wait.
+	latest = frappe.db.get_value("Purchase Order", cstr(name), "modified", for_update=True)
+	done = _done(request_id, user, for_update=True)
+	if done:
+		return done
+	if not latest:
+		frappe.throw(_("You cannot open this order."), frappe.PermissionError)
+	old = frappe.get_doc("Purchase Order", cstr(name))
+	_check_editable(old, _settings(old.company), lock=True)
+	if cstr(latest) != cstr(modified) or cstr(old.modified) != cstr(modified):
+		frappe.throw(_("This order has changed. Refresh and review it again."))
+
+	validate_header(data, settings)
+	supplier = get_or_create_supplier(data, settings)
+	frappe.db.get_value("Supplier", supplier, "name", for_update=True)
+	order_no = cstr(data.order_no).strip()[:140]
+	check_order_no(settings.company, supplier, order_no, exclude=old.name)
+
+	new = build_order(data, settings, supplier, order_no, user, request_id)
+	if order_no and order_no == old.order_confirmation_no:
+		new.order_confirmation_date = old.order_confirmation_date
+	was_approved = old.docstatus == 1
+	old_total = flt(old.grand_total)
+	if was_approved:
+		old.flags.ignore_permissions = True
+		old.cancel()
+		new.amended_from = old.name
+		po = new
+		po.flags.quick_po_create = True
+		po.insert(ignore_permissions=True)
+	else:
+		po = old
+		same_party = po.supplier == new.supplier and po.company == new.company
+		for df in po.meta.fields:
+			field = df.fieldname
+			if field in KEEP_FIELDS or df.fieldtype in frappe.model.no_value_fields and field not in FORM_FIELDS:
+				continue
+			value = new.get(field)
+			if field in FORM_FIELDS or value or not same_party:
+				if df.fieldtype in frappe.model.table_fields:
+					value = [frappe._dict(row.as_dict(no_default_fields=True)) for row in value or []]
+				po.set(field, value)
+		po.flags.quick_po_create = True
+		po.flags.ignore_permissions = True
+		po.save()
+
+	if abs(flt(po.grand_total) - flt(data.expected_total)) > 0.01:
+		frappe.throw(_("The total has changed. Review the order and try again."))
+
+	if data.receipt_file:
+		# A new file replaces the one shown; a cancelled order keeps its own.
+		before = _receipt_file(po.name)
+		attach_receipt(po, data.receipt_file, user)
+		if before and before != data.receipt_file:
+			frappe.delete_doc("File", before, ignore_permissions=True)
+	frappe.enqueue(
+		NOTIFY_NEW, po=po.name, actor=user, edited=1, old_total=old_total, enqueue_after_commit=True
+	)
+	return {"name": po.name, "company": po.company, "supplier": po.supplier, "supplier_name": po.supplier_name,
+		"grand_total": po.grand_total, "edited": 1}
+
+
 # ── approval ─────────────────────────────────────────────────────────────────
 
 
@@ -1695,7 +1908,7 @@ def decide_order(name, action, modified, reason=None):
 def find_order_no(supplier=None, order_no=None, exclude=None, company=None):
 	"""The order that already has this supplier order number, for the warning shown while typing.
 	check_order_no() is the real check when the number is saved."""
-	if exclude:  # adding a number to an existing order: that order's company counts
+	if exclude and not company:  # adding a number to an existing order: that order's company counts
 		company = frappe.db.get_value("Purchase Order", cstr(exclude), "company")
 	settings = _settings(company)
 	order_no = cstr(order_no).strip()[:140]
@@ -1866,15 +2079,23 @@ def _receipt_link(name):
 	return f"{PAGE_URL}?receipt={name}"
 
 
-def notify_new(po, actor=None):
-	_safely(_notify_new, po, actor)
+def notify_new(po, actor=None, edited=0, old_total=0):
+	_safely(_notify_new, po, actor, edited, old_total)
 
 
-def _notify_new(po, actor):
+def _notify_new(po, actor, edited=0, old_total=0):
 	doc = frappe.get_doc("Purchase Order", po)
 	total, who, lines = _summary(doc)
 	link = _order_link(doc.name)
-	html = (
+	if edited:
+		was = fmt_money(old_total, currency=doc.currency)
+		change = f"<p>This order was edited and needs approval again. The total was {was}, it is now {total}."
+		if doc.amended_from:
+			change += f" It replaces {escape_html(doc.amended_from)}, which is cancelled."
+		change += "</p>"
+	else:
+		change = ""
+	html = change + (
 		f"<p>{escape_html(who)} asks to buy from {escape_html(doc.supplier_name)} for {escape_html(doc.company)}, {total}. "
 		f"Order {escape_html(doc.name)} is waiting for approval.</p><ul>{lines}</ul>"
 		+ (f"<p>Order number: {escape_html(doc.order_confirmation_no)}</p>" if doc.order_confirmation_no else "")
@@ -1883,7 +2104,7 @@ def _notify_new(po, actor):
 	)
 	_send(
 		_approvers(),
-		_("Approve {0}: {1}, {2}, {3}").format(doc.name, who, doc.supplier_name, total),
+		(_("Approve edited order {0}: {1}, {2}, {3}") if edited else _("Approve {0}: {1}, {2}, {3}")).format(doc.name, who, doc.supplier_name, total),
 		html, "Purchase Order", doc.name, link, actor or doc.custom_quick_po_user,
 	)
 

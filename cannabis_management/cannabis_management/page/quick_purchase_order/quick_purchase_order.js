@@ -121,7 +121,7 @@ class QuickPO {
 			item_open: null, item_q: '',
 			lines: [this.blank_line()], again: [], ship: '', tax: '', ref: '', dupe: '', arrive: this.ctx.arriving_by,
 			deliver: this.co().default_warehouse, project: '', pay: '', file: null, file_label: '', uploading: false,
-			note: '', sending: false, done: null,
+			note: '', sending: false, done: null, editing: null,
 		};
 	}
 
@@ -200,6 +200,12 @@ class QuickPO {
 		return `
 		<div class="qpo-grid">
 			<div class="qpo-main">
+				${s.editing ? `
+				<section class="qpo-card qpo-editing" role="status">
+					<div><h2>${esc(__('Editing {0}', [s.editing.name]))}</h2>
+						<p>${s.editing.approval === 'Approved' ? __('This order is approved. When you save, it is cancelled and replaced by a new version that needs approval again.') : __('When you save, the order needs approval again.')}</p></div>
+					<button type="button" class="qpo-btn plain" data-act="edit-cancel">${__('Cancel editing')}</button>
+				</section>` : ''}
 				${c.companies.length > 1 ? `
 				<section class="qpo-card">
 					<h2 id="qpo-co-label">${__('Which company is buying?')}</h2>
@@ -252,14 +258,14 @@ class QuickPO {
 					<div class="qpo-details">
 						<label class="qpo-lb"><span class="qpo-ref-label"></span><input class="qpo-in-field" data-f="ref" value="${esc(s.ref)}" placeholder="${__('Add now or after approval')}" autocomplete="off" maxlength="140"></label>
 						<label class="qpo-lb">${__('Arriving by')}<input class="qpo-in-field" type="date" data-f="arrive" min="${c.today}" value="${esc(s.arrive)}"></label>
-						<label class="qpo-lb">${__('Deliver to')}<select class="qpo-in-field" data-f="deliver">${opts(co.warehouses, s.deliver)}</select></label>
+						<label class="qpo-lb">${__('Deliver to')}<select class="qpo-in-field" data-f="deliver">${opts(co.warehouses, s.deliver, s.deliver ? null : __('Choose a warehouse'))}</select></label>
 						<label class="qpo-lb qpo-project">${__('Project')}<select class="qpo-in-field" data-f="project">${opts(co.projects.map(p => ({ value: p.name, label: p.name + (p.project_name && p.project_name !== p.name ? ' · ' + p.project_name : '') })), s.project, __('Choose a project'))}</select></label>
 					</div>
 					<p class="qpo-alert qpo-dupe" role="alert" hidden></p>
 					<label class="qpo-lb qpo-pay">${__('How will it be paid?')}<select class="qpo-in-field" data-f="pay">${opts(c.payment_methods, s.pay, __('Not selected'))}</select><span class="qpo-help">${__('Leave empty if not decided yet.')}</span></label>
 					<div class="qpo-files">
 						<label class="qpo-lb">${__('Screenshot or receipt')}
-							<span class="qpo-drop">${esc(s.uploading ? __('Uploading…') : (s.file_label || __('Add a photo or PDF')))}<input type="file" data-f="file" accept="image/*,application/pdf"></span></label>
+							<span class="qpo-drop">${esc(s.uploading ? __('Uploading…') : (s.file_label || (s.editing && s.editing.receipt ? __('{0} (choose a file to replace it)', [s.editing.receipt]) : __('Add a photo or PDF'))))}<input type="file" data-f="file" accept="image/*,application/pdf"></span></label>
 						<label class="qpo-lb">${__('Note (optional)')}<textarea class="qpo-in-field" data-f="note" maxlength="500" placeholder="${__('What is it for?')}">${esc(s.note)}</textarea></label>
 					</div>
 				</section>
@@ -340,13 +346,13 @@ class QuickPO {
 			${missing.length ? `<div class="qpo-a-missing"><b>${__('Still needed')}</b><ul>${missing.map(m => `<li>${esc(m)}</li>`).join('')}</ul></div>` : ''}
 			${confirming ? `
 			<div class="qpo-confirm">
-				<div><b>${__('Send this order for {0}?', [usd(total)])}</b><p>${__('An approver must approve it. You can\'t edit it while it is pending.')}</p></div>
+				<div><b>${s.editing ? __('Save the changes for {0}?', [usd(total)]) : __('Send this order for {0}?', [usd(total)])}</b><p>${s.editing ? __('An approver must approve it again before you buy.') : __('An approver must approve it. If you edit it later, it must be approved again.')}</p></div>
 				<div class="qpo-confirm-btns">
 					<button type="button" class="qpo-yes" data-act="submit"${s.sending ? ' disabled' : ''}>${s.sending ? __('Sending…') : __('Yes, send')}</button>
 					<button type="button" class="qpo-back" data-act="back"${s.sending ? ' disabled' : ''}>${__('Go back')}</button>
 				</div>
-			</div>` : `<button type="button" class="qpo-go" data-act="ask"${missing.length ? ' disabled' : ''}>${__('Send for approval')}</button>`}
-			<button type="button" class="qpo-clear" data-act="clear"${s.sending ? ' disabled' : ''}>${__('Clear form')}</button>`);
+			</div>` : `<button type="button" class="qpo-go" data-act="ask"${missing.length ? ' disabled' : ''}>${s.editing ? __('Save and send for approval') : __('Send for approval')}</button>`}
+			${s.editing ? '' : `<button type="button" class="qpo-clear" data-act="clear"${s.sending ? ' disabled' : ''}>${__('Clear form')}</button>`}`);
 	}
 
 	user_name(u) { const x = this.ctx.users.find(y => y.name === u); return (x && x.full_name) || u; }
@@ -460,7 +466,7 @@ class QuickPO {
 		return `
 		<section class="qpo-card qpo-done" role="status">
 			<span class="qpo-done-icon">${SVG.check}</span>
-			<div><h2>${__('Sent for approval')}</h2>
+			<div><h2>${d.edited ? __('Changes sent for approval') : __('Sent for approval')}</h2>
 				<p>${esc(this.ctx.companies.length > 1 ? __('{0} from {1} for {2}, {3}. Wait for approval before you buy.', [d.name, d.supplier_name || d.supplier, d.company, usd(d.grand_total)]) : __('{0} for {1}, {2}. Wait for approval before you buy.', [d.name, d.supplier_name || d.supplier, usd(d.grand_total)]))}</p></div>
 			<div class="qpo-done-btns">
 				<button type="button" class="qpo-yes" data-act="tab" data-tab="new">${__('New order')}</button>
@@ -562,12 +568,13 @@ class QuickPO {
 			scope: this.ctx.can_approve ? __('Orders from all users') : __('Orders you created and orders requested for you'),
 			state: o => o.approval === 'Approved' ? __(o.status) : '',
 			what: o => o.lines.map(l => fmt_qty(l.qty) + ' x ' + l.text).join(', '),
-			meta: (o, boss) => [this.co_text(o), o.name, (boss || !o.mine) && o.requester ? __('by {0}', [o.requester]) : '', (o.requested_for || []).length ? __('for {0}', [o.requested_for.join(', ')]) : '', fmt_date(o.date), o.order_no ? __('order no. {0}', [o.order_no]) : ''],
+			meta: (o, boss) => [this.co_text(o), o.name, (boss || !o.mine) && o.requester ? __('by {0}', [o.requester]) : '', (o.requested_for || []).length ? __('for {0}', [o.requested_for.join(', ')]) : '', fmt_date(o.date), o.order_no ? __('order no. {0}', [o.order_no]) : '', o.replaces ? __('replaces {0}', [o.replaces]) : ''],
 			buttons: o => this.decide_buttons(o)
 				+ (o.can_receive ? this.start_btn('receive', 'blue', __('Create receipt')) : '')
 				+ (o.erp_link ? `<a class="qpo-btn blue" href="/app/purchase-order/${encodeURIComponent(o.name)}" target="_blank" rel="noopener" title="${esc(ERP_TEXT)}">${__('Receive in ERPNext')}</a>` : '')
 				+ (o.can_add_no ? this.start_btn('ref', 'yes', __('Add order number')) : '')
-				+ (o.mine && o.approval !== 'Pending' ? `<button type="button" class="qpo-btn" data-act="order-again">${o.approval === 'Rejected' ? __('Edit and resend') : __('Order again')}</button>` : ''),
+				+ (o.can_edit ? `<button type="button" class="qpo-btn" data-act="edit-order">${o.approval === 'Rejected' ? __('Edit and resend') : __('Edit')}</button>` : '')
+				+ (o.mine && o.approval === 'Approved' ? `<button type="button" class="qpo-btn" data-act="order-again">${__('Order again')}</button>` : ''),
 		});
 	}
 
@@ -660,7 +667,7 @@ class QuickPO {
 		} else {
 			const got = l => d.approval !== 'Approved' ? '' : [l.received_qty ? __('{0} received', [fmt_qty(l.received_qty)]) : '', l.pending_qty ? __('{0} waiting for approval', [fmt_qty(l.pending_qty)]) : ''].filter(Boolean).join(', ');
 			lines = d.lines.map(l => line(__('{0} x {1} at {2}', [fmt_qty(l.qty), l.text, rate_text(l.rate)]), [l.type, got(l)].filter(Boolean).join(', '), l.amount)).join('');
-			facts = fact(__('Company'), esc(d.company)) + fact(__('Requested by'), esc(d.requester)) + fact(__('Requested for'), esc((d.requested_for || []).join(', '))) + fact(__('Arriving by'), esc(fmt_date(d.arriving_by))) + fact(__('Deliver to'), esc(d.warehouse))
+			facts = fact(__('Replaces'), esc(d.replaces)) + fact(__('Company'), esc(d.company)) + fact(__('Requested by'), esc(d.requester)) + fact(__('Requested for'), esc((d.requested_for || []).join(', '))) + fact(__('Arriving by'), esc(fmt_date(d.arriving_by))) + fact(__('Deliver to'), esc(d.warehouse))
 				+ fact(__('Project'), esc(d.project)) + fact(__('Payment'), esc(d.payment || __('Not decided')))
 				+ fact(__('Attachment'), d.receipt ? `<a href="/api/method/${M}get_receipt?name=${encodeURIComponent(d.name)}" target="_blank" rel="noopener">${esc(d.receipt)}</a>` : __('None'))
 				+ fact(__('Note'), esc(d.note || __('None'))) + decision
@@ -920,6 +927,8 @@ class QuickPO {
 		}
 		else if (a === 'more') { if (s.tab === 'receipts') this.load_receipts(true); else this.load_orders(true); }
 		else if (a === 'order-again') this.order_again(this.row($b));
+		else if (a === 'edit-order') this.edit_order(this.row($b));
+		else if (a === 'edit-cancel') { if (s.sending) return; Object.assign(s, this.empty(), { tab: 'list' }); this.reset_lists(); this.render(); this.load_orders(); }
 		else if (a === 'details') this.toggle_details(this.row($b));
 		else if (a === 'print') this.print(this.row($b));
 		else if (a === 'safe') this.open_safe(this.row($b));
@@ -976,9 +985,10 @@ class QuickPO {
 		this.refresh();
 	}
 
-	find_no(supplier, no, exclude) {
+	// no company: the server uses the company of the excluded order
+	find_no(supplier, no, exclude, company) {
 		if (!supplier || !no) return Promise.resolve('');
-		return frappe.call({ method: M + 'find_order_no', args: { supplier, order_no: no, exclude: exclude || '', company: this.co().company } }).then(r => r.message || '');
+		return frappe.call({ method: M + 'find_order_no', args: { supplier, order_no: no, exclude: exclude || '', company: company || '' } }).then(r => r.message || '');
 	}
 
 	// warn while typing; the server checks again when the order is sent
@@ -987,7 +997,7 @@ class QuickPO {
 		s.dupe = '';
 		clearTimeout(this.no_timer);
 		if (!s.ref.trim() || !s.supplier || s.is_new) return;
-		this.no_timer = setTimeout(() => this.find_no(s.supplier, s.ref.trim()).then(hit => {
+		this.no_timer = setTimeout(() => this.find_no(s.supplier, s.ref.trim(), s.editing ? s.editing.name : '', this.co().company).then(hit => {
 			if (seq !== this.no_seq) return;
 			s.dupe = hit;
 			if (s.tab === 'new' && s.step !== 'done') { if (hit) s.step = 'form'; this.refresh(); }
@@ -1064,10 +1074,12 @@ class QuickPO {
 		};
 		s.sending = true;
 		this.refresh_aside();
-		frappe.call({ method: M + 'create_order', type: 'POST', args: { payload: JSON.stringify(payload) } })
+		const ed = s.editing, args = { payload: JSON.stringify(payload) };
+		if (ed) Object.assign(args, { name: ed.name, modified: ed.modified });
+		frappe.call({ method: M + (ed ? 'update_order' : 'create_order'), type: 'POST', args })
 			.then(r => {
 				const d = r.message;
-				if (this.ctx.can_approve) this.ctx.pending_count += 1;
+				if (this.ctx.can_approve && !(ed && ed.approval === 'Pending')) this.ctx.pending_count += 1;
 				Object.assign(s, this.empty(), { done: d, step: 'done' });
 				this.render();
 				window.scrollTo({ top: 0 });
@@ -1076,6 +1088,28 @@ class QuickPO {
 				// on error everything typed stays; the same request_id is reused for the retry
 				if (s.sending) { s.sending = false; s.step = 'form'; this.refresh_aside(); }
 			});
+	}
+
+	// opens the order in the form; nothing changes until it is saved
+	edit_order(o) {
+		if (!o) return;
+		frappe.call({ method: M + 'get_order_for_edit', args: { name: o.name }, freeze: true }).then(r => {
+			const d = r.message, s = this.s;
+			s.company = d.company;  // before empty(): it sets this company's warehouse
+			Object.assign(s, this.empty(), {
+				tab: 'new', act: null,
+				editing: { name: d.name, modified: d.modified, approval: d.approval, receipt: d.receipt },
+				supplier: d.supplier || '', rf: d.requested_for, ref: d.order_no, arrive: d.arriving_by,
+				deliver: d.warehouse, project: d.project, pay: d.payment, note: d.note,
+				ship: d.shipping ? String(d.shipping) : '', tax: d.sales_tax ? String(d.sales_tax) : '',
+				lines: d.lines.map(x => this.from_server(x)),
+			});
+			if (!s.lines.length) s.lines = [this.blank_line()];
+			this.render();
+			window.scrollTo({ top: 0 });
+			if (d.skipped) frappe.show_alert({ message: __('{0} item(s) can no longer be ordered and were left out.', [d.skipped]), indicator: 'orange' });
+			if (d.supplier) this.load_again(d.supplier);
+		});
 	}
 
 	order_again(o) {

@@ -244,3 +244,9 @@ html:not([data-theme="dark"]) body[data-route^="quick-purchase-order"] .content.
 	.qpo .qpo-tab { padding: 0 6px; font-size: 14px; white-space: normal; line-height: 1.15; }
 	.qpo .qpo-tab-badge { min-width: 18px; padding: 0 5px; margin-left: 2px; font-size: 11px; line-height: 18px; }
 }
+
+/* banner over the form while an order is edited */
+.qpo .qpo-editing { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.qpo .qpo-editing > div { flex: 1 1 280px; }
+.qpo .qpo-editing h2, .qpo .qpo-editing p { margin: 0; }
+.qpo .qpo-editing p { margin-top: 4px; }
